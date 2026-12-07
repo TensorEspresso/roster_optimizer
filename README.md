@@ -87,10 +87,10 @@ run-optimizer --web                      # interactive web UI → http://127.0.0
 run-optimizer --enable-swaps --max-rounds 50   # full run
 ```
 
-The data flag is `--db` (default `data/roster.db`). Scope is never a startup argument: the run
-takes the UI-scope row if one is saved, otherwise the union of the saved networks' geography,
-otherwise an empty scope. A scope estimated too expensive to build is refused unless
-`--force-scope` is passed.
+The data flag is `--db` (default `data/roster.db`). Scope is never a startup argument: the
+networks table is the only scope source — the run takes the union of the saved networks'
+geography, otherwise an empty scope. A scope estimated too expensive to build is refused
+unless `--force-scope` is passed.
 
 Interactive web UI:
 
@@ -99,7 +99,10 @@ run-optimizer --web
 # → http://127.0.0.1:8765/
 ```
 
-The UI shows the live coverage score, a **Geography** picker (SE Michigan 3 counties → Michigan 22 counties → Nationwide — disabled pending engine Phase 1), a full table of all entities (providers, specialties, delta-vs-current), and per-entity **Add / Remove / Set aside** buttons plus a one-click **Optimize**. Set-asides are honored by every subsequent optimization run. Changing geography re-scopes the dataset and carries the roster + set-asides over for the entities that exist in the new scope. `tests/test_database.py` verifies that the built DB matches the generated dataset, and that rebuilds are idempotent.
+The page is the single-page UI described under [The web UI](#the-web-ui): five sidebar sections
+and no app-wide geography picker — scope follows the networks table, and saving or deleting a
+network re-labels the listings live. `tests/test_database.py` verifies that the built DB matches
+the generated dataset, and that rebuilds are idempotent.
 
 ### CLI Options
 

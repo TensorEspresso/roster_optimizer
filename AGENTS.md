@@ -48,9 +48,9 @@ working roster, no candidate list, no set-asides, no scoring window. The only en
 ## Commands
 - **Run**: `run-optimizer` or `python -m roster_optimizer` (entry point: `src/roster_optimizer/main.py`)
 - **CLI**: `--db` (default `data/roster.db`) — everything reads SQLite. The scope is never a
-  startup argument: it comes from the UI-scope row, else the union of the saved networks'
-  geography, else an empty scope (`load_ui_scope` / `derive_scope_from_networks` in
-  `scope.py`). A large scope is refused unless `--force-scope` is passed
+  startup argument: the networks table is the only scope source — the union of the saved
+  networks' geography, else an empty scope (`derive_scope_from_networks` in `scope.py`).
+  A large scope is refused unless `--force-scope` is passed
   (`estimate_build_work` vs `SCOPE_WORK_BUDGET`). See README for the full option list.
 - **Native engine** (only path): requires `engine/native/build/libengine.dylib` (build: `cd engine/native && cmake -B build -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release && cmake --build build`).
 - **Interactive web UI**: `--web` (default port 8765, `--web-port` to change, `--web-host 0.0.0.0` to serve on LAN). Requires the native engine for network scoring only. Sidebar navigation (Roster / Networks / Optimization / Healthcare Universe / Documentation); contracting with Add/Remove on the Universe and Roster pages; LOB editing on the Roster page (inline pill editor → `POST /api/set_lobs` writes `entities.lobs`); the network editor with the state → county cascade, specialty chips, radius modes and per-network weights; "Score this network now" per network; the universe search (q / state / county / specialty / sort, paged, national); and a status line that reports the in-flight write. Nothing is loaded at boot: the boot line says so.
@@ -81,7 +81,7 @@ Two pillars in one repo — see `README.md` for the full tree:
 | `fast_engine.py` | ctypes bridge to the native C++ engine (`NativeEngine`): `score()`, `score_candidate()`, `distance_score()`, `weighted_score()`, `weighted_score_candidate()`, `set_objective()`, `set_aside()`, `roster_entities()`, `aside_entities()` |
 | `web_app.py` | Stdlib single-page web UI (`run_web_app`): one `_State` (config + scope) + `HTML` (the whole page as one string) + the request handlers. Every listing is a SQL read at request time; `_score_network` is the only engine user. |
 | `schema.py` | The 12 table definitions + `SCHEMA_VERSION`; `create_schema` is additive/migrating |
-| `scope.py` | Scope from the networks table (`load_ui_scope`, `derive_scope_from_networks`, `empty_scope`) |
+| `scope.py` | Scope from the networks table (`derive_scope_from_networks`, `empty_scope`, `estimate_build_work`) |
 | `search.py` | `RosterOptimizer` — phase 1 (greedy adds), phase 2 (swaps), first-improvement or steepest ascent, native engine only |
 
 ## The data layer

@@ -1,16 +1,11 @@
-"""Scope resolution: the app's own selections decide what the engine loads.
+"""Scope resolution: the networks table is the only scope source.
 
-Before this module the engine's geography came from a launch flag
-(`--geography se-michigan`), which silently truncated data the saved networks
-reference: at the SE-Michigan preset, network 7's Washtenaw providers (2,641
-rows) and all of network 8's Indiana data were simply not loaded, and the payer
-roster under-reported (2 entities / 1,719 providers instead of 3 / 2,440).
-
-Resolution order, first match wins:
-  1. an explicit `--geography` (escape hatch / repro of an old run)
-  2. the scope the app last used, persisted in `build_info`
-  3. the scope derived from the saved networks (this module)
-  4. the widest runnable preset
+The app derives its scoring universe from the saved networks (this module).
+With no networks saved it boots into an empty scope rather than guessing a
+geography — a launch-time geography was a silent data truncation (it dropped
+network 7's Washtenaw providers and network 8's entire Indiana geography).
+Saving or deleting a network is the event that re-labels a running app's
+scope (`web_app._rescope_to_networks`).
 
 The engine's memory is no longer the blocker for wide scopes (S2 made masks
 county-local and lazily materialized), but build work still is: coverage masks
@@ -25,7 +20,6 @@ import json
 import sqlite3
 from typing import Any
 
-SCOPE_KEY = "app_scope"
 DERIVED_SCOPE_ID = "networks"
 
 
@@ -49,13 +43,6 @@ def empty_scope() -> dict:
         "enabled": True,
         "empty": True,
     }
-
-
-def norm_county(value: Any) -> str:
-    """Counties are spelled `wayne` in cells/members; networks have historically
-    stored `mi:wayne`. Accept both, store/compare the bare lowercase form."""
-    text = str(value).strip().lower()
-    return text.split(":", 1)[1] if ":" in text else text
 
 
 def network_geography(row: sqlite3.Row | dict) -> tuple[set[str], set[str] | None]:
@@ -238,45 +225,3 @@ def _where(scope: dict) -> tuple[str, tuple]:
         clauses.append(f"county IN ({','.join('?' * len(counties))})")
         params.extend(sorted(counties))
     return " AND ".join(clauses), tuple(params)
-
-
-def save_scope(conn: sqlite3.Connection, scope: dict, source: str = "ui") -> None:
-    """Persist a scope the user chose in the app. `source` matters: only a 'ui'
-    choice outranks the scope derived from the networks table, so a launch-time
-    override or an auto-derived scope never pins itself into future runs."""
-    payload = {
-        "id": scope.get("id"), "label": scope.get("label"), "source": source,
-        "states": sorted(scope.get("states") or []),
-        "counties": sorted(scope["counties"]) if scope.get("counties") else None,
-    }
-    conn.execute("INSERT OR REPLACE INTO build_info (key, value) VALUES (?, ?)",
-                 (SCOPE_KEY, json.dumps(payload)))
-    conn.commit()
-
-
-def load_ui_scope(conn: sqlite3.Connection) -> dict | None:
-    """The scope the user explicitly chose in the UI, if any."""
-    try:
-        row = conn.execute("SELECT value FROM build_info WHERE key = ?", (SCOPE_KEY,)).fetchone()
-    except sqlite3.Error:
-        return None
-    if not row:
-        return None
-    try:
-        payload = json.loads(row[0])
-    except ValueError:
-        return None
-    if payload.get("source") != "ui":
-        return None
-    states = {str(s).lower() for s in payload.get("states") or []}
-    if not states:
-        return None
-    counties = payload.get("counties")
-    return {
-        "id": payload.get("id") or DERIVED_SCOPE_ID,
-        "label": payload.get("label") or "Chosen in the app",
-        "description": "Scope chosen in the UI",
-        "states": states,
-        "counties": {norm_county(c) for c in counties} if counties else None,
-        "enabled": True,
-    }

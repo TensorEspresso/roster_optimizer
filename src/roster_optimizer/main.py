@@ -11,7 +11,7 @@ from pathlib import Path
 from .config import OptimizerConfig
 from .database import load_all, load_payer_roster, load_weights_from
 from .fast_engine import NativeEngine
-from .scope import derive_scope_from_networks, empty_scope, estimate_build_work, load_ui_scope
+from .scope import derive_scope_from_networks, empty_scope, estimate_build_work
 from .search import RosterOptimizer
 
 # Build-work ceiling for an auto-derived scope, in coverage haversine tests.
@@ -62,18 +62,15 @@ def main() -> None:
         args.patience = 3
         args.enable_swaps = False
 
-    # The app takes no geography as a startup input: the networks table defines
-    # the universe the optimizer must see. A launch scope was a silent data
-    # truncation (SE Michigan dropped network 7's Washtenaw providers and
-    # network 8's entire Indiana geography). With no networks saved the app
-    # boots into an empty scope rather than guessing a geography.
+    # The app takes no geography as a startup input: the networks table is the
+    # only scope source and defines the universe the optimizer must see. A
+    # launch scope was a silent data truncation (SE Michigan dropped network 7's
+    # Washtenaw providers and network 8's entire Indiana geography). With no
+    # networks saved the app boots into an empty scope, not a guessed geography.
     with closing(sqlite3.connect(args.db)) as con:
         con.row_factory = sqlite3.Row
-        scope = load_ui_scope(con)
-        scope_source = "chosen in the UI"
-        if scope is None:
-            scope = derive_scope_from_networks(con)
-            scope_source = "saved networks"
+        scope = derive_scope_from_networks(con)
+        scope_source = "saved networks"
         if scope is None:
             scope, scope_source = empty_scope(), "no networks saved yet"
         if not scope["enabled"]:
