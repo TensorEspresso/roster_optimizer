@@ -6,7 +6,9 @@
 // prune per county. Distance state is a per-(entity, county) min-distance
 // array, also lazy and cached. Scoring = OR of in-roster masks per cell +
 // popcount (coverage) or running-min + ramp mean (distance).
-// Candidate scoring = same with candidate OR'd / min'd in.
+// Adequacy (S3): per-cell roster union + uint8 refcounts; score reads cached
+// counts; a candidate adds one popcount of (cand & ~union); add/remove fold
+// one entity's masks. Candidate scoring = same with candidate OR'd / min'd in.
 // Set-aside entities are skipped.
 //
 // Weighted objective: the engine owns the full weighted formula.

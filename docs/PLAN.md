@@ -380,6 +380,12 @@ thread/omp/mutex anywhere; `CMakeLists.txt` uses `-O3 -Wall -Wextra`, no `-march
 - **S3 — adequacy incremental.** Per-cell roster union + `uint8` refcounts per (cell,
   member-in-bucket) = 8×M bytes (431 KB at MI, 17 MB national). Score → cached counts; candidate
   gain → `Σ_c popcount(cand_c & ~union_c)`. Remove stops triggering a global recompute.
+  **Status 2026-12-08:** DONE. Union + refcounts in `engine.cpp`; add/remove fold one entity's
+  masks; score reads cached counts; candidate = one popcount of (cand & ~union). Gate
+  `tests/test_s3_union_parity.py`: add/remove round-trip, forward-vs-reversed order, removal ==
+  smaller fresh roster, clear+re-add — max diff 0.00e+00. Score phase 0.013 → <0.001 s (MI),
+  TX deltas 13.6 → 3.8 ms/cand; stored scores unchanged on all five networks. Remove still pays
+  the distance-state recompute (CA 24.9 s) — that is S4's scope.
 - **S4 — access proper.** `m1n` updated incrementally on add; on remove, recompute only the
   (member, specialty) pairs the removed entity owned. Distance cache becomes network-local,
   `uint16`, clamped at access_clamp; a no-access sentinel distinct from worst access; normalization

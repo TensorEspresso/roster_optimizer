@@ -27,6 +27,10 @@
 //     a county: dot(provider_unit, county_centroid_unit) below cos((r+rho)/R)
 //     removes the whole member loop. The kChordBand margin keeps every mask bit
 //     identical to the unpruned gate; reach_prunes counts the skips.
+//   - S3: adequacy is incremental. Per-cell roster union (bits) + uint8
+//     refcounts per member; add/remove fold one entity's masks in or out, so
+//     score reads cached counts and a candidate is one popcount of
+//     (cand & ~union). A removal no longer re-ORs the roster per score call.
 // Scoring semantics are unchanged; the C ABI is unchanged (engine_stats() is an
 // additive diagnostic export).
 #include "engine.h"
@@ -158,6 +162,17 @@ struct EngineImpl {
     std::vector<bool> in_roster;
     std::vector<bool> aside;
 
+    // ── S3: incremental adequacy union ──
+    // union_mask[c]: one bit per member of the cell's county-local range
+    // covered by at least one roster entity. union_refs[c]: uint8 refcount per
+    // member (how many roster entities cover it). union_covered[c]: the
+    // maintained popcount. Add folds +1 per covered member, remove folds -1,
+    // so score reads cached counts and a candidate is one popcount of
+    // (cand & ~union) instead of re-OR-ing the roster per call.
+    std::vector<std::vector<uint64_t>> union_mask;   // [cell][words_of_county]
+    std::vector<std::vector<uint8_t>> union_refs;    // [cell][members_in_county]
+    std::vector<int> union_covered;                  // [cell]
+
     // ── distance objective state (radius-normalized access ramp) ──
     // m1n[member][specialty] = min distance to any roster provider (uncapped mi).
     std::vector<double> m1n;
@@ -279,33 +294,62 @@ struct EngineImpl {
         return mask_cache.emplace(k, std::move(mask)).first->second.data();
     }
 
-    // Members covered in cell c by (roster ∪ {extra}). extra is honoured only
-    // when it is neither in the roster nor set aside (same as before).
-    // `scratch` is caller-owned so parallel workers each get their own buffer.
-    int cell_covered_count(int c, int extra, std::vector<uint64_t>& scratch) const {
+    // S3: covered members in cell c under (roster ∪ {extra}), from the
+    // maintained union plus one popcount of (cand & ~union). extra is honoured
+    // only when it is neither in the roster nor set aside (same rule as before).
+    int cell_covered_with(int c, int extra) const {
+        const int covered = union_covered[c];
+        if (extra < 0) return covered;
         const int words = words_of_county[cell_county[c]];
-        scratch.assign(size_t(words), 0ULL);
-        for (int e : eligible_of_cell[c]) {
-            const bool use = in_roster[e] || (e == extra && !in_roster[e] && !aside[e]);
-            if (!use) continue;
-            const uint64_t* m = mask_for(e, c);
-            for (int w = 0; w < words; ++w) scratch[w] |= m[w];
+        const uint64_t* cand = mask_for(extra, c);
+        const uint64_t* u = union_mask[c].data();
+        int gain = 0;
+        for (int w = 0; w < words; ++w) gain += __builtin_popcountll(cand[w] & ~u[w]);
+        return covered + gain;
+    }
+
+    // S3: fold one entity's masks into the per-cell union. sign=+1 on add,
+    // -1 on remove. Refcounts keep the union exact under removal: a bit clears
+    // only when the last covering entity leaves. Integer-only bookkeeping,
+    // serial by design — adds and removes are not hot paths.
+    void union_apply(int ent, int sign) {
+        for (int c = 0; c < cell_count; ++c) {
+            const int spec = cell_specialty[c];
+            if (spec < 0 || spec >= specialty_count) continue;
+            if (!entity_can_serve(ent, spec)) continue;
+            const uint64_t* m = mask_for(ent, c);
+            const int words = words_of_county[cell_county[c]];
+            std::vector<uint64_t>& u = union_mask[c];
+            std::vector<uint8_t>& r = union_refs[c];
+            for (int w = 0; w < words; ++w) {
+                uint64_t bits = m[w];
+                while (bits) {
+                    const int b = __builtin_ctzll(bits);
+                    bits &= bits - 1;
+                    const size_t i = size_t(w) * 64 + b;
+                    if (sign > 0) {
+                        if (r[i]++ == 0) { u[w] |= (1ULL << b); ++union_covered[c]; }
+                    } else if (--r[i] == 0) {
+                        u[w] &= ~(1ULL << b); --union_covered[c];
+                    }
+                }
+            }
         }
-        int count = 0;
-        for (int w = 0; w < words; ++w) count += __builtin_popcountll(scratch[w]);
-        return count;
     }
 
     double score_with_extra(std::vector<int> extra) const {
         if (cell_count == 0) return 0.0;
-        const int extra_idx = extra.empty() ? -1 : extra[0];
+        int extra_idx = -1;
+        if (!extra.empty()) {
+            const int e0 = extra[0];
+            if (e0 >= 0 && e0 < entity_count && !in_roster[e0] && !aside[e0]) extra_idx = e0;
+        }
         // Small scopes stay serial: spawning threads would cost more than the work.
         if (cell_count < 96) {
-            std::vector<uint64_t> scratch;
             double sum = 0.0;
             for (int c = 0; c < cell_count; ++c) {
                 const int total = members_in_county(c);
-                const int covered = cell_covered_count(c, extra_idx, scratch);
+                const int covered = cell_covered_with(c, extra_idx);
                 sum += total > 0 ? (double(covered) / double(total)) : 0.0;
             }
             return sum / double(cell_count) * 100.0;
@@ -320,10 +364,9 @@ struct EngineImpl {
             EvictGate gate(cache_evict);
             std::atomic<int> next(0);
             auto worker = [&]() {
-                std::vector<uint64_t> scratch;
                 for (int c = next.fetch_add(1); c < cell_count; c = next.fetch_add(1)) {
                     const int total = members_in_county(c);
-                    const int covered = cell_covered_count(c, extra_idx, scratch);
+                    const int covered = cell_covered_with(c, extra_idx);
                     ratios[c] = total > 0 ? (double(covered) / double(total)) : 0.0;
                 }
             };
@@ -839,6 +882,16 @@ Engine* engine_build(int member_count, int provider_count, int cell_count,
         if (e->members_in_county(c) > 0) e->scored_cell_count++;
     }
 
+    // S3: per-cell union + refcounts start empty; engine_add folds each roster
+    // entity in, engine_remove folds it back out.
+    e->union_mask.assign(size_t(cell_count), std::vector<uint64_t>());
+    e->union_refs.assign(size_t(cell_count), std::vector<uint8_t>());
+    e->union_covered.assign(cell_count, 0);
+    for (int c = 0; c < cell_count; ++c) {
+        e->union_mask[c].assign(size_t(e->words_of_county[e->cell_county[c]]), 0ULL);
+        e->union_refs[c].assign(size_t(e->members_in_county(c)), 0);
+    }
+
     // Thresholds are seeded with a fixed placeholder instead of a computed
     // worst case: the radius ramp caps every distance at the cell radius, so
     // the exact dataset-wide maximum never enters a decision. The old sweep
@@ -921,6 +974,7 @@ void engine_add(Engine* e, int entity_idx) {
     if (p->in_roster[entity_idx]) return;
     p->in_roster[entity_idx] = true;
     p->roster_add_metric(entity_idx);
+    p->union_apply(entity_idx, +1);
 
     // Thresholds carried over from the previous roster are >= the ones about to
     // hold, so pruning during this update stays conservative; they are refreshed
@@ -981,6 +1035,7 @@ void engine_remove(Engine* e, int entity_idx) {
     if (!p->in_roster[entity_idx]) return;
     p->in_roster[entity_idx] = false;
     p->roster_remove_metric(entity_idx);
+    p->union_apply(entity_idx, -1);
     p->recompute_distance_state();
 }
 
@@ -988,6 +1043,11 @@ void engine_clear_roster(Engine* e) {
     auto* p = (EngineImpl*)e;
     std::fill(p->in_roster.begin(), p->in_roster.end(), false);
     p->roster_reset_metric();
+    for (int c = 0; c < p->cell_count; ++c) {
+        std::fill(p->union_mask[c].begin(), p->union_mask[c].end(), 0ULL);
+        std::fill(p->union_refs[c].begin(), p->union_refs[c].end(), 0);
+        p->union_covered[c] = 0;
+    }
     p->recompute_distance_state();
 }
 
@@ -1015,6 +1075,7 @@ void engine_set_aside(Engine* e, int entity_idx, int aside) {
     if (p->aside[entity_idx] && p->in_roster[entity_idx]) {
         p->in_roster[entity_idx] = false;
         p->roster_remove_metric(entity_idx);
+        p->union_apply(entity_idx, -1);
         p->recompute_distance_state();
     } else if (!p->aside[entity_idx] && was_aside) {
         // Back in the candidate pool, not in the roster: no distance state to
