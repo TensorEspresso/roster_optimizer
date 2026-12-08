@@ -29,7 +29,7 @@ The web UI (`--web`) is a single page with five sidebar sections. **Roster** (de
 
 The Optimization section is tabled (owner decision, 2026-12-02): the roster/network/universe data layer comes first. Its view, its client wiring and the in-process scoring engine it drove are removed; they return as one change from commit `dab823e` (`git show dab823e:src/roster_optimizer/web_app.py`). What was taken out is listed in that commit, and nothing in the working app depends on it.
 
-A network is scored on its own terms: `/api/network_rescore` loads that network's geography, specialty scope and radius rule from the tables, builds its own `NativeEngine`, and stores the result in `network_scores` with a membership hash. The stored score is reused until the membership, the radius rule or the objective changes — the UI says which of the three moved. Nothing else in the process is kept warm: the app boots with no frames loaded, and the listing pages are SQL reads answered per request.
+A network is scored on its own terms: `/api/network_rescore` loads that network's geography, specialty scope and radius rule from the tables, builds its `NativeEngine` (or reuses a cached one), and stores the result in `network_scores` with a membership hash. The stored score is reused until the membership, the radius rule or the objective changes — the UI says which of the three moved. A small LRU keeps built engines warm so repeated rescores skip load and build — derived state keyed by database-file birthtime and a fresh county-type read, dropped on rebuild or a county-type change; the app otherwise boots with no frames loaded, and the listing pages are SQL reads answered per request.
 
 Two-phase local search with configurable strategy:
 
@@ -67,7 +67,7 @@ On Windows the same steps work with `cmake -B build -G "Visual Studio 17 2022" -
 ## Usage
 
 **The data layer is the database schema.** The CLI, the web UI and the engine consume `data/roster.db` —
-one store, twelve tables — through `database.load_*` and the schema in `schema.py`. No data files, no CSVs, no
+one store, thirteen tables — through `database.load_*` and the schema in `schema.py`. No data files, no CSVs, no
 JSON, no ingestion step in the runtime path.
 
 ### Build the dev database (precursor)
@@ -130,7 +130,7 @@ the generated dataset, and that rebuilds are idempotent.
 
 ### The schema
 
-Everything the app knows about data is these tables — `entities`, `providers`, `members`, `cells`, `weights`,
+Everything the app knows about data is these tables — `entities`, `providers`, `members`, `cells`, `counties`, `weights`,
 `roster`, `runs`, `build_info`, `networks`, `network_entities`, `network_scores`, `network_entity_service`. Nothing else is the app's source of truth. Entities carry a `lobs` column — a JSON array of their contracted lines of business (e.g. `["commercial"]`). The roster table (session `default`) holds the payer's contracted entities, and the Roster page renders that table with LOB badges — it is the roster, not a copy of it.
 
 **Pool / Roster** — provider-level data with entity grouping:
@@ -237,7 +237,7 @@ result = optimizer.optimize()
 roster_optimizer/
 ├── src/roster_optimizer/     # Package
 │   ├── config.py              # OptimizerConfig dataclass + validation
-│   ├── schema.py              # SQLite schema + DDL (12 tables incl. networks/scores/service)
+│   ├── schema.py              # SQLite schema + DDL (13 tables incl. counties/networks/scores/service)
 │   ├── scope.py               # Scope derived from the networks table (no CLI geography input)
 │   ├── database.py            # SQLite loader — the canonical tuple
 │   ├── scoring.py             # numpy reference — parity oracle (not a scoring path)
