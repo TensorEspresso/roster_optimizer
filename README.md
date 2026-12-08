@@ -122,7 +122,7 @@ the generated dataset, and that rebuilds are idempotent.
 | `--verbosity` | 0=silent, 1=summary, 2=per-round (default: 1) |
 | `--output` | Write results to JSON file (default: stdout) |
 | `--quick` | Quick test mode (10 rounds, no swaps) |
-| `--distance-weight` | Weight for the mean-distance objective (default: 0; access gets the remainder) |
+| `--distance-weight` | Weight for the access objective (radius-normalized graded distance; default: 0; adequacy takes the remainder). The flag keeps its historical name |
 | `--web` | Launch local web UI instead of a CLI run |
 | `--web-port` | Web UI port (default: 8765) |
 
@@ -144,17 +144,9 @@ Everything the app knows about data is these tables — `entities`, `providers`,
 `radius_mi`. The app re-derives the nested `{state: {county: {specialty: radius}}}` mapping
 from the table at load time.
 
-Binary coverage: member has access if **any** provider of matching specialty is within the distance threshold.
+Binary coverage (adequacy): member is covered if **any** provider of matching specialty is within the distance threshold.
 
-**Objectives** — the weighted objective is owned by the native engine: `access` (coverage), `distance` (county-scoped mean
-distance) and any column metric (`efficiency`, `effectiveness`, …). Access gets the remainder
-weight: `1.0 - distance - sum(column weights)`. The `distance` objective is radius-normalized:
-per (county, specialty) cell with radius r, each member contributes `max(0, 1 − d/r)`, where d
-is the member's minimum distance to the nearest roster provider of that specialty (capped at r);
-the cell is 100 × the mean contribution, the scalar the mean across scored cells — access only
-improves inside the adequacy radius, and there is no singleton-roster normalization. It is
-enabled via `--distance-weight` on the CLI, or per network in the network editor's weights
-fields (the objective belongs to the network being scored; access takes the remainder). Column metrics are normalized
+**Objectives** — the weighted objective is owned by the native engine: `adequacy` (coverage), `access` (the radius-normalized graded distance — the engine and the `--distance-weight` flag still call it *distance*) and any column metric (`efficiency`, `effectiveness`, …). Adequacy gets the remainder weight: `1.0 - access - sum(column weights)`. The `access` objective is radius-normalized: per (county, specialty) cell with radius r, each member contributes `max(0, 1 − d/r)`, where d is the member's minimum distance to the nearest roster provider of that specialty (capped at r); the cell is 100 × the mean contribution, the scalar the mean across scored cells — access only improves inside the adequacy radius, and there is no singleton-roster normalization. It is enabled via `--distance-weight` on the CLI (the flag keeps its historical name; it sets the access weight), or per network in the network editor's weights fields (the objective belongs to the network being scored; adequacy takes the remainder). Column metrics are normalized
 to 0-100 using pool min/max — per-entity sums and pool min/max are build-time data; the session
 weights are set via `engine_set_objective` (O(1), no recompute). The engine maintains running
 roster metric sums incrementally on add/remove, so a candidate evaluation is a single native
