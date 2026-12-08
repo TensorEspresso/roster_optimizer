@@ -55,7 +55,8 @@ def members_dots(mx0, my0, mw, mh, c):
     for (la, lo) in T.members[c]:
         dx = (lo - T.CENT[c][1]) * 69.0 * math.cos(math.radians(T.CENT[c][0])) * S
         dy = (la - T.CENT[c][0]) * 69.0 * S
-        ax.plot([cx + dx], [cy + dy], "o", ms=4.2, color=C_ACC, alpha=0.9)
+        ax.plot([cx + dx], [cy + dy], "o", ms=4.2, color=C_ACC, alpha=0.9,
+                markeredgecolor=C_PANEL, markeredgewidth=0.6)
 
 def providers_dots(mx0, my0, mw, mh, crossed=None):
     for name, ps in T.PROV.items():
@@ -71,7 +72,8 @@ def providers_dots(mx0, my0, mw, mh, crossed=None):
                 dy = (pp[0] - T.CENT[cc][0]) * 69.0 * S
                 xs.append((cx + dx, cy + dy))
         for (x, y) in xs:
-            ax.plot([x], [y], "o", ms=8.5, color=col, zorder=5)
+            ax.plot([x], [y], "o", ms=8.5, color=col, zorder=5,
+                    markeredgecolor=C_PANEL, markeredgewidth=1.2)
             if crossed and name in crossed:
                 ax.plot([x - 0.09, x + 0.09], [y - 0.09, y + 0.09], "-", color=C_BAD, lw=2, zorder=6)
                 ax.plot([x - 0.09, x + 0.09], [y + 0.09, y - 0.09], "-", color=C_BAD, lw=2, zorder=6)
@@ -115,12 +117,12 @@ def card(cy, title, lines, col):
     ax.text(x0 + 0.5, cy - 0.22, title, fontsize=8.6, fontweight="bold", color=col)
     for i, ln in enumerate(lines):
         ax.text(x0 + 0.5, cy - 0.52 - i * 0.26, ln, fontsize=7.6, color=C_TXT, family="monospace")
-card(y1 - 0.55, "networks row (as stored)", [
+card(y1 - 0.75, "networks row (as stored)", [
     'states ["mi"]  counties ["wayne","washtenaw","oakland"]',
     'specialties ["cardiology"]  radius_mode global  radius_mi 15.0'], C_WARN)
-ax.add_patch(FancyArrowPatch(((x0 + x1) / 2, y1 - 1.75), ((x0 + x1) / 2, y1 - 2.05),
+ax.add_patch(FancyArrowPatch(((x0 + x1) / 2, y1 - 1.95), ((x0 + x1) / 2, y1 - 2.20),
              arrowstyle="-|>", mutation_scale=13, linewidth=1.5, color=C_EDGE))
-card(y1 - 2.05, f"NetworkSpec → hash {T.h}", [
+card(y1 - 2.25, f"NetworkSpec → hash {T.h}", [
     'states {mi}  counties {oakland, wayne, washtenaw}',
     'specialties {cardiology}  radius_mi 15.0  radii {}'], C_OK)
 ax.text(x0 + 0.3, y0 + 0.20, "scope.network_scope_spec → scope_hash (scope.py). D2 made one spelling authoritative.",
@@ -194,7 +196,7 @@ ax.text(pv[0] - 0.80, pv[1] + 0.06, "p — provider A1", fontsize=7.8, color=C_O
 ax.text(mv[0] - 1.15, mv[1] - 0.25, f"m — wayne m{T.cov[T.j]}", fontsize=7.8, color=C_ACC)
 cmx, cmy = (pv[0] + mv[0]) / 2, (pv[1] + mv[1]) / 2
 ax.text(cmx + 0.10, cmy + 0.10, "chord", fontsize=7.2, color=C_WARN)
-ax.text(ccx + 0.35, ccy + 0.45, "θ (exaggerated ×5)", fontsize=7.4, color=C_WARN)
+ax.text(ccx - 0.15, ccy - 0.45, "θ (exaggerated ×5)", fontsize=7.4, color=C_WARN)
 nx = x0 + 3.3
 rows = [
     (f"Take provider A1's lat, lon: {T.PROV['A'][0][0]}, {T.PROV['A'][0][1]}.", C_WARN),
@@ -221,21 +223,21 @@ ax.text(x0 + 0.3, y1 - 0.56, "Purpose: turn the yes/no boxes into the numbers th
 groups = [("wayne", T.adeq["wayne"] * 100, T.acc_cell["wayne"]),
           ("washtenaw", T.adeq["washtenaw"] * 100, T.acc_cell["washtenaw"]),
           ("oakland", T.adeq["oakland"] * 100, T.acc_cell["oakland"]),
-          ("network", T.net_adeq, T.net_acc)]
+          ("network", T.net_adeq * 100, T.net_acc)]
 bx0 = x0 + 1.55; bar_w = 4.6
-chip(x0 + 0.3, y1 - 0.78, "adequacy %", C_OK, w=1.3)
-chip(x0 + 1.75, y1 - 0.78, "access / 100", C_ACC, w=1.5)
-yy = y1 - 1.20
+chip(x0 + 0.3, y1 - 0.95, "adequacy %", C_OK, w=1.3)
+chip(x0 + 1.75, y1 - 0.95, "access / 100", C_ACC, w=1.5)
+yy = y1 - 1.35
 for name, a, acc in groups:
-    ax.text(x0 + 0.3, yy + 0.20, name, fontsize=8.0, color=C_TXT)
-    ax.add_patch(Rectangle((bx0, yy + 0.24), bar_w * a / 100, 0.16, facecolor=C_OK, edgecolor="none"))
-    ax.add_patch(Rectangle((bx0, yy), bar_w * acc / 100, 0.16, facecolor=C_ACC, edgecolor="none"))
-    ax.text(bx0 + bar_w * a / 100 + 0.10, yy + 0.30, f"{a:.1f}", fontsize=7.4, color=C_OK)
-    ax.text(bx0 + bar_w * acc / 100 + 0.10, yy + 0.06, f"{acc:.1f}", fontsize=7.4, color=C_ACC)
-    yy -= 0.40
-ax.text(x0 + 0.3, y0 + 0.14, "adequacy(cell) = 100 × covered / total — covered = nearest specialty provider within r",
+    ax.text(x0 + 0.3, yy + 0.15, name, fontsize=8.0, color=C_TXT)
+    ax.add_patch(Rectangle((bx0, yy + 0.18), bar_w * a / 100, 0.13, facecolor=C_OK, edgecolor="none"))
+    ax.add_patch(Rectangle((bx0, yy), bar_w * acc / 100, 0.13, facecolor=C_ACC, edgecolor="none"))
+    ax.text(bx0 + bar_w * a / 100 + 0.10, yy + 0.22, f"{a:.1f}", fontsize=7.4, color=C_OK)
+    ax.text(bx0 + bar_w * acc / 100 + 0.10, yy + 0.02, f"{acc:.1f}", fontsize=7.4, color=C_ACC)
+    yy -= 0.36
+ax.text(x0 + 0.3, y0 + 0.12, "adequacy(cell) = 100 × covered / total — covered = nearest specialty provider within r",
         fontsize=7.2, color=C_OK, style="italic")
-ax.text(x0 + 0.3, y0 + 0.02, "access(cell) = 100 × mean over members of max(0, 1 − d/r) · network = mean over cells",
+ax.text(x0 + 0.3, y0 + 0.01, "access(cell) = 100 × mean over members of max(0, 1 − d/r) · network = mean over cells",
         fontsize=7.2, color=C_ACC, style="italic")
 
 plt.savefig(os.path.join(HERE, "scoring_engine_walkthrough.png"), facecolor=fig.get_facecolor(), bbox_inches="tight")
