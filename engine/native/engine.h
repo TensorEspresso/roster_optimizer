@@ -101,7 +101,7 @@ double engine_score_weighted_candidate(Engine* e, int entity_idx);
 //            dist_bytes, dist_entries, dist_hits, dist_misses,
 //            eligible_pairs, entity_count, mask_cache_cap, dist_cache_cap]
 //   engine_distance_stats: distance-objective internals.
-//     out = [max_distance, reserved(0), reserved(0), raw access (current roster)]
+//     out = [reserved(0), reserved(0), reserved(0), raw access (current roster)]
 void engine_stats(Engine* e, long long* out, int n);
 void engine_distance_stats(Engine* e, double* out, int n);
 

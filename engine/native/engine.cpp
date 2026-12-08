@@ -9,9 +9,10 @@
 //     the current candidate), held in a byte-capped cache.
 //   - The per-entity × member min-distance matrix (E × M × 8) is gone: same
 //     county-local shape, on demand, byte-capped cache.
-//   - max_distance no longer scans all providers × all members; it is bounded
-//     per county by the farthest bbox corner (inflated, so the bound is safe)
-//     and verified exactly against the members of any pair that could still win.
+//   - The max_distance sweep is gone: thresholds are seeded with a fixed
+//     placeholder (kPlaceholderDistance) instead of the dataset-wide worst
+//     member×provider distance. The radius ramp caps every distance at the
+//     cell radius, so the exact worst-case value never enters a decision.
 //   - Member/specialty loops are restricted to counties that actually carry a
 //     cell of that specialty (counties_with_specialty), not all members.
 // Scoring semantics are unchanged; the C ABI is unchanged (engine_stats() is an
@@ -37,10 +38,12 @@ constexpr double EARTH_RADIUS_MI = 3958.8;
 constexpr size_t MASK_CACHE_CAP_BYTES = 192ull << 20;   // 192 MiB
 constexpr size_t DIST_CACHE_CAP_BYTES = 320ull << 20;   // 320 MiB
 
-// Safety inflation for the county-bbox distance upper bound. Great-circle
-// distance is not convex in (lat, lon) over large rectangles, so the corner
-// bound is inflated; a larger bound only costs extra exact verification.
-constexpr double BBOX_INFLATE = 1.02;
+// Placeholder "worst case" distance (miles), seeded into every threshold and
+// distance array before real values exist. The largest member-provider distance
+// possible on Earth is half the circumference (~12,450 mi), so this is provably
+// >= any real distance; the ramp caps every value at the cell radius (r <= 40 mi),
+// so any larger constant would score identically.
+constexpr double kPlaceholderDistance = 20000.0;
 
 struct EngineImpl {
     int member_count = 0;
@@ -85,7 +88,7 @@ struct EngineImpl {
     size_t eligible_pairs = 0;
     // specialty -> counties that carry a cell of that specialty
     std::vector<std::vector<int>> counties_with_specialty;
-    // county bounding boxes (for the max_distance bound)
+    // county bounding boxes (metric-ball centroids)
     std::vector<double> county_min_lat, county_max_lat, county_min_lon, county_max_lon;
 
     // ── lazily materialized state (mutable; caches, never authority) ──
@@ -115,7 +118,6 @@ struct EngineImpl {
     std::vector<double> county_threshold;    // [county]
     // Metric ball per county: centroid + radius to the farthest member.
     std::vector<double> county_centroid_lat, county_centroid_lon, county_radius;
-    double max_distance = 0.0;
     int scored_cell_count = 0;
 
     // ── weighted objective state (unchanged by S2) ──
@@ -226,7 +228,7 @@ struct EngineImpl {
     // (provider, member); exact, never approximate.
     bool provider_can_improve(int p, int county) const {
         const double t = county_threshold[county];
-        if (t >= max_distance) return true;      // no threshold established yet
+        if (t >= kPlaceholderDistance) return true;  // no threshold established yet
         const double d = haversine_rad(
             provider_lat[p], provider_lon[p],
             county_centroid_lat[county], county_centroid_lon[county]) * EARTH_RADIUS_MI;
@@ -251,7 +253,7 @@ struct EngineImpl {
         ++dist_cache_misses;
         const int from = county_start[county];
         const int to = county_start[county + 1];
-        std::vector<float> d(size_t(to - from), float(max_distance));
+        std::vector<float> d(size_t(to - from), float(kPlaceholderDistance));
         for (int p : providers_of_entity[ent]) {
             if (!provider_can_improve(p, county)) continue;
             const double plat = provider_lat[p];
@@ -321,7 +323,7 @@ struct EngineImpl {
     // specialty. Only counties carrying a cell of that specialty are touched —
     // other m1n slots are never read.
     void recompute_m1n() {
-        std::fill(m1n.begin(), m1n.end(), max_distance);
+        std::fill(m1n.begin(), m1n.end(), kPlaceholderDistance);
         for (int ent = 0; ent < entity_count; ++ent) {
             if (!in_roster[ent]) continue;
             for (int s = 0; s < specialty_count; ++s) {
@@ -643,51 +645,16 @@ Engine* engine_build(int member_count, int provider_count, int cell_count,
         if (e->members_in_county(c) > 0) e->scored_cell_count++;
     }
 
-    // max_distance: dataset-wide worst member×provider distance. Bounded per
-    // (provider, county) by the farthest bbox corner (inflated), then verified
-    // exactly for the pairs that could still hold the maximum.
-    e->max_distance = 0.0;
-    if (provider_count > 0) {
-        std::vector<std::pair<double, int>> bounds;  // ub, provider
-        bounds.reserve(size_t(provider_count) * 2);
-        for (int k = 0; k < e->county_count; ++k) {
-            if (e->county_start[k] == e->county_start[k + 1]) continue;
-            bounds.clear();
-            for (int p = 0; p < provider_count; ++p) {
-                const double plat = e->provider_lat[p];
-                const double plon = e->provider_lon[p];
-                double corner = 0.0;
-                corner = std::max(corner, e->haversine_rad(plat, plon, e->county_min_lat[k], e->county_min_lon[k]));
-                corner = std::max(corner, e->haversine_rad(plat, plon, e->county_min_lat[k], e->county_max_lon[k]));
-                corner = std::max(corner, e->haversine_rad(plat, plon, e->county_max_lat[k], e->county_min_lon[k]));
-                corner = std::max(corner, e->haversine_rad(plat, plon, e->county_max_lat[k], e->county_max_lon[k]));
-                bounds.emplace_back(corner * EARTH_RADIUS_MI * BBOX_INFLATE, p);
-            }
-            // Any pair whose upper bound is below the best exact value found so
-            // far cannot hold the maximum, so exact work is confined to the rest.
-            std::sort(bounds.begin(), bounds.end(),
-                      [](const std::pair<double, int>& a, const std::pair<double, int>& b) {
-                          return a.first > b.first;
-                      });
-            for (const auto& bnd : bounds) {
-                if (bnd.first < e->max_distance) break;
-                const int p = bnd.second;
-                for (int i = e->county_start[k]; i < e->county_start[k + 1]; ++i) {
-                    const int m = e->members_of_county[i];
-                    const double d = e->haversine_rad(e->member_lat[m], e->member_lon[m],
-                                                     e->provider_lat[p], e->provider_lon[p]) * EARTH_RADIUS_MI;
-                    if (d > e->max_distance) e->max_distance = d;
-                }
-            }
-        }
-    }
-    if (e->max_distance <= 0.0) e->max_distance = 1.0;
+    // Thresholds are seeded with a fixed placeholder instead of a computed
+    // worst case: the radius ramp caps every distance at the cell radius, so
+    // the exact dataset-wide maximum never enters a decision. The old sweep
+    // cost ~90% of the build for a number no consumer reads exactly.
 
     // Sized here rather than at the end of build(): pruning arrays must exist
-    // before any dist_for call. The sentinel threshold keeps pruning disabled
-    // until recompute_distance_state() computes real cell distances.
-    e->cell_distance_max.assign(cell_count, e->max_distance);
-    e->county_threshold.assign(e->county_count, e->max_distance);
+    // before any dist_for call. The placeholder threshold keeps pruning
+    // disabled until recompute_distance_state() computes real cell distances.
+    e->cell_distance_max.assign(cell_count, kPlaceholderDistance);
+    e->county_threshold.assign(e->county_count, kPlaceholderDistance);
 
     e->in_roster.assign(e->entity_count, false);
     e->aside.assign(e->entity_count, false);
@@ -705,7 +672,7 @@ Engine* engine_build(int member_count, int provider_count, int cell_count,
     e->roster_provider_count = 0;
     e->distance_weight = 0.0;
 
-    e->m1n.assign(size_t(e->member_count) * e->specialty_count, e->max_distance);
+    e->m1n.assign(size_t(e->member_count) * e->specialty_count, kPlaceholderDistance);
     e->cell_distance.assign(cell_count, 0.0);
     e->recompute_distance_state();
 
@@ -853,13 +820,14 @@ void engine_stats(Engine* e, long long* out, int n) {
 }
 
 // Additive diagnostic: distance-objective internals. The singleton
-// normalization constants are retired — access is graded against each cell's
-// radius, so there is no normalization range to report.
-// out = [max_distance, reserved(0), reserved(0), raw access (current roster)]
+// normalization constants and the max_distance diagnostic are retired —
+// access is graded against each cell's radius, and the engine seeds its
+// thresholds with a fixed placeholder instead of computing a worst case.
+// out = [reserved(0), reserved(0), reserved(0), raw access (current roster)]
 void engine_distance_stats(Engine* e, double* out, int n) {
     if (!e || !out || n <= 0) return;
     auto* p = (EngineImpl*)e;
-    double v[4] = {p->max_distance, 0.0, 0.0, p->raw_distance()};
+    double v[4] = {0.0, 0.0, 0.0, p->raw_distance()};
     for (int i = 0; i < n && i < 4; ++i) out[i] = v[i];
 }
 

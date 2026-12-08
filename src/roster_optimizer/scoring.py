@@ -15,16 +15,15 @@ Coverage semantics (matches engine/native/engine.cpp):
   - score = mean coverage_pct across all cells (0–100)
 
 Distance semantics (matches engine/native/engine.cpp):
-  - per cell (state, county, specialty):
-      mean over county members of the min haversine distance (miles) to any
-      roster provider of the cell's specialty (max_distance when the roster
-      has no provider of that specialty)
-  - raw = mean over cells with members of the per-cell means
-  - normalized across all singleton rosters (computed once at engine build):
-      raw_e = mean over scored cells of d_c({e}) for each entity e in the pool
-      min_raw = min(raw_e), max_raw = max(raw_e)
-      normalized = (max_raw - raw) / (max_raw - min_raw) * 100 (clamped 0–100)
-  - higher = closer/better (inverted distance)
+  - per cell (state, county, specialty, radius r):
+      members in that county; each member contributes max(0, 1 − min(d, r)/r)
+      where d = min haversine distance (miles) to any roster provider of the
+      cell's specialty. When the roster has no such provider, d is the
+      PLACEHOLDER_DISTANCE sentinel — the cap min(d, r) makes the exact value
+      irrelevant (it caps at r and contributes 0 either way).
+  - cell value = 100 × mean contribution (0 when unservable or r <= 0)
+  - scalar = mean over cells with members, clamped 0–100
+  - no normalization range: access is graded against each cell's own radius
 
 Distances: haversine, Earth radius 3958.8 mi (radians of arc).
 """
@@ -35,6 +34,12 @@ import numpy as np
 import pandas as pd
 
 EARTH_RADIUS_MI = 3958.8
+
+# Placeholder "worst case" distance (miles) — mirrors the native engine's
+# kPlaceholderDistance. Provably >= any real member-provider distance on Earth
+# (max ~12,450 mi); the ramp caps every value at the cell radius, so the exact
+# figure never enters a decision.
+PLACEHOLDER_DISTANCE = 20000.0
 
 
 def miles_to_radians(miles: float, earth_radius: float = EARTH_RADIUS_MI) -> float:
@@ -227,19 +232,13 @@ def distance_score(members, pool, thresholds, roster):
     entity_spec = {j: entity_spec_by_name[e] for j, e in enumerate(entities)}
     entity_idx = {e: i for i, e in enumerate(entities)}
 
-    # dataset-wide worst-case distance (sentinel for "no provider of this entity")
-    if not pool.empty:
-        p_lat = pool["lat"].to_numpy(dtype=np.float64)
-        p_lon = pool["lon"].to_numpy(dtype=np.float64)
-        d_all = _haversine_rad(
-            member_lat[:, None], member_lon[:, None], p_lat[None, :], p_lon[None, :]
-        ) * EARTH_RADIUS_MI
-        max_distance = float(d_all.max()) if d_all.size else 1.0
-    else:
-        max_distance = 1.0
+    # Sentinel for "no provider of this entity reached this member": the fixed
+    # placeholder. The ramp caps every value at the cell radius, so the exact
+    # dataset-wide worst case is never computed — and never needed.
+    placeholder = PLACEHOLDER_DISTANCE
 
     # dmin[entity][member] = min distance to any provider of the entity
-    dmin = np.full((len(entities), len(members)), max_distance, dtype=np.float64)
+    dmin = np.full((len(entities), len(members)), placeholder, dtype=np.float64)
     for e in entities:
         g = pool[pool["entity"].str.lower() == e]
         if g.empty:
@@ -267,7 +266,7 @@ def distance_score(members, pool, thresholds, roster):
                 if not eligible or r <= 0.0:
                     vals.append(0.0)
                     continue
-                per_member = np.full(len(m_idx), max_distance, dtype=np.float64)
+                per_member = np.full(len(m_idx), placeholder, dtype=np.float64)
                 for j in eligible:
                     per_member = np.minimum(per_member, dmin[j][m_idx])
                 capped = np.minimum(per_member, r)

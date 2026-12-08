@@ -5,8 +5,8 @@ The distance objective is the radius-normalized access ramp: each member
 contributes max(0, 1 − d/r) against its cell radius r, cell value = 100 ×
 mean contribution, scalar = mean over scored cells. This test loads the real
 database at the SE-Michigan scope, subsamples it to a size the numpy reference
-can hold, and compares coverage, distance, the max_distance diagnostic, and
-candidate deltas. Skips if the real DB is absent.
+can hold, and compares coverage, distance, and candidate deltas. Skips if
+the real DB is absent.
 
 Usage: .venv/bin/python tests/test_real_distance_parity.py [entities] [prov_per_entity]
 """
@@ -15,7 +15,6 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-import numpy as np
 import pandas as pd
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -24,7 +23,6 @@ sys.path.insert(0, str(ROOT / "src"))
 from roster_optimizer.database import load_all  # noqa: E402
 from roster_optimizer.fast_engine import NativeEngine  # noqa: E402
 from roster_optimizer.scoring import (  # noqa: E402
-    EARTH_RADIUS_MI,
     access_score,
     distance_score,
     weighted_score,
@@ -33,38 +31,16 @@ from roster_optimizer.scoring import (  # noqa: E402
 DB = ROOT / "data" / "roster_real.db"
 SCOPE = {"id": "se-michigan", "label": "SE Michigan · 3 counties",
          "states": {"mi"}, "counties": {"wayne", "oakland", "macomb"}, "enabled": True}
-MAX_BYTES = 450_000_000  # bound the numpy reference's provider×member matrix
-
-
-def reference_max_distance(members: pd.DataFrame, pool: pd.DataFrame) -> float:
-    """Chunked equivalent of scoring.distance_score's max over all pairs."""
-    m_lat = members["lat"].to_numpy(np.float64)
-    m_lon = members["lon"].to_numpy(np.float64)
-    p_lat = pool["lat"].to_numpy(np.float64)
-    p_lon = pool["lon"].to_numpy(np.float64)
-    best = 0.0
-    chunk = max(1, MAX_BYTES // (8 * len(members)))
-    for i in range(0, len(p_lat), chunk):
-        pl, pn = p_lat[i:i + chunk], p_lon[i:i + chunk]
-        phi1 = np.radians(m_lat)[:, None]
-        phi2 = np.radians(pl)[None, :]
-        dphi = phi2 - phi1
-        dl = np.radians(pn)[None, :] - np.radians(m_lon)[:, None]
-        a = np.sin(dphi / 2) ** 2 + np.cos(phi1) * np.cos(phi2) * np.sin(dl / 2) ** 2
-        d = 2 * np.arcsin(np.sqrt(np.clip(a, 0, 1))) * EARTH_RADIUS_MI
-        best = max(best, float(d.max()))
-    return best
-
-
 def engine_distance_internals(eng: NativeEngine) -> dict:
     """Additive diagnostics added with the S2 engine; absent from the dense
     engine, in which case the caller skips the internals comparison.
-    The singleton normalization slots are retired — raw_access replaces them."""
+    The singleton normalization slots and the max_distance scan are retired —
+    only raw_access remains."""
     probe = getattr(eng, "distance_internals", None)
     if probe is None:
         return {}
     d = probe()
-    return {"max_distance": d["max_distance"], "raw": d["raw_access"]}
+    return {"raw": d["raw_access"]}
 
 
 def subsample(pool: pd.DataFrame, entities: int, prov_per_entity: int) -> pd.DataFrame:
@@ -105,7 +81,6 @@ def main() -> int:
     ref_dist = distance_score(members, pool, thresholds, roster)
 
     internals = engine_distance_internals(eng)
-    ref_max = reference_max_distance(members, pool)
 
     # The real build has NULL effectiveness/efficiency for every provider row,
     # so fast_engine drops them (object dtype -> not numeric) and the engine
@@ -141,12 +116,9 @@ def main() -> int:
     ok = (abs(native_cov - ref_cov) < 0.5 and abs(native_dist - ref_dist) < 0.5
           and abs(native_w - ref_w) < 0.5 and abs(native_wc - ref_wc) < 0.5)
     if internals:
-        rel = abs(internals["max_distance"] - ref_max) / max(ref_max, 1e-9)
-        print(f"max_distance engine {internals['max_distance']:.6f} mi   ref {ref_max:.6f} mi   rel err {rel:.2e}")
         print(f"raw access engine {internals['raw']:.4f}  (native distance {native_dist:.4f})")
-        ok = ok and rel < 1e-9
     else:
-        print("max_distance internals: not exposed by this engine build (skipped)")
+        print("distance internals: not exposed by this engine build (skipped)")
     print("PASS" if ok else "FAIL")
     return 0 if ok else 1
 

@@ -1635,8 +1635,8 @@ function renderDocScoring() {
     S5 += `<text x="936" y="${y + 24}" text-anchor="end" style="font-size:13px;font-weight:700;fill:#0b5d54">${ratio}</text>`;
   });
   S5 += svgText(x5, y5 + 196, 'amber = today (haversine, trig per pair, distances stored) · teal = planned (squared chord, nothing stored)', T_SUB);
-  S5 += svgText(40, y5 + 222, net.name + ' today: 12.31M member×provider scans plus 35.90M haversines spent only on max_distance —', T_BODY);
-  S5 += svgText(40, y5 + 240, 'the access clamp deletes that second number outright, before any cleverness is applied.', T_BODY);
+  S5 += svgText(40, y5 + 222, net.name + ' update: the max_distance sweep is removed — the build seeds thresholds with a fixed 20,000 mi placeholder, not a dataset-wide scan.', T_BODY);
+  S5 += svgText(40, y5 + 240, 'the ramp caps every distance at the cell radius, so the placeholder never enters a decision; the bars above date from the pre-removal analysis.', T_BODY);
   const hot = [[net.name, 0.13e6], ['SE-Michigan', 1.64e6], ['Michigan', 4.73e6], ['national', 187e6]];
   const y6 = y5 + 276;
   S5 += svgText(40, y6 - 12, 'hot state after the build, planned layout (bytes)', 'font-size:10.5px;font-weight:700;fill:#0b5d54');

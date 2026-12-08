@@ -378,10 +378,11 @@ class NativeEngine:
         return dict(zip(keys, (int(v) for v in out)))
 
     def distance_internals(self) -> dict:
-        # Slots 1-2 were the retired singleton normalization constants
-        # (min_norm/max_norm); access is now graded against each cell's
-        # radius, so they are reported as reserved zeros.
-        keys = ["max_distance", "reserved", "reserved", "raw_access"]
+        # All three diagnostic slots are reserved zeros: the singleton
+        # normalization constants (min_norm/max_norm) and the max_distance
+        # scan are retired. Access is graded against each cell's radius, and
+        # the engine seeds thresholds with a fixed placeholder.
+        keys = ["reserved", "reserved", "reserved", "raw_access"]
         out = (ctypes.c_double * len(keys))()
         _load_lib().engine_distance_stats(self._handle, out, len(keys))
         return dict(zip(keys, (float(v) for v in out)))
