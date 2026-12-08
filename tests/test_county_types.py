@@ -1,7 +1,8 @@
 """County-type radii (schema v10): the counties map import and the radius rule.
 
 - tools/import_county_types.py maps QHP county_class codes to county types
-  (C -> urban, M/I -> suburban, R/L -> rural) with the members' spelling
+  (L,M -> urban; I -> suburban; R,C -> rural — the CMS scale validated against
+  ERS RUCC 2023, healthcare-desert scripts/fix_county_types.py) with the members' spelling
 - _radius_in_force resolves the two modes: 'global' and 'county_type'
 - _save_network stores county-type radii, fills defaults, rejects unknown type
   keys, and clears the radii column when the other mode is stored (D2)
@@ -32,11 +33,11 @@ def _fake_qhp(path: Path) -> None:
     conn.execute("CREATE TABLE population_samples "
                  "(state_fips TEXT, county_name TEXT, county_class TEXT)")
     conn.executemany("INSERT INTO population_samples VALUES (?, ?, ?)", [
-        ("AK", "Aleutians East", "C"),     # C -> urban
-        ("AK", "Anchorage", "I"),          # I -> suburban
-        ("MI", "Wayne", "M"),              # M -> suburban
-        ("MI", "Alger", "R"),              # R -> rural
-        ("TX", "Harris", "L"),             # L -> rural
+        ("AK", "Aleutians East", "C"),     # C -> rural (core/tiny rural)
+        ("AK", "Anchorage", "I"),          # I -> suburban (intermediate)
+        ("MI", "Wayne", "M"),              # M -> urban (mid-size urban)
+        ("MI", "Alger", "R"),              # R -> rural (rural-adjacent)
+        ("TX", "Harris", "L"),             # L -> urban (largest metro)
     ])
     conn.commit()
     conn.close()
@@ -61,11 +62,11 @@ def test_import_maps_classes_to_types(tmp_path):
         "SELECT state, county, county_type FROM counties")}
     conn.close()
     assert got == {
-        "ak|aleutians east": "urban",
+        "ak|aleutians east": "rural",
         "ak|anchorage": "suburban",
-        "mi|wayne": "suburban",
+        "mi|wayne": "urban",
         "mi|alger": "rural",
-        "tx|harris": "rural",
+        "tx|harris": "urban",
     }
     assert out["untyped_member_counties"] == 0
     # idempotent: a second run replaces, does not duplicate

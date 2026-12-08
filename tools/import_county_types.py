@@ -3,8 +3,9 @@
 
 The network editor's county-type radii (schema v10) need one row per member
 county. The type map comes from the QHP population sample — the same source the
-members table was built from — and the same class mapping the build applies to
-the cells radii: C -> urban, M/I -> suburban, R/L -> rural. Spelling matches
+members table was built from — using the CMS 5-tier class scale validated
+against ERS RUCC 2023 (healthcare-desert scripts/fix_county_types.py):
+L,M -> urban; I -> suburban; R,C -> rural. Spelling matches
 members/cells (lowercase state + county), so the join is exact.
 
 Idempotent: the table contents are replaced on every run.
@@ -40,8 +41,8 @@ def import_county_types(db_path: Path, qhp_db: Path) -> dict:
             conn.execute("""
                 INSERT INTO counties (state, county, county_type)
                 SELECT state, county,
-                       CASE WHEN cls = 'C' THEN 'urban'
-                            WHEN cls IN ('M', 'I') THEN 'suburban'
+                       CASE WHEN cls IN ('L', 'M') THEN 'urban'
+                            WHEN cls = 'I' THEN 'suburban'
                             ELSE 'rural' END
                 FROM (SELECT lower(state_fips) AS state, lower(county_name) AS county,
                              MAX(county_class) AS cls

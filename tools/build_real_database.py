@@ -69,7 +69,10 @@ RADII = {
     "rural":    {"family_medicine": 30, "internal_medicine": 30, "neurology": 60, "psychiatry": 60,
                  "cardiology": 45, "pediatrics": 35, "obstetrics_gynecology": 40, "orthopedics": 45},
 }
-TIER_BY_CLASS = {"C": "urban", "M": "suburban", "I": "suburban", "R": "rural", "L": "rural"}
+# CMS QHP 5-tier class scale, validated against ERS RUCC 2023 (healthcare-desert
+# scripts/fix_county_types.py): L = largest metro, M = mid-size urban, I = intermediate,
+# R = rural-adjacent, C = core/tiny rural. -> 3-tier model: L,M urban; I suburban; R,C rural.
+TIER_BY_CLASS = {"L": "urban", "M": "urban", "I": "suburban", "R": "rural", "C": "rural"}
 
 NPI_SYSTEM = "http://terminology.hl7.org/NamingSystem/npi"
 EXCL_URL_MARK = "hhs-in-exclusion-list"
@@ -309,8 +312,8 @@ def ingest_qhp(conn: sqlite3.Connection, qhp_db: Path) -> None:
         SELECT state, county, COALESCE(tier_raw, 'rural')
         FROM (
             SELECT lower(state_fips) AS state, lower(county_name) AS county,
-                   CASE county_class WHEN 'C' THEN 'urban' WHEN 'M' THEN 'suburban'
-                        WHEN 'I' THEN 'suburban' WHEN 'R' THEN 'rural' WHEN 'L' THEN 'rural'
+                   CASE county_class WHEN 'L' THEN 'urban' WHEN 'M' THEN 'urban'
+                        WHEN 'I' THEN 'suburban' WHEN 'R' THEN 'rural' WHEN 'C' THEN 'rural'
                         ELSE NULL END AS tier_raw,
                    ROW_NUMBER() OVER (PARTITION BY lower(state_fips), lower(county_name)
                                       ORDER BY COUNT(*) DESC) AS rn
