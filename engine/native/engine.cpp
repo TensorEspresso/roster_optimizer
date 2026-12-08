@@ -15,16 +15,23 @@
 //     cell radius, so the exact worst-case value never enters a decision.
 //   - Member/specialty loops are restricted to counties that actually carry a
 //     cell of that specialty (counties_with_specialty), not all members.
+//   - The per-cell coverage loop (score) and the per-county m1n updates
+//     (add / remove) run on worker threads. Cells and counties hold disjoint
+//     member sets, each value is computed once, and final sums stay sequential,
+//     so scores are bit-identical to the serial code.
 // Scoring semantics are unchanged; the C ABI is unchanged (engine_stats() is an
 // additive diagnostic export).
 #include "engine.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <mutex>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -44,6 +51,25 @@ constexpr size_t DIST_CACHE_CAP_BYTES = 320ull << 20;   // 320 MiB
 // >= any real distance; the ramp caps every value at the cell radius (r <= 40 mi),
 // so any larger constant would score identically.
 constexpr double kPlaceholderDistance = 20000.0;
+
+// Hardware parallelism for the independent per-cell (coverage) and per-county
+// (m1n) work loops. Falls back to 1 (serial) when the platform reports none.
+int parallel_threads() {
+    const unsigned hw = std::thread::hardware_concurrency();
+    return hw > 1 ? static_cast<int>(hw) : 1;
+}
+
+// RAII eviction gate. Parallel sections disable cache eviction so a pointer or
+// reference handed out by mask_for/dist_for stays valid until every worker
+// joins; eviction resumes on the next sequential insert. Serial sections keep
+// eviction on: one thread uses each cached value before the next insert can
+// flush the cache, exactly as before.
+struct EvictGate {
+    bool& flag;
+    const bool saved;
+    explicit EvictGate(bool& f) : flag(f), saved(f) { f = false; }
+    ~EvictGate() { flag = saved; }
+};
 
 struct EngineImpl {
     int member_count = 0;
@@ -92,13 +118,20 @@ struct EngineImpl {
     std::vector<double> county_min_lat, county_max_lat, county_min_lon, county_max_lon;
 
     // ── lazily materialized state (mutable; caches, never authority) ──
+    // Cache maps are guarded by their mutex; hit/miss counters are atomic
+    // because parallel score/add sections touch them from worker threads.
+    // Parallel sections run with cache_evict = false (see EvictGate) so a
+    // pointer or reference handed out by mask_for/dist_for stays valid until
+    // every worker joins; eviction resumes on the next sequential insert.
     mutable std::unordered_map<uint64_t, std::vector<uint64_t>> mask_cache;
     mutable size_t mask_cache_bytes = 0;
-    mutable uint64_t mask_cache_hits = 0, mask_cache_misses = 0;
+    mutable std::atomic<uint64_t> mask_cache_hits{0}, mask_cache_misses{0};
     mutable std::unordered_map<uint64_t, std::vector<float>> dist_cache;
     mutable size_t dist_cache_bytes = 0;
-    mutable uint64_t dist_cache_hits = 0, dist_cache_misses = 0;
-    mutable std::vector<uint64_t> or_mask_scratch;
+    mutable std::atomic<uint64_t> dist_cache_hits{0}, dist_cache_misses{0};
+    mutable std::mutex mask_cache_mutex;
+    mutable std::mutex dist_cache_mutex;
+    mutable bool cache_evict = true;
     static const std::vector<uint64_t> kZeroMask;   // cells with specialty < 0
 
     std::vector<bool> in_roster;
@@ -160,8 +193,11 @@ struct EngineImpl {
         const int spec = cell_specialty[c];
         if (spec < 0 || spec >= specialty_count) return kZeroMask.data();
         const uint64_t k = key2(ent, c);
-        auto it = mask_cache.find(k);
-        if (it != mask_cache.end()) { ++mask_cache_hits; return it->second.data(); }
+        {
+            std::lock_guard<std::mutex> lk(mask_cache_mutex);
+            auto it = mask_cache.find(k);
+            if (it != mask_cache.end()) { ++mask_cache_hits; return it->second.data(); }
+        }
         ++mask_cache_misses;
 
         const int county = cell_county[c];
@@ -182,8 +218,14 @@ struct EngineImpl {
                 }
             }
         }
+        // Double-checked insert: another worker may compute the same mask while
+        // this thread does the haversine work. The expensive loop above runs
+        // outside the lock; only cache access is guarded.
         const size_t add = size_t(words) * sizeof(uint64_t);
-        if (mask_cache_bytes + add > MASK_CACHE_CAP_BYTES) {
+        std::lock_guard<std::mutex> lk(mask_cache_mutex);
+        auto it = mask_cache.find(k);
+        if (it != mask_cache.end()) return it->second.data();
+        if (cache_evict && mask_cache_bytes + add > MASK_CACHE_CAP_BYTES) {
             mask_cache.clear();
             mask_cache_bytes = 0;
         }
@@ -193,29 +235,59 @@ struct EngineImpl {
 
     // Members covered in cell c by (roster ∪ {extra}). extra is honoured only
     // when it is neither in the roster nor set aside (same as before).
-    int cell_covered_count(int c, int extra) const {
+    // `scratch` is caller-owned so parallel workers each get their own buffer.
+    int cell_covered_count(int c, int extra, std::vector<uint64_t>& scratch) const {
         const int words = words_of_county[cell_county[c]];
-        or_mask_scratch.assign(size_t(words), 0ULL);
+        scratch.assign(size_t(words), 0ULL);
         for (int e : eligible_of_cell[c]) {
             const bool use = in_roster[e] || (e == extra && !in_roster[e] && !aside[e]);
             if (!use) continue;
             const uint64_t* m = mask_for(e, c);
-            for (int w = 0; w < words; ++w) or_mask_scratch[w] |= m[w];
+            for (int w = 0; w < words; ++w) scratch[w] |= m[w];
         }
         int count = 0;
-        for (int w = 0; w < words; ++w) count += __builtin_popcountll(or_mask_scratch[w]);
+        for (int w = 0; w < words; ++w) count += __builtin_popcountll(scratch[w]);
         return count;
     }
 
     double score_with_extra(std::vector<int> extra) const {
         if (cell_count == 0) return 0.0;
         const int extra_idx = extra.empty() ? -1 : extra[0];
-        double sum = 0.0;
-        for (int c = 0; c < cell_count; ++c) {
-            const int total = members_in_county(c);
-            const int covered = cell_covered_count(c, extra_idx);
-            sum += total > 0 ? (double(covered) / double(total)) : 0.0;
+        // Small scopes stay serial: spawning threads would cost more than the work.
+        if (cell_count < 96) {
+            std::vector<uint64_t> scratch;
+            double sum = 0.0;
+            for (int c = 0; c < cell_count; ++c) {
+                const int total = members_in_county(c);
+                const int covered = cell_covered_count(c, extra_idx, scratch);
+                sum += total > 0 ? (double(covered) / double(total)) : 0.0;
+            }
+            return sum / double(cell_count) * 100.0;
         }
+        // Coverage ratios are independent per cell (disjoint member sets), so
+        // workers compute them in parallel into a per-cell array. The final sum
+        // runs sequentially in cell order, which keeps the result bit-identical
+        // to the serial loop above.
+        std::vector<double> ratios(cell_count, 0.0);
+        const int nthreads = parallel_threads();
+        {
+            EvictGate gate(cache_evict);
+            std::atomic<int> next(0);
+            auto worker = [&]() {
+                std::vector<uint64_t> scratch;
+                for (int c = next.fetch_add(1); c < cell_count; c = next.fetch_add(1)) {
+                    const int total = members_in_county(c);
+                    const int covered = cell_covered_count(c, extra_idx, scratch);
+                    ratios[c] = total > 0 ? (double(covered) / double(total)) : 0.0;
+                }
+            };
+            std::vector<std::thread> threads;
+            threads.reserve(size_t(nthreads));
+            for (int t = 0; t < nthreads; ++t) threads.emplace_back(worker);
+            for (auto& th : threads) th.join();
+        }
+        double sum = 0.0;
+        for (int c = 0; c < cell_count; ++c) sum += ratios[c];
         return sum / double(cell_count) * 100.0;
     }
 
@@ -248,8 +320,11 @@ struct EngineImpl {
     // ── per-(entity, county) min distance, materialized on demand ──
     const std::vector<float>& dist_for(int ent, int county) const {
         const uint64_t k = key2(ent, county);
-        auto it = dist_cache.find(k);
-        if (it != dist_cache.end()) { ++dist_cache_hits; return it->second; }
+        {
+            std::lock_guard<std::mutex> lk(dist_cache_mutex);
+            auto it = dist_cache.find(k);
+            if (it != dist_cache.end()) { ++dist_cache_hits; return it->second; }
+        }
         ++dist_cache_misses;
         const int from = county_start[county];
         const int to = county_start[county + 1];
@@ -264,8 +339,13 @@ struct EngineImpl {
                 if (v < d[size_t(i)]) d[size_t(i)] = float(v);
             }
         }
+        // Double-checked insert, same pattern as mask_for: the expensive loop
+        // runs outside the lock; only cache access is guarded.
         const size_t add = d.size() * sizeof(float);
-        if (dist_cache_bytes + add > DIST_CACHE_CAP_BYTES) {
+        std::lock_guard<std::mutex> lk(dist_cache_mutex);
+        auto it = dist_cache.find(k);
+        if (it != dist_cache.end()) return it->second;
+        if (cache_evict && dist_cache_bytes + add > DIST_CACHE_CAP_BYTES) {
             dist_cache.clear();
             dist_cache_bytes = 0;
         }
@@ -321,24 +401,56 @@ struct EngineImpl {
 
     // m1n[member][specialty] = min distance to any roster provider of that
     // specialty. Only counties carrying a cell of that specialty are touched —
-    // other m1n slots are never read.
+    // other m1n slots are never read. Counties hold disjoint member sets, so
+    // the per-county updates run in parallel; each (entity, county) distance
+    // array is computed exactly once, and min-updates are order-independent,
+    // so the result is bit-identical to the serial loop.
     void recompute_m1n() {
         std::fill(m1n.begin(), m1n.end(), kPlaceholderDistance);
+        if (county_count <= 0) return;
+        // Specialties each county carries a cell of, and roster entities per
+        // specialty — both cheap next to the distance work they gate.
+        std::vector<std::vector<int>> specs_of_county{size_t(county_count)};
+        for (int c = 0; c < cell_count; ++c) {
+            const int s = cell_specialty[c];
+            if (s >= 0 && s < specialty_count) specs_of_county[cell_county[c]].push_back(s);
+        }
+        std::vector<std::vector<int>> roster_by_spec{size_t(specialty_count)};
         for (int ent = 0; ent < entity_count; ++ent) {
             if (!in_roster[ent]) continue;
             for (int s = 0; s < specialty_count; ++s) {
-                if (!entity_can_serve(ent, s)) continue;
-                for (int county : counties_with_specialty[s]) {
-                    const int from = county_start[county];
-                    const int to = county_start[county + 1];
-                    const std::vector<float>& d = dist_for(ent, county);
-                    for (int i = 0; i < to - from; ++i) {
-                        const int m = members_of_county[from + i];
-                        const int idx = m1n_index(m, s);
-                        if (d[size_t(i)] < m1n[idx]) m1n[idx] = d[size_t(i)];
+                if (entity_can_serve(ent, s)) roster_by_spec[s].push_back(ent);
+            }
+        }
+        const int nthreads = parallel_threads();
+        std::atomic<int> next(0);
+        auto worker = [&]() {
+            for (int county = next.fetch_add(1); county < county_count;
+                 county = next.fetch_add(1)) {
+                const auto& specs = specs_of_county[county];
+                if (specs.empty()) continue;
+                const int from = county_start[county];
+                const int to = county_start[county + 1];
+                for (int s : specs) {
+                    for (int ent : roster_by_spec[s]) {
+                        const std::vector<float>& d = dist_for(ent, county);
+                        for (int i = 0; i < to - from; ++i) {
+                            const int m = members_of_county[from + i];
+                            const int idx = m1n_index(m, s);
+                            if (d[size_t(i)] < m1n[idx]) m1n[idx] = d[size_t(i)];
+                        }
                     }
                 }
             }
+        };
+        if (nthreads > 1 && county_count >= 4) {
+            EvictGate gate(cache_evict);
+            std::vector<std::thread> threads;
+            threads.reserve(size_t(nthreads));
+            for (int t = 0; t < nthreads; ++t) threads.emplace_back(worker);
+            for (auto& th : threads) th.join();
+        } else {
+            worker();
         }
     }
 
@@ -734,18 +846,45 @@ void engine_add(Engine* e, int entity_idx) {
     p->reset_dist_cache();
 
     // Incremental m1n update, restricted to counties carrying a cell of each
-    // of this entity's specialties.
-    for (int s = 0; s < p->specialty_count; ++s) {
-        if (!p->entity_can_serve(entity_idx, s)) continue;
-        for (int county : p->counties_with_specialty[s]) {
-            const int from = p->county_start[county];
-            const int to = p->county_start[county + 1];
-            const std::vector<float>& d = p->dist_for(entity_idx, county);
-            for (int i = 0; i < to - from; ++i) {
-                const int m = p->members_of_county[from + i];
-                const int idx = p->m1n_index(m, s);
-                if (d[size_t(i)] < p->m1n[idx]) p->m1n[idx] = d[size_t(i)];
+    // of this entity's specialties. Counties hold disjoint member sets, so the
+    // updates run in parallel; dist_for is entity-level, so each county's
+    // distance array is computed once and applied to every served specialty
+    // the county carries. Min-updates are order-independent: bit-identical.
+    {
+        std::vector<std::vector<int>> specs_of_county{size_t(p->county_count)};
+        for (int s = 0; s < p->specialty_count; ++s) {
+            if (!p->entity_can_serve(entity_idx, s)) continue;
+            for (int county : p->counties_with_specialty[s]) {
+                specs_of_county[county].push_back(s);
             }
+        }
+        const int nthreads = parallel_threads();
+        std::atomic<int> next(0);
+        auto worker = [&]() {
+            for (int county = next.fetch_add(1); county < p->county_count;
+                 county = next.fetch_add(1)) {
+                const auto& specs = specs_of_county[county];
+                if (specs.empty()) continue;
+                const int from = p->county_start[county];
+                const int to = p->county_start[county + 1];
+                const std::vector<float>& d = p->dist_for(entity_idx, county);
+                for (int s : specs) {
+                    for (int i = 0; i < to - from; ++i) {
+                        const int m = p->members_of_county[from + i];
+                        const int idx = p->m1n_index(m, s);
+                        if (d[size_t(i)] < p->m1n[idx]) p->m1n[idx] = d[size_t(i)];
+                    }
+                }
+            }
+        };
+        if (nthreads > 1 && p->county_count >= 4) {
+            EvictGate gate(p->cache_evict);
+            std::vector<std::thread> threads;
+            threads.reserve(size_t(nthreads));
+            for (int t = 0; t < nthreads; ++t) threads.emplace_back(worker);
+            for (auto& th : threads) th.join();
+        } else {
+            worker();
         }
     }
     for (int c = 0; c < p->cell_count; ++c) {
