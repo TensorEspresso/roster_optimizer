@@ -428,10 +428,21 @@ thread/omp/mutex anywhere; `CMakeLists.txt` uses `-O3 -Wall -Wextra`, no `-march
     all five networks. Gates: 48/48, native parity 0.0002 pt, real-distance parity 0.0001 pt
     (probe filters pool rows to the scope counties so distances stay non-trivial), reach
     prune 0.000000, S3 union 0.00e+00.
-- **S6 — cache + retrigger semantics.** `engine/cache/<build_fingerprint>-<scope_hash>.bin`, mmap
-  on load, atomic write. Roster add/remove → incremental state only. Network edit (add county /
-  specialty) → append those cells. Radii or fingerprint change → rebuild. Roster state is never in
-  the cache (replayed as an add-list). Needs D2.
+- **S6 — cache + retrigger semantics.** **DONE 2026-12-08:** the engine serializes its
+  roster-independent build state (reach index, coverage masks, distance cache) into
+  `engine/cache/<sha1-of-build-key>/engine.bin` beside a `meta.pkl` holding the members/pool/
+  thresholds frames. Atomic temp-dir + rename write; a failed or half write degrades to a
+  rebuild, never a crash. `_score_network` loads the bundle before touching SQLite. The bundle
+  key is a stable hashlib digest — the build key used to carry a per-process salted `hash()`,
+  which made every app process mint its own bundle. Roster state is never cached: it is
+  replayed as an add-list after load. Load reads the buffer and memcpy-deserializes into
+  engine-owned arrays (mmap deferred — the buffer is read once either way). Measured: MI cold
+  11.0 s → disk-hit 3.7 s; CA cold 30.8 s → 14.0 s, where ~10 s of the residue is roster
+  replay (`add` over six entities) — S7 territory; load itself is ~3 s (pickle 0.5 s +
+  deserialize/prepare 2.5 s). Gates: bit-identical scores on same-order and reversed round
+  trips, removal parity to empty, truncated buffer raises, half/corrupt/missing bundle
+  degrades to None, failed save leaves nothing behind — `tests/test_s6_disk_cache.py` PASS;
+  suite 48/48; native / real-distance / reach parity unchanged.
 - **S7 — networks as views over one build.** Not one engine per network: networks 7 and 8 differ
   180× in cells (4 vs 736), and real suites overlap geographically. Shared build + per-network view
   state (its cells' union/refcounts); the flat C ABI survives as an ad-hoc single network.

@@ -14,6 +14,7 @@ from __future__ import annotations
 import contextlib
 import ctypes
 import ctypes.util
+import os
 import sys
 from pathlib import Path
 
@@ -58,6 +59,12 @@ def _load_lib():
             ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
             ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
         ]
+        lib.engine_serialize_size.restype = ctypes.c_size_t
+        lib.engine_serialize_size.argtypes = [ctypes.c_void_p]
+        lib.engine_serialize.restype = ctypes.c_size_t
+        lib.engine_serialize.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t]
+        lib.engine_deserialize.restype = ctypes.c_void_p
+        lib.engine_deserialize.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
         lib.engine_free.argtypes = [ctypes.c_void_p]
         lib.engine_entity_count.restype = ctypes.c_int
         lib.engine_entity_count.argtypes = [ctypes.c_void_p]
@@ -99,6 +106,31 @@ class NativeEngine:
 
     def __init__(self, members: pd.DataFrame, pool: pd.DataFrame, thresholds: dict,
                  metrics: list[str] | None = None):
+        self._prepare(members, pool, thresholds, metrics)
+        lib = _load_lib()
+        metric_flat = np.ascontiguousarray(self._entity_metric_sums, dtype=np.float64)
+        self._handle = lib.engine_build(
+            len(self._member_lat), len(self._provider_lat), len(self._cells),
+            self._member_lat.ctypes.data, self._member_lon.ctypes.data,
+            self._member_county.ctypes.data,
+            self._provider_lat.ctypes.data, self._provider_lon.ctypes.data,
+            self._provider_entity.ctypes.data, self._provider_specialty.ctypes.data,
+            self._cell_county.ctypes.data, self._cell_specialty.ctypes.data,
+            self._cell_radius.ctypes.data,
+            len(self._metric_columns),
+            metric_flat.ctypes.data if len(self._metric_columns) else None,
+            self._metric_min.ctypes.data if len(self._metric_columns) else None,
+            self._metric_max.ctypes.data if len(self._metric_columns) else None,
+        )
+        if not self._handle:
+            raise RuntimeError("engine_build() failed")
+        self._in_roster: set[int] = set()
+        self._aside: set[int] = set()
+        self._objective_weights_cache: dict | None = None
+        self._distance_weight_cache: float | None = None
+
+    def _prepare(self, members: pd.DataFrame, pool: pd.DataFrame, thresholds: dict,
+                 metrics: list[str] | None = None) -> None:
         self.members = members.reset_index(drop=True)
         self.pool = pool.reset_index(drop=True)
         self.pool["entity"] = self.pool["entity"].astype(str).str.lower()
@@ -109,17 +141,16 @@ class NativeEngine:
 
         # -- canonical county index (from thresholds, intersected with members) --
         counties = sorted({
-            (state, county)
+            f"{state}|{county}"
             for state, county_dict in thresholds.items()
             for county in county_dict
         })
         self._county_index = {pair: i for i, pair in enumerate(counties)}
         # county index for members: (state, county) pairs
-        self._member_county = np.array(
-            [self._county_index.get((s, c), -1)
-             for s, c in zip(self.members["state"], self.members["county"])],
-            dtype=np.int32,
-        )
+        member_keys = (self.members["state"].astype(str) + "|"
+                       + self.members["county"].astype(str))
+        self._member_county = member_keys.map(
+            self._county_index).fillna(-1).to_numpy(dtype=np.int32)
         if (self._member_county < 0).any():
             raise ValueError("Members outside the thresholds service area")
 
@@ -142,10 +173,9 @@ class NativeEngine:
         n_metric = len(self._metric_columns)
         if n_metric:
             grouped = self.pool.groupby("entity", sort=False)[self._metric_columns].sum()
-            self._entity_metric_sums = np.zeros((len(self._entity_list), n_metric), dtype=np.float64)
-            for i, ent in enumerate(self._entity_list):
-                if ent in grouped.index:
-                    self._entity_metric_sums[i] = grouped.loc[ent].values.astype(np.float64)
+            self._entity_metric_sums = (
+                grouped.reindex(self._entity_list).fillna(0.0).to_numpy(dtype=np.float64)
+            )
             self._metric_min = self.pool[self._metric_columns].min().values.astype(np.float64)
             self._metric_max = self.pool[self._metric_columns].max().values.astype(np.float64)
         else:
@@ -157,7 +187,7 @@ class NativeEngine:
         self._cells: list[tuple[int, int, float]] = []
         for state, county_dict in thresholds.items():
             for county, specialties_dict in county_dict.items():
-                cidx = self._county_index[(state, county)]
+                cidx = self._county_index[f"{state}|{county}"]
                 for specialty, miles in specialties_dict.items():
                     rad = float(miles) / EARTH_RADIUS_MI
                     sidx = self._specialty_index.get(specialty.lower(), -1)
@@ -168,11 +198,10 @@ class NativeEngine:
                         self._cells.append((cidx, sidx, rad))
 
         # Provider arrays
-        self._provider_county = np.array(
-            [self._county_index.get((s, c), -1)
-             for s, c in zip(self.pool["state"], self.pool["county"])],
-            dtype=np.int32,
-        )
+        provider_keys = (self.pool["state"].astype(str) + "|"
+                         + self.pool["county"].astype(str))
+        self._provider_county = provider_keys.map(
+            self._county_index).fillna(-1).to_numpy(dtype=np.int32)
         # providers are matched to cells via specialty; county of provider is
         # irrelevant for coverage (any provider of the specialty covers members)
         # — keep for parity with the Python oracle.
@@ -181,43 +210,53 @@ class NativeEngine:
         self._member_lon = self.members["lon"].to_numpy(dtype=np.float64)
         self._provider_lat = self.pool["lat"].to_numpy(dtype=np.float64)
         self._provider_lon = self.pool["lon"].to_numpy(dtype=np.float64)
-        self._provider_entity = np.array(
-            [self._entity_index[e.lower()] for e in self.pool["entity"]],
-            dtype=np.int32,
+        self._provider_entity = (
+            self.pool["entity"].astype(str).str.lower()
+            .map(self._entity_index).to_numpy(dtype=np.int32)
         )
-        self._provider_specialty = np.array(
-            [self._specialty_index[s.lower()] for s in self.pool["specialty"]],
-            dtype=np.int32,
-        )
+        spec_series = self.pool["specialty"].astype(str).str.lower().map(self._specialty_index)
+        if spec_series.isna().any():
+            bad = self.pool["specialty"].astype(str).str.lower()[spec_series.isna()].iloc[0]
+            raise ValueError(f"unknown specialty '{bad}'")
+        self._provider_specialty = spec_series.to_numpy(dtype=np.int32)
 
         # Cell arrays (specialty -1 = unknown specialty → always empty mask)
         self._cell_county = np.array([c[0] for c in self._cells], dtype=np.int32)
         self._cell_specialty = np.array([c[1] for c in self._cells], dtype=np.int32)
         self._cell_radius = np.array([c[2] for c in self._cells], dtype=np.float64)
 
-        # Build the native engine
-        lib = _load_lib()
-        metric_flat = np.ascontiguousarray(self._entity_metric_sums, dtype=np.float64)
-        self._handle = lib.engine_build(
-            len(self._member_lat), len(self._provider_lat), len(self._cells),
-            self._member_lat.ctypes.data, self._member_lon.ctypes.data,
-            self._member_county.ctypes.data,
-            self._provider_lat.ctypes.data, self._provider_lon.ctypes.data,
-            self._provider_entity.ctypes.data, self._provider_specialty.ctypes.data,
-            self._cell_county.ctypes.data, self._cell_specialty.ctypes.data,
-            self._cell_radius.ctypes.data,
-            len(self._metric_columns),
-            metric_flat.ctypes.data if len(self._metric_columns) else None,
-            self._metric_min.ctypes.data if len(self._metric_columns) else None,
-            self._metric_max.ctypes.data if len(self._metric_columns) else None,
-        )
-        if not self._handle:
-            raise RuntimeError("engine_build() failed")
 
-        self._in_roster: set[int] = set()
-        self._aside: set[int] = set()
-        self._objective_weights_cache: dict | None = None
-        self._distance_weight_cache: float | None = None
+    # -- S6: disk cache --
+    def save(self, path) -> None:
+        """Serialize the roster-independent build state to `path`, atomically."""
+        lib = _load_lib()
+        n = int(lib.engine_serialize_size(self._handle))
+        buf = (ctypes.c_ubyte * n)()
+        wrote = int(lib.engine_serialize(self._handle, buf, n))
+        if wrote != n:
+            raise RuntimeError(f"engine_serialize wrote {wrote} of {n} bytes")
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_bytes(bytes(buf))
+        os.replace(tmp, path)
+
+    @classmethod
+    def load(cls, path, meta: dict) -> "NativeEngine":
+        """Rebuild the engine from a serialized buffer plus its Python meta."""
+        lib = _load_lib()
+        eng = cls.__new__(cls)
+        eng._prepare(meta["members"], meta["pool"], meta["thresholds"],
+                     meta.get("metrics"))
+        data = Path(path).read_bytes()
+        eng._handle = lib.engine_deserialize(data, len(data))
+        if not eng._handle:
+            raise ValueError(f"engine_deserialize failed: {path}")
+        eng._in_roster = set()
+        eng._aside = set()
+        eng._objective_weights_cache = None
+        eng._distance_weight_cache = None
+        return eng
 
     # -- diagnostics --
     def __repr__(self) -> str:

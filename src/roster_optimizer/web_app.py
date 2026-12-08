@@ -18,6 +18,9 @@ from collections import OrderedDict
 import contextlib
 import hashlib
 import json
+import os
+import pickle
+import shutil
 import threading
 import time
 import sqlite3
@@ -680,6 +683,55 @@ def _db_fingerprint(db_path) -> tuple | None:
     return (birth,)
 
 
+_DISK_CACHE_DIR = Path(__file__).resolve().parents[2] / "engine" / "cache"
+
+
+def _disk_key(cache_key: tuple) -> str:
+    """Stable hash of the build key for the on-disk engine cache (S6)."""
+    db_path, fingerprint, states, counties, specs, radius_key, typed_hash = cache_key
+    parts = [str(db_path), repr(fingerprint), ",".join(sorted(states)),
+             ",".join(sorted(counties)), ",".join(sorted(specs)),
+             repr(radius_key), str(typed_hash)]
+    return hashlib.sha1("|".join(parts).encode()).hexdigest()[:16]
+
+
+def _load_disk_bundle(bundle: Path):
+    """Return (engine, pool, members, thresholds, radius_text), or None."""
+    try:
+        with open(bundle / "meta.pkl", "rb") as f:
+            meta = pickle.load(f)
+        engine = NativeEngine.load(bundle / "engine.bin", meta)
+        return (engine, meta["pool"], meta["members"], meta["thresholds"],
+                meta["radius_text"])
+    except Exception:
+        return None
+
+
+def _save_disk_bundle(bundle: Path, engine, pool, members, thresholds,
+                      radius_text) -> None:
+    """Write meta.pkl + engine.bin atomically. The bundle is derived state:
+    a failed write never breaks scoring and never leaves a half bundle —
+    everything lands in a temp dir that is renamed into place only when
+    complete, and removed on any failure."""
+    tmp = bundle.with_name(bundle.name + f".tmp{os.getpid()}")
+    try:
+        if bundle.exists():
+            return
+        bundle.parent.mkdir(parents=True, exist_ok=True)
+        tmp.mkdir(parents=True, exist_ok=True)
+        engine.save(tmp / "engine.bin")
+        with open(tmp / "meta.pkl", "wb") as f:
+            pickle.dump({"members": members, "pool": pool,
+                         "thresholds": thresholds,
+                         "metrics": engine._requested_metrics,
+                         "radius_text": radius_text}, f)
+        os.replace(tmp, bundle)
+    except Exception:
+        pass
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def _score_network(db_path, network_id: int) -> dict:
     """Score one network on its own entity set and STORE the result.
 
@@ -733,7 +785,7 @@ def _score_network(db_path, network_id: int) -> dict:
     fingerprint = _db_fingerprint(db_path)
     radius_key = (radius["mode"], radius.get("miles"),
                   tuple(sorted((radius.get("per_type") or {}).items())))
-    typed_hash = hash(tuple(sorted(typed.items())))
+    typed_hash = hashlib.sha1(repr(sorted(typed.items())).encode()).hexdigest()[:16]
     cache_key = (str(db_path), fingerprint,
                  frozenset(scope["states"]), frozenset(scope.get("counties") or ()),
                  tuple(sorted(specs)), radius_key, typed_hash)
@@ -774,45 +826,51 @@ def _score_network(db_path, network_id: int) -> dict:
         access = warm["access"]
         weighted = warm["weighted"]
     else:
-        conn = sqlite3.connect(str(db_path))
-        try:
-            pool = load_pool(conn)
-            members = load_members(conn, scope)
-            thresholds = load_thresholds(conn, scope)
-        finally:
-            conn.close()
-        if specs:
-            pool = pool[pool["specialty"].isin(specs)].reset_index(drop=True)
-            thresholds = {st: {co: {sp: r for sp, r in inner.items() if sp in specs}
-                               for co, inner in cos.items() if any(sp in specs for sp in inner)}
-                          for st, cos in thresholds.items()}
-            thresholds = {st: cos for st, cos in thresholds.items() if cos}
-        untyped_cells = 0
-        if radius["mode"] == "global":
-            for cos in thresholds.values():
-                for inner in cos.values():
-                    for sp in list(inner):
-                        inner[sp] = radius["miles"]
-        elif radius["mode"] == "county_type":
-            # Every cell takes its county's type radius. A county with no type in the
-            # counties table keeps its build radius; the count goes into the stored
-            # text so a score never misreports the rule it ran under.
-            for st, cos in thresholds.items():
-                for co, inner in cos.items():
-                    t = typed.get((st, co))
-                    if t is None:
-                        untyped_cells += len(inner)
-                        continue
-                    for sp in list(inner):
-                        inner[sp] = radius["per_type"][t]
-        radius_text = radius["text"]
-        if untyped_cells:
-            radius_text += f" · {untyped_cells} cells untyped — build radii kept"
-        pool["entity"] = pool["entity"].astype(str).str.lower()
-        try:
-            engine = NativeEngine(members, pool, thresholds)
-        except Exception as e:
-            return {"error": f"engine build failed: {e}"}
+        bundle = _DISK_CACHE_DIR / _disk_key(cache_key)
+        loaded = _load_disk_bundle(bundle)
+        if loaded is not None:
+            engine, pool, members, thresholds, radius_text = loaded
+        else:
+            conn = sqlite3.connect(str(db_path))
+            try:
+                pool = load_pool(conn)
+                members = load_members(conn, scope)
+                thresholds = load_thresholds(conn, scope)
+            finally:
+                conn.close()
+            if specs:
+                pool = pool[pool["specialty"].isin(specs)].reset_index(drop=True)
+                thresholds = {st: {co: {sp: r for sp, r in inner.items() if sp in specs}
+                                   for co, inner in cos.items() if any(sp in specs for sp in inner)}
+                              for st, cos in thresholds.items()}
+                thresholds = {st: cos for st, cos in thresholds.items() if cos}
+            untyped_cells = 0
+            if radius["mode"] == "global":
+                for cos in thresholds.values():
+                    for inner in cos.values():
+                        for sp in list(inner):
+                            inner[sp] = radius["miles"]
+            elif radius["mode"] == "county_type":
+                # Every cell takes its county's type radius. A county with no type in the
+                # counties table keeps its build radius; the count goes into the stored
+                # text so a score never misreports the rule it ran under.
+                for st, cos in thresholds.items():
+                    for co, inner in cos.items():
+                        t = typed.get((st, co))
+                        if t is None:
+                            untyped_cells += len(inner)
+                            continue
+                        for sp in list(inner):
+                            inner[sp] = radius["per_type"][t]
+            radius_text = radius["text"]
+            if untyped_cells:
+                radius_text += f" · {untyped_cells} cells untyped — build radii kept"
+            pool["entity"] = pool["entity"].astype(str).str.lower()
+            try:
+                engine = NativeEngine(members, pool, thresholds)
+            except Exception as e:
+                return {"error": f"engine build failed: {e}"}
+            _save_disk_bundle(bundle, engine, pool, members, thresholds, radius_text)
         engine.set_objective(weights, access_weight)
         added = sum(1 for nm in names if engine.add(nm))
         roster = {nm for nm in names if engine.is_in_roster(nm)}

@@ -59,6 +59,7 @@
 #include <cstring>
 #include <limits>
 #include <mutex>
+#include <stdexcept>
 #include <thread>
 #include <unordered_map>
 #include <vector>
@@ -776,6 +777,131 @@ const std::vector<uint64_t> EngineImpl::kZeroMask;
 const std::vector<uint16_t> EngineImpl::kEmptyDist;
 const std::vector<int> EngineImpl::kNoProviders;
 
+
+constexpr uint32_t kCacheMagic = 0x524F454E;  // "ROEN"
+constexpr uint32_t kCacheVersion = 1;
+
+template <typename T>
+void cache_append(std::vector<char>& out, const T* p, size_t n) {
+    const char* q = reinterpret_cast<const char*>(p);
+    out.insert(out.end(), q, q + n * sizeof(T));
+}
+template <typename T>
+void cache_append_vec(std::vector<char>& out, const std::vector<T>& v) {
+    cache_append<T>(out, v.data(), v.size());
+}
+template <typename T>
+void cache_append_one(std::vector<char>& out, T x) { cache_append<T>(out, &x, 1); }
+
+struct CacheReader {
+    const char* p;
+    size_t n;
+    size_t at = 0;
+    void need(size_t bytes) {
+        if (at + bytes > n) throw std::runtime_error("cache buffer truncated");
+    }
+    template <typename T> T one() {
+        need(sizeof(T));
+        T v;
+        memcpy(&v, p + at, sizeof(T));
+        at += sizeof(T);
+        return v;
+    }
+    template <typename T> std::vector<T> vec(size_t count) {
+        need(count * sizeof(T));
+        std::vector<T> v(count);
+        if (count) memcpy(v.data(), p + at, count * sizeof(T));
+        at += count * sizeof(T);
+        return v;
+    }
+};
+
+void cache_serialize_into(EngineImpl* p, std::vector<char>& out) {
+    cache_append_one<uint32_t>(out, kCacheMagic);
+    cache_append_one<uint32_t>(out, kCacheVersion);
+    cache_append_one<int>(out, p->member_count);
+    cache_append_one<int>(out, p->provider_count);
+    cache_append_one<int>(out, p->cell_count);
+    cache_append_one<int>(out, p->entity_count);
+    cache_append_one<int>(out, p->specialty_count);
+    cache_append_one<int>(out, p->county_count);
+    cache_append_one<int>(out, p->metric_count);
+    cache_append_vec(out, p->member_lat);
+    cache_append_vec(out, p->member_lon);
+    cache_append_vec(out, p->member_county);
+    cache_append_vec(out, p->member_unit);
+    cache_append_vec(out, p->provider_lat);
+    cache_append_vec(out, p->provider_lon);
+    cache_append_vec(out, p->provider_entity);
+    cache_append_vec(out, p->provider_specialty);
+    cache_append_vec(out, p->provider_unit);
+    cache_append_vec(out, p->cell_county);
+    cache_append_vec(out, p->cell_specialty);
+    cache_append_vec(out, p->cell_radius_rad);
+    cache_append_vec(out, p->members_of_county);
+    cache_append_vec(out, p->county_start);
+    cache_append_vec(out, p->words_of_county);
+    std::vector<int64_t> off64(p->prov_spec_off.size());
+    for (size_t i = 0; i < p->prov_spec_off.size(); ++i) off64[i] = int64_t(p->prov_spec_off[i]);
+    cache_append_vec(out, off64);
+    cache_append_vec(out, p->prov_spec_arena);
+    std::vector<int> elig_off(p->eligible_of_cell.size() + 1);
+    std::vector<int> elig;
+    elig.reserve(p->eligible_pairs);
+    size_t acc = 0;
+    for (size_t i = 0; i < p->eligible_of_cell.size(); ++i) {
+        elig.insert(elig.end(), p->eligible_of_cell[i].begin(), p->eligible_of_cell[i].end());
+        elig_off[i] = int(acc);
+        acc += p->eligible_of_cell[i].size();
+    }
+    elig_off.back() = int(acc);
+    cache_append_vec(out, elig_off);
+    cache_append_vec(out, elig);
+    std::vector<uint64_t> rk;
+    rk.reserve(p->reach_index.size());
+    for (const auto& kv : p->reach_index) rk.push_back(kv.first);
+    std::sort(rk.begin(), rk.end());
+    std::vector<int> rv;
+    std::vector<int> ro(rk.size() + 1);
+    acc = 0;
+    for (size_t i = 0; i < rk.size(); ++i) {
+        const auto& v = p->reach_index[rk[i]];
+        rv.insert(rv.end(), v.begin(), v.end());
+        ro[i] = int(acc);
+        acc += v.size();
+    }
+    ro.back() = int(acc);
+    cache_append_one<int32_t>(out, int32_t(rk.size()));
+    cache_append_vec(out, rk);
+    cache_append_vec(out, ro);
+    cache_append_vec(out, rv);
+    std::vector<int> cwo(p->counties_with_specialty.size() + 1);
+    std::vector<int> cw;
+    acc = 0;
+    for (size_t i = 0; i < p->counties_with_specialty.size(); ++i) {
+        cw.insert(cw.end(), p->counties_with_specialty[i].begin(), p->counties_with_specialty[i].end());
+        cwo[i] = int(acc);
+        acc += p->counties_with_specialty[i].size();
+    }
+    cwo.back() = int(acc);
+    cache_append_vec(out, cwo);
+    cache_append_vec(out, cw);
+    cache_append_vec(out, p->county_min_lat);
+    cache_append_vec(out, p->county_max_lat);
+    cache_append_vec(out, p->county_min_lon);
+    cache_append_vec(out, p->county_max_lon);
+    cache_append_vec(out, p->county_centroid_lat);
+    cache_append_vec(out, p->county_centroid_lon);
+    cache_append_vec(out, p->county_radius);
+    cache_append_vec(out, p->county_unit);
+    cache_append_vec(out, p->county_clamp_mi);
+    cache_append_vec(out, p->county_threshold);
+    cache_append_one<int>(out, p->scored_cell_count);
+    cache_append_vec(out, p->entity_metric_sums);
+    cache_append_vec(out, p->metric_min);
+    cache_append_vec(out, p->metric_max);
+}
+
 }  // namespace
 
 extern "C" {
@@ -1244,5 +1370,135 @@ void engine_distance_stats(Engine* e, double* out, int n) {
     double v[4] = {0.0, 0.0, 0.0, p->raw_distance()};
     for (int i = 0; i < n && i < 4; ++i) out[i] = v[i];
 }
+
+// ── S6: disk cache (serialize/deserialize) ──
+// Flat little-endian layout: header (magic u32, version u32, seven counts
+// i32) then POD blocks in fixed order. Roster state (in_roster, aside, the
+// S3 unions, m1n, the lazy mask/distance caches) is not serialized; the
+// caller replays adds after load, and the distance state re-seeds from the
+// empty roster exactly as a fresh build does.
+size_t engine_serialize_size(const Engine* e) {
+    if (!e) return 0;
+    auto* p = (EngineImpl*)e;
+    std::vector<char> out;
+    cache_serialize_into(p, out);
+    return out.size();
+}
+
+size_t engine_serialize(const Engine* e, uint8_t* buf, size_t cap) {
+    if (!e || !buf) return 0;
+    auto* p = (EngineImpl*)e;
+    std::vector<char> out;
+    cache_serialize_into(p, out);
+    if (out.size() > cap) return 0;
+    memcpy(buf, out.data(), out.size());
+    return out.size();
+}
+
+Engine* engine_deserialize(const uint8_t* buf, size_t len) {
+    if (!buf || len == 0) return nullptr;
+    try {
+        CacheReader r{reinterpret_cast<const char*>(buf), len};
+        const uint32_t magic = r.one<uint32_t>();
+        const uint32_t version = r.one<uint32_t>();
+        if (magic != kCacheMagic || version != kCacheVersion) return nullptr;
+        const int M = r.one<int>(), P = r.one<int>(), C = r.one<int>();
+        const int E = r.one<int>(), S = r.one<int>(), K = r.one<int>(), mc = r.one<int>();
+        auto* p = new EngineImpl();
+        p->member_count = M; p->provider_count = P; p->cell_count = C;
+        p->entity_count = E; p->specialty_count = S; p->county_count = K; p->metric_count = mc;
+        p->member_lat = r.vec<double>(M); p->member_lon = r.vec<double>(M);
+        p->member_county = r.vec<int>(M);
+        p->member_unit = r.vec<double>(size_t(M) * 3);
+        p->provider_lat = r.vec<double>(P); p->provider_lon = r.vec<double>(P);
+        p->provider_entity = r.vec<int>(P); p->provider_specialty = r.vec<int>(P);
+        p->provider_unit = r.vec<double>(size_t(P) * 3);
+        p->cell_county = r.vec<int>(C); p->cell_specialty = r.vec<int>(C);
+        p->cell_radius_rad = r.vec<double>(C);
+        p->members_of_county = r.vec<int>(M);
+        p->county_start = r.vec<int>(K + 1);
+        p->words_of_county = r.vec<int>(K);
+        auto off64 = r.vec<int64_t>(size_t(E) * S + 1);
+        p->prov_spec_off.assign(off64.begin(), off64.end());
+        p->prov_spec_arena = r.vec<int>(P);
+        auto elig_off = r.vec<int>(C + 1);
+        const int elig_len = elig_off.back();
+        auto elig = r.vec<int>(elig_len);
+        p->eligible_of_cell.assign(C, {});
+        for (int c = 0; c < C; ++c) {
+            p->eligible_of_cell[c].assign(elig.begin() + elig_off[c], elig.begin() + elig_off[c + 1]);
+        }
+        p->eligible_pairs = size_t(elig_len);
+        const int K2 = r.one<int32_t>();
+        auto rk = r.vec<uint64_t>(K2);
+        auto ro = r.vec<int>(K2 + 1);
+        auto rv = r.vec<int>(ro.empty() ? 0 : ro.back());
+        p->reach_index.reserve(K2);
+        for (int i = 0; i < K2; ++i) {
+            p->reach_index[rk[i]].assign(rv.begin() + ro[i], rv.begin() + ro[i + 1]);
+        }
+        auto cwo = r.vec<int>(S + 1);
+        auto cw = r.vec<int>(cwo.back());
+        p->counties_with_specialty.assign(S, {});
+        for (int s = 0; s < S; ++s) {
+            p->counties_with_specialty[s].assign(cw.begin() + cwo[s], cw.begin() + cwo[s + 1]);
+        }
+        p->county_min_lat = r.vec<double>(K);
+        p->county_max_lat = r.vec<double>(K);
+        p->county_min_lon = r.vec<double>(K);
+        p->county_max_lon = r.vec<double>(K);
+        p->county_centroid_lat = r.vec<double>(K);
+        p->county_centroid_lon = r.vec<double>(K);
+        p->county_radius = r.vec<double>(K);
+        p->county_unit = r.vec<double>(size_t(K) * 3);
+        p->county_clamp_mi = r.vec<double>(K);
+        p->county_threshold = r.vec<double>(K);
+        p->scored_cell_count = r.one<int>();
+        p->entity_metric_sums = r.vec<double>(size_t(E) * mc);
+        p->metric_min = r.vec<double>(mc);
+        p->metric_max = r.vec<double>(mc);
+        // Derived bookkeeping and empty-roster seeds: identical to a fresh
+        // build, so a loaded engine scores the same as a rebuilt one.
+        for (int k = 0; k < K; ++k) {
+            p->words_of_county[k] = EngineImpl::num_words(p->county_members(k));
+        }
+        p->entity_provider_count.assign(E, 0);
+        p->entity_has_spec.assign(size_t(E) * S, 0);
+        for (size_t i = 0; i < p->prov_spec_arena.size(); ++i) {
+            const int prov = p->prov_spec_arena[i];
+            const int ent = p->provider_entity[prov];
+            const int sp = p->provider_specialty[prov];
+            p->entity_provider_count[ent] += 1;
+            if (sp >= 0 && sp < S) p->entity_has_spec[size_t(ent) * S + sp] = 1;
+        }
+        p->providers_of_entity.assign(E, {});
+        for (size_t i = 0; i < p->prov_spec_arena.size(); ++i) {
+            p->providers_of_entity[p->provider_entity[p->prov_spec_arena[i]]].push_back(p->prov_spec_arena[i]);
+        }
+        p->in_roster.assign(E, false);
+        p->aside.assign(E, false);
+        p->union_mask.assign(C, {});
+        p->union_refs.assign(C, {});
+        p->union_covered.assign(C, 0);
+        for (int c = 0; c < C; ++c) {
+            p->union_mask[c].assign(EngineImpl::num_words(p->members_in_county(c)), 0);
+            p->union_refs[c].assign(p->members_in_county(c), 0);
+        }
+        p->m1n.assign(size_t(M) * S, kPlaceholderDistance);
+        p->cell_distance.assign(C, 0.0);
+        p->cell_distance_max.assign(C, 0.0);
+        p->county_threshold.assign(K, 0.0);
+        p->roster_metric_sums.assign(mc, 0.0);
+        p->objective_weights.assign(mc, 0.0);
+        p->roster_provider_count = 0;
+        p->distance_weight = 0.0;
+        p->recompute_all_cell_distances();
+        p->refresh_county_threshold();
+        return (Engine*)p;
+    } catch (...) {
+        return nullptr;
+    }
+}
+
 
 }  // extern "C"

@@ -28,6 +28,9 @@
 
 #pragma once
 
+#include <stddef.h>
+#include <stdint.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -115,6 +118,15 @@ double engine_score_weighted_candidate(Engine* e, int entity_idx);
 //     out = [reserved(0), reserved(0), reserved(0), raw access (current roster)]
 void engine_stats(Engine* e, long long* out, int n);
 void engine_distance_stats(Engine* e, double* out, int n);
+
+// S6: disk cache. engine_serialize_size returns the byte count the flat
+// buffer needs; engine_serialize writes at most cap bytes and returns the
+// bytes written (0 when cap is too small). engine_deserialize rebuilds an
+// engine from such a buffer or returns nullptr. Roster state is not in the
+// buffer: the caller replays adds after load.
+size_t engine_serialize_size(const Engine* e);
+size_t engine_serialize(const Engine* e, uint8_t* buf, size_t cap);
+Engine* engine_deserialize(const uint8_t* buf, size_t len);
 
 #ifdef __cplusplus
 }
