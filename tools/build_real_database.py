@@ -14,7 +14,8 @@ Pipeline (see docs/PLAN.md Phase 1):
   assembly (SQL): provider coords = first role location with position ('site', ~40%)
   else QHP ZIP centroid ('zip_centroid'); county/state = ZIP majority county;
   entity = org (name via 01) else solo practitioner; cells = member counties x the 8
-  specialties with radii from county tier (C -> urban, M/I -> suburban, R/L -> rural).
+  specialties with radii from county tier (C -> urban, M/I -> suburban, R/L -> rural);
+  counties = the county -> county-type map from the same classes (schema v10).
 
 Usage:
     python tools/build_real_database.py [--db data/roster_real.db]
@@ -427,6 +428,15 @@ def assemble(conn: sqlite3.Connection) -> None:
     cells = conn.execute("SELECT COUNT(*) FROM cells").fetchone()[0]
     log(f"cells: {cells:,}")
 
+    # --- counties (v10): the county -> county-type map. Copy stg_county_tier —
+    # the very table the cells above are built from — so the network editor's
+    # county-type radii score against the same tier assignment.
+    conn.execute("DELETE FROM counties")
+    conn.execute("INSERT INTO counties SELECT state, county, tier FROM stg_county_tier")
+    conn.commit()
+    counties = conn.execute("SELECT COUNT(*) FROM counties").fetchone()[0]
+    log(f"counties: {counties:,} typed (urban/suburban/rural)")
+
 
 def finalize(conn: sqlite3.Connection, keep_staging: bool) -> None:
     weights = [("efficiency", 0.0), ("effectiveness", 0.0)]  # no claims source — access is the metric
@@ -473,6 +483,7 @@ def write_build_info(conn: sqlite3.Connection, sources: Path, qhp_db: Path, limi
         "member_states": count("SELECT COUNT(DISTINCT state) FROM members"),
         "member_counties": count("SELECT COUNT(DISTINCT state || '|' || county) FROM members"),
         "cells": count("SELECT COUNT(*) FROM cells"),
+        "counties": count("SELECT COUNT(*) FROM counties"),
         "roster_entities": count("SELECT COUNT(*) FROM roster"),
     }
     conn.executemany("INSERT OR REPLACE INTO build_info (key, value) VALUES (?,?)", list(info.items()))

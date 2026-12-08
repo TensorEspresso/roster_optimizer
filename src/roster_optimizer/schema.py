@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS entities (
@@ -52,6 +52,18 @@ CREATE TABLE IF NOT EXISTS cells (
     PRIMARY KEY (state, county, specialty)
 );
 
+-- County -> county-type map (v10): 'urban' | 'suburban' | 'rural'. Built from the
+-- QHP population sample (county_class: C -> urban, M/I -> suburban, R/L -> rural) —
+-- the same mapping the build applies to the cells radii. Spelling matches
+-- members/cells (lowercase state + county). tools/import_county_types.py populates
+-- an existing database; tools/build_real_database.py populates it on build.
+CREATE TABLE IF NOT EXISTS counties (
+    state       TEXT NOT NULL,
+    county      TEXT NOT NULL,
+    county_type TEXT NOT NULL,
+    PRIMARY KEY (state, county)
+);
+
 CREATE TABLE IF NOT EXISTS weights (
     metric TEXT PRIMARY KEY,
     value  REAL NOT NULL
@@ -82,9 +94,9 @@ CREATE TABLE IF NOT EXISTS networks (
     lobs         TEXT NOT NULL DEFAULT '[]',             -- JSON list of target LOBs
     suite_weight REAL NOT NULL DEFAULT 1.0,
     weights      TEXT NOT NULL DEFAULT '{}',             -- JSON {'distance': r, 'columns': {...}}
-    radius_mode  TEXT NOT NULL DEFAULT 'dataset',        -- 'dataset' | 'global' | 'specialty'
+    radius_mode  TEXT NOT NULL DEFAULT 'global',         -- 'global' | 'county_type' (v10; 'dataset'/'specialty' retired)
     radius_mi    REAL,                                   -- used when radius_mode='global'
-    radii        TEXT NOT NULL DEFAULT '{}',             -- JSON {specialty: miles} when radius_mode='specialty' (v6)
+    radii        TEXT NOT NULL DEFAULT '{}',             -- JSON {county_type: miles} when radius_mode='county_type' (v10; v6 stored {specialty: miles})
     created_at   TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
@@ -152,6 +164,7 @@ TABLES = (
     "providers",
     "members",
     "cells",
+    "counties",
     "weights",
     "roster",
     "networks",

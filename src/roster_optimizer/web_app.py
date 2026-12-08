@@ -50,6 +50,25 @@ def geo_figure_bytes() -> bytes | None:
     return _geo_figure
 
 
+# The architecture diagram is a second fixed-name docs asset. Like the geo
+# figure, its name is never taken from the request, so the route cannot be
+# pointed at anything else.
+_architecture_html: bytes | None = None
+_architecture_html_read = False
+
+
+def architecture_html_bytes() -> bytes | None:
+    """docs/assets/architecture_diagram.html, or None when the file is not installed."""
+    global _architecture_html, _architecture_html_read
+    if not _architecture_html_read:
+        _architecture_html_read = True
+        try:
+            _architecture_html = (DOCS_ASSETS / "architecture_diagram.html").read_bytes()
+        except OSError:
+            _architecture_html = None
+    return _architecture_html
+
+
 def _parse_network_row(row) -> dict:
     net = {
         "id": row[0], "name": row[1], "state": row[2],
@@ -80,13 +99,12 @@ def _normalize_weights(raw: dict) -> dict:
         out["columns"] = raw["columns"]
     return out
 
-# CMS/state-benchmarked adequacy radii, urban tier (locked v1 benchmarks — same
-# constants as tools/build_real_database.py RADII; kept here to pre-fill the
-# network editor's per-specialty inputs).
-URBAN_RADII = {
-    "family_medicine": 10, "internal_medicine": 10, "neurology": 25, "psychiatry": 25,
-    "cardiology": 15, "pediatrics": 12, "obstetrics_gynecology": 15, "orthopedics": 15,
-}
+# County types (counties.county_type, schema v10) and the network editor's default
+# radius per type: the mean of that tier's 8 CMS benchmark radii (the RADII table
+# tools/build_real_database.py applies to cells), rounded to the nearest 5 mi —
+# urban 15.9 -> 15, suburban 28.1 -> 30, rural 39.4 -> 40.
+COUNTY_TYPES = ("urban", "suburban", "rural")
+COUNTY_TYPE_RADII = {"urban": 15.0, "suburban": 30.0, "rural": 40.0}
 
 
 def _net_geo(net: dict) -> dict[str, list[str]]:
@@ -278,17 +296,15 @@ def _roster_network_counts(db_path, entity_ids: list[int]) -> dict[int, dict]:
 # ---------------------------------------------------------------------------
 
 _RADIUS_LABEL = {
-    "global": "Network radius — one value for every cell in the network",
-    "specialty": "Network radii — one value per specialty, everywhere in the network",
-    "dataset": "Build radii — one per county × specialty, from the data-layer build",
+    "global": "Global radius — one value for every cell in the network",
+    "county_type": "County-type radii — one editable value per county type (urban / suburban / rural)",
 }
 
 # Short form for compact display (the panel line, chips); _RADIUS_LABEL is the
 # editor wording where the explanation belongs.
 _RADIUS_SHORT = {
-    "global": "Network radius",
-    "specialty": "Network radii per specialty",
-    "dataset": "Build radii",
+    "global": "Global radius",
+    "county_type": "County-type radii",
 }
 
 
@@ -369,19 +385,22 @@ def _load_network(conn, network_id: int) -> dict | None:
 
 
 def _radius_in_force(net: dict) -> dict:
-    """The ONE radius rule this network scores with. Only one can be in force."""
-    mode = str(net.get("radius_mode") or "dataset")
+    """The ONE radius rule this network scores with. Only one can be in force.
+
+    'global': one value for every cell. 'county_type': one editable value per
+    county type; every cell takes its county's type radius. Legacy modes
+    ('dataset'/'specialty', pre-v10) fall back to the county-type defaults.
+    """
+    mode = str(net.get("radius_mode") or "global")
     if mode == "global":
         mi = float(net.get("radius_mi") or 15.0)
-        return {"mode": mode, "label": _RADIUS_LABEL[mode], "short": _RADIUS_SHORT[mode], "miles": mi, "per_specialty": {},
+        return {"mode": mode, "label": _RADIUS_LABEL[mode], "short": _RADIUS_SHORT[mode], "miles": mi, "per_type": {},
                 "text": f"{mi:g} mi — every cell"}
-    if mode == "specialty":
-        radii = {str(k): float(v) for k, v in (net.get("radii") or {}).items() if v}
-        return {"mode": mode, "label": _RADIUS_LABEL[mode], "short": _RADIUS_SHORT[mode], "miles": None, "per_specialty": radii,
-                "text": (" · ".join(f"{k.replace('_', ' ')} {v:g} mi" for k, v in sorted(radii.items()))
-                         or "no radii set")}
-    return {"mode": "dataset", "label": _RADIUS_LABEL["dataset"], "short": _RADIUS_SHORT["dataset"], "miles": None, "per_specialty": {},
-            "text": "per cell, from cells.radius_mi"}
+    stored = net.get("radii") or {}
+    radii = {t: float(stored.get(t) or COUNTY_TYPE_RADII[t]) for t in COUNTY_TYPES}
+    return {"mode": "county_type", "label": _RADIUS_LABEL["county_type"], "short": _RADIUS_SHORT["county_type"],
+            "miles": None, "per_type": radii,
+            "text": " · ".join(f"{t} {radii[t]:g} mi" for t in COUNTY_TYPES)}
 
 
 def _network_detail(db_path, network_id: int, payer_roster: pd.DataFrame) -> dict:
@@ -638,6 +657,12 @@ def _score_network(db_path, network_id: int) -> dict:
             "SELECT ne.entity_id, e.name FROM network_entities ne "
             "LEFT JOIN entities e ON e.id = ne.entity_id WHERE ne.network_id = ?",
             (int(network_id),)).fetchall()
+        typed: dict[tuple[str, str], str] = {}
+        try:
+            for st, co, t in conn.execute("SELECT state, county, county_type FROM counties"):
+                typed[(str(st).lower(), str(co).lower())] = str(t).lower()
+        except sqlite3.OperationalError:
+            typed = {}                       # pre-v10 database without the counties table
     finally:
         conn.close()
     specs = [str(s) for s in (net["specialties"] or [])]
@@ -648,17 +673,27 @@ def _score_network(db_path, network_id: int) -> dict:
                       for st, cos in thresholds.items()}
         thresholds = {st: cos for st, cos in thresholds.items() if cos}
     radius = _radius_in_force(net)
+    untyped_cells = 0
     if radius["mode"] == "global":
         for cos in thresholds.values():
             for inner in cos.values():
                 for sp in list(inner):
                     inner[sp] = radius["miles"]
-    elif radius["mode"] == "specialty":
-        for cos in thresholds.values():
-            for inner in cos.values():
+    elif radius["mode"] == "county_type":
+        # Every cell takes its county's type radius. A county with no type in the
+        # counties table keeps its build radius; the count goes into the stored
+        # text so a score never misreports the rule it ran under.
+        for st, cos in thresholds.items():
+            for co, inner in cos.items():
+                t = typed.get((st, co))
+                if t is None:
+                    untyped_cells += len(inner)
+                    continue
                 for sp in list(inner):
-                    if sp in radius["per_specialty"]:
-                        inner[sp] = radius["per_specialty"][sp]
+                    inner[sp] = radius["per_type"][t]
+    radius_text = radius["text"]
+    if untyped_cells:
+        radius_text += f" · {untyped_cells} cells untyped — build radii kept"
     names = [str(r[1]).lower() for r in mine if r[1]]
     net_weights = dict(net["weights"] or {})
     weights = {k: float(v) for k, v in net_weights.items()
@@ -680,7 +715,7 @@ def _score_network(db_path, network_id: int) -> dict:
         "access": round(float(engine.distance_score()), 2),
         "weighted": round(float(engine.weighted_score()), 2),
         "weights": {"adequacy": weights, "access_weight": access_weight},
-        "radius_mode": radius["mode"], "radius_text": radius["text"],
+        "radius_mode": radius["mode"], "radius_text": radius_text,
         "elapsed": round(time.time() - t0, 1),
     }
     del engine
@@ -750,8 +785,8 @@ def _save_network(db_path, body: dict) -> tuple[int, str | None]:
     except (TypeError, ValueError):
         suite = 1.0
     weights = body.get("weights") if isinstance(body.get("weights"), dict) else {}
-    mode = str(body.get("radius_mode") or "dataset")
-    radius_mode = mode if mode in ("dataset", "global", "specialty") else "dataset"
+    mode = str(body.get("radius_mode") or "global")
+    radius_mode = mode if mode in ("global", "county_type") else "global"
     radius_raw = body.get("radius_mi")
     radius_mi = None
     if radius_raw not in (None, ""):
@@ -762,17 +797,23 @@ def _save_network(db_path, body: dict) -> tuple[int, str | None]:
     raw = body.get("radii")
     radii: dict[str, float] = {}
     raw_radii = raw if isinstance(raw, dict) else {}
-    for sp, v in raw_radii.items():
+    for t, v in raw_radii.items():
+        t = str(t).strip().lower()
+        if t not in COUNTY_TYPES:
+            continue
         try:
             f = float(v)
         except (TypeError, ValueError):
             continue
         if f > 0:
-            radii[str(sp)] = f
-    if radius_mode == "specialty" and not radii:
-        radii = dict(URBAN_RADII)
-    if radius_mode == "global" and radius_mi is None:
-        radius_mi = 15.0
+            radii[t] = f
+    if radius_mode == "county_type":
+        for t in COUNTY_TYPES:            # every type gets a value; defaults fill gaps
+            radii.setdefault(t, COUNTY_TYPE_RADII[t])
+    else:
+        radii = {}                        # one authoritative column per mode (D2)
+        if radius_mi is None:
+            radius_mi = 15.0
     conn = sqlite3.connect(str(db_path))
     try:
         if body.get("id"):
@@ -1140,11 +1181,10 @@ HTML = """<!DOCTYPE html>
         </div>
         <div class="sel-group" style="margin-bottom:10px">
           <label>Radius</label>
-          <label class="radio-row"><input type="radio" name="net-radius-mode" value="dataset" checked> Build radii — one per county × specialty, taken from the data-layer build</label>
-          <label class="radio-row"><input type="radio" name="net-radius-mode" value="specialty"> Network radii per specialty — one value per specialty, same everywhere in the network</label>
-          <div id="net-radii-grid" style="display:none;margin:4px 0 2px 18px"></div>
-          <label class="radio-row"><input type="radio" name="net-radius-mode" value="global"> Network radius — one value for every cell in the network
+          <label class="radio-row"><input type="radio" name="net-radius-mode" value="global" checked> Global radius — one value for every cell in the network
             <input type="number" id="net-radius-miles" min="1" max="100" step="1" value="15"> mi</label>
+          <label class="radio-row"><input type="radio" name="net-radius-mode" value="county_type"> County-type radii — one editable value per county type</label>
+          <div id="net-radii-grid" style="display:none;margin:4px 0 2px 18px"></div>
         </div>
         <div class="sel-group" style="margin-bottom:10px">
           <label>Objective — adequacy + access weights must sum to 1 <span class="muted">(stored, not yet scored)</span></label>
@@ -1226,7 +1266,7 @@ HTML = """<!DOCTYPE html>
   </main><!-- /main -->
 
 <script>
-const state = { distance_weight: 0, weights: {}, urban_radii: {}, providers: 0, members: 0, log: '', scope: null, payer_roster: [], payer_rollup: null, universe_rows: [], universe_total: 0, universe_offset: 0, universe_limit: 50, universe_q: '', universe_state: '', universe_specialty: '', universe_county: '', universe_rollup: null, universe_sort: 'providers', networks: [] };
+const state = { distance_weight: 0, weights: {}, county_type_radii: {}, providers: 0, members: 0, log: '', scope: null, payer_roster: [], payer_rollup: null, universe_rows: [], universe_total: 0, universe_offset: 0, universe_limit: 50, universe_q: '', universe_state: '', universe_specialty: '', universe_county: '', universe_rollup: null, universe_sort: 'providers', networks: [] };
 let lobEdit = null;  // { entity, lobs } — inline LOB editor on the Roster page
 function pct(x) { return (x === null || x === undefined) ? '—' : Number(x).toFixed(2) + '%'; }
 function esc(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
@@ -2193,7 +2233,7 @@ function applyState(data) {
   state.scope = data.scope || null;
   state.distance_weight = data.distance_weight;
   state.weights = data.weights || {};
-  state.urban_radii = data.urban_radii || state.urban_radii;
+  state.county_type_radii = data.county_type_radii || state.county_type_radii;
   state.providers = data.providers;
   state.members = data.members;
   state.payer_roster = data.payer_roster || [];
@@ -2464,7 +2504,7 @@ function openNetEditor(n) {
     counties: [], specialties: [], lobs: [], suite_weight: 1,
     weights: { adequacy: +(1 - (state.distance_weight || 0.3)).toFixed(2),
                distance: state.distance_weight || 0.3, columns: {} },
-    radius_mode: 'dataset', radius_mi: null, radii: null,
+    radius_mode: 'global', radius_mi: null, radii: null,
   };
   if (n && !(base.states && base.states.length)) base.states = base.state ? [base.state] : ['mi'];
   if (!base.weights) base.weights = { adequacy: 0.7, distance: 0.3, columns: {} };
@@ -2561,13 +2601,13 @@ function renderNetWeights() {
 
 function updateNetRadiusUI() {
   const mode = netEdit.radius_mode;
-  document.getElementById('net-radii-grid').style.display = mode === 'specialty' ? 'block' : 'none';
+  document.getElementById('net-radii-grid').style.display = mode === 'county_type' ? 'block' : 'none';
   document.getElementById('net-radius-miles').disabled = mode !== 'global';
   if (mode === 'global') {
     netEdit.radius_mi = Number(document.getElementById('net-radius-miles').value) || 15;
   }
-  if (mode === 'specialty' && !(netEdit.radii && Object.keys(netEdit.radii).length)) {
-    netEdit.radii = { ...(state.urban_radii || {}) };  // pre-fill from CMS urban benchmarks
+  if (mode === 'county_type' && !(netEdit.radii && Object.keys(netEdit.radii).length)) {
+    netEdit.radii = { ...(state.county_type_radii || {}) };  // pre-fill from the data-layer defaults
   }
   renderNetRadii();
 }
@@ -2575,9 +2615,10 @@ function updateNetRadiusUI() {
 function renderNetRadii() {
   const el = document.getElementById('net-radii-grid');
   const radii = netEdit.radii || {};
-  const specs = Object.keys({ ...(state.urban_radii || {}), ...radii }).sort();
-  el.innerHTML = specs.map(sp =>
-    `<label class="radio-row">${esc(sp)} <input type="number" data-r="${esc(sp)}" min="1" max="200" step="1" value="${radii[sp] != null ? radii[sp] : (state.urban_radii || {})[sp] || ''}" size="4"> mi</label>`).join('');
+  const defaults = state.county_type_radii || {};
+  const types = Object.keys(defaults).length ? Object.keys(defaults) : ['urban', 'suburban', 'rural'];
+  el.innerHTML = types.map(t =>
+    `<label class="radio-row">${esc(t)} <input type="number" data-r="${esc(t)}" min="1" max="200" step="1" value="${radii[t] != null ? radii[t] : defaults[t] || ''}" size="4"> mi</label>`).join('');
   el.querySelectorAll('input').forEach(inp => inp.addEventListener('input', () => {
     netEdit.radii = netEdit.radii || {};
     const v = Number(inp.value);
@@ -3008,7 +3049,7 @@ class _State:
             "universe_rollup": universe_rollup,
             "distance_weight": self.distance_weight,
             "weights": dict(self.weights),
-            "urban_radii": URBAN_RADII,
+            "county_type_radii": COUNTY_TYPE_RADII,
             "providers": self._provider_count(),
             "members": self._member_count(),
             "log": log,
@@ -3123,6 +3164,14 @@ class OptimizerHandler(BaseHTTPRequestHandler):
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(data)
+            return
+        if path == "/assets/architecture":
+            data = architecture_html_bytes()
+            if data is None:
+                self._send_json(404, {"error": "docs asset not installed",
+                                      "path": "docs/assets/architecture_diagram.html"})
+                return
+            self._send_html(200, data.decode("utf-8"))
             return
         if path == "/api/state":
             with self.lock:

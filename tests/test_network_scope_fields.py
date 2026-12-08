@@ -88,7 +88,7 @@ def main() -> int:
         # A county from a state outside `states` folds that state into `states`.
         multi, err = _save_network(db, {
             "name": "Fold", "states": ["mi"], "counties": ["in:marion"],
-            "specialties": [], "lobs": [], "radius_mode": "dataset"})
+            "specialties": [], "lobs": [], "radius_mode": "global", "radius_mi": 20.0})
         assert err is None, err
         rm = _row(conn, multi)
         assert json.loads(rm["states"]) == ["in", "mi"], rm["states"]
@@ -100,6 +100,7 @@ def main() -> int:
         assert spec_p["specialties"] == {"cardiology"} == spec_b["specialties"]
         assert spec_p["radius_mode"] == spec_b["radius_mode"] == "global"
         assert spec_p["radius_mi"] == spec_b["radius_mi"] == 15.0
+        assert spec_p["radii"] == {} == spec_b["radii"]
         assert scope_hash(spec_p) == scope_hash(spec_b), "hash unstable across spellings"
 
         # Legacy (unmigrated) prefixed row and the canonical save hash the same.
@@ -110,7 +111,7 @@ def main() -> int:
         assert scope_hash(network_scope_spec(legacy_after)) == canonical_legacy
         # counties=[] means "every county in the states" -> counties None
         spec_all = network_scope_spec(_row(conn, multi))
-        assert spec_all["counties"] == {"marion"} and spec_all["radius_mi"] is None
+        assert spec_all["counties"] == {"marion"} and spec_all["radius_mi"] == 20.0
 
         print(f"legacy migrated  : states={stored_states} counties={stored_counties} state={r['state']}")
         print(f"prefixed save    : states={json.loads(rp['states'])} counties={json.loads(rp['counties'])}")

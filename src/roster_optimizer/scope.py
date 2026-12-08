@@ -110,16 +110,33 @@ def network_scope_spec(row: sqlite3.Row | dict) -> dict:
         text = str(s).strip().lower()
         if text:
             specialties.add(text)
-    mode = str(get("radius_mode") or "dataset").strip().lower()
-    if mode not in ("dataset", "global", "specialty"):
-        mode = "dataset"
+    mode = str(get("radius_mode") or "global").strip().lower()
+    if mode not in ("global", "county_type"):
+        mode = "global"
     radius_mi = get("radius_mi") if mode == "global" else None
+    radii: dict[str, float] = {}
+    if mode == "county_type":
+        try:
+            raw_radii = get("radii")
+        except (IndexError, KeyError):            # pre-v6 database without the column
+            raw_radii = None
+        if isinstance(raw_radii, str):
+            try:
+                raw_radii = json.loads(raw_radii)
+            except ValueError:
+                raw_radii = {}
+        for t, v in (raw_radii or {}).items():
+            try:
+                radii[str(t).strip().lower()] = float(v)
+            except (TypeError, ValueError):
+                continue
     return {
         "states": states,
         "counties": counties,                    # None = every county in those states
         "specialties": specialties,              # empty set = all in dataset
         "radius_mode": mode,
         "radius_mi": (float(radius_mi) if radius_mi not in (None, "") else None),
+        "radii": dict(sorted(radii.items())),    # county-type miles; {} for other modes
     }
 
 
@@ -132,6 +149,7 @@ def scope_hash(spec: dict) -> str:
         "specialties": sorted(spec["specialties"]),
         "radius_mode": spec["radius_mode"],
         "radius_mi": spec["radius_mi"],
+        "radii": spec.get("radii") or {},
     }, sort_keys=True)
     return hashlib.sha256(payload.encode()).hexdigest()[:16]
 

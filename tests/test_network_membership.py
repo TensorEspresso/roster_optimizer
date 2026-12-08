@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tests for network membership and the stored per-network score.
 
-- exactly one radius rule is ever in force (global / per-specialty / build)
+- exactly one radius rule is ever in force (global / county-type)
 - entities can be contracted into a network and read back with their in-scope fit
 - a network is scored on its own entity set, the score is stored, and editing
   membership marks the stored score stale
@@ -61,16 +61,20 @@ def _native_available() -> bool:
 
 
 def test_exactly_one_radius_rule_in_force():
+    from roster_optimizer.web_app import COUNTY_TYPE_RADII
+
     g = _radius_in_force({"radius_mode": "global", "radius_mi": 20})
     assert (g["mode"], g["miles"]) == ("global", 20.0)
-    assert g["per_specialty"] == {}
+    assert g["per_type"] == {}
 
-    sp = _radius_in_force({"radius_mode": "specialty", "radii": {"cardiology": 30}})
-    assert sp["mode"] == "specialty" and sp["per_specialty"] == {"cardiology": 30.0}
-    assert sp["miles"] is None
+    ct = _radius_in_force({"radius_mode": "county_type",
+                           "radii": {"urban": 12, "suburban": 30, "rural": 45}})
+    assert ct["mode"] == "county_type" and ct["miles"] is None
+    assert ct["per_type"] == {"urban": 12.0, "suburban": 30.0, "rural": 45.0}
 
+    # legacy modes fall back to the county-type defaults
     b = _radius_in_force({"radius_mode": "dataset"})
-    assert b["mode"] == "dataset" and b["miles"] is None and b["per_specialty"] == {}
+    assert b["mode"] == "county_type" and b["per_type"] == dict(COUNTY_TYPE_RADII)
 
 
 def test_membership_roundtrip_and_staleness(tmp_path):
@@ -157,7 +161,7 @@ def test_network_detail_reports_the_stored_score_in_the_list(tmp_path):
     ids = _seed_roster(db, limit=1)
     first = ids[0]
     roster = _load_payer_roster(db)
-    nid, err = _save_network(db, {"name": "List score", "states": ["mi"], "radius_mode": "dataset"})
+    nid, err = _save_network(db, {"name": "List score", "states": ["mi"], "radius_mode": "global"})
     assert err is None
     _network_membership_edit(db, nid, str(first), add=True)
     _score_network(db, nid)
