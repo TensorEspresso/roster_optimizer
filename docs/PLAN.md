@@ -395,6 +395,15 @@ thread/omp/mutex anywhere; `CMakeLists.txt` uses `-O3 -Wall -Wextra`, no `-march
   different specialty — the same entity-level gate that inflated adequacy until the 2026-12-02 fix.
   S4 must compute the nearest distance per (member, specialty) from specialty-bucketed provider
   rows, not per (entity, member).
+  **Status 2026-12-08:** PARTIAL. Scoped removal shipped: `remove_roster_state` +
+  `recompute_m1n_scoped` recompute only the (county, specialty) pairs the leaving entity
+  served; gate `tests/test_s3_union_parity.py` G/H checks a second specialty slot — max diff
+  0.00e+00, all parity gates PASS. Measured: remove_one unchanged (CA 24.8 s, TX 11.1 s) —
+  the cost is `dist_for` (entity-level haversine over remaining providers), which a scoped
+  recompute still pays. The hotspot fix is the persistent network-local clamped cache (no
+  haversine on remove, permanent prune bound); it changes m1n precision, so it lands as its
+  own step with a parity decision. Specialty scoping (member × specialty) also still open —
+  it moves every access number and the numpy oracle with it.
 - **S5 — providers by reach, not county** (§4.2 scoping rule). Land behind a flag; show the score
   move on networks 7 and 8 before it becomes the default.
 - **S6 — cache + retrigger semantics.** `engine/cache/<build_fingerprint>-<scope_hash>.bin`, mmap

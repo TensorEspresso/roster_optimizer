@@ -561,6 +561,85 @@ struct EngineImpl {
         refresh_county_threshold();
     }
 
+    // S4: recompute m1n for only the (county, specialty) pairs a removal can
+    // change. Unaffected slots keep their exact values. Pruning is disabled on
+    // the affected counties first (thresholds rise on removal), then restored
+    // by refresh_county_threshold(). Counties hold disjoint member sets, so the
+    // per-county work runs in parallel; min-updates are order-independent.
+    void recompute_m1n_scoped(const std::vector<int>& specs, const std::vector<int>& counties) {
+        if (specs.empty() || counties.empty()) return;
+        std::vector<std::vector<int>> roster_by_spec{size_t(specialty_count)};
+        for (int ent = 0; ent < entity_count; ++ent) {
+            if (!in_roster[ent]) continue;
+            for (int s = 0; s < specialty_count; ++s) {
+                if (entity_can_serve(ent, s)) roster_by_spec[s].push_back(ent);
+            }
+        }
+        const int nthreads = parallel_threads();
+        std::atomic<int> next(0);
+        const int nk = int(counties.size());
+        auto worker = [&]() {
+            for (int j = next.fetch_add(1); j < nk; j = next.fetch_add(1)) {
+                const int k = counties[j];
+                const int from = county_start[k];
+                const int to = county_start[k + 1];
+                for (int s : specs) {
+                    for (int i = from; i < to; ++i) {
+                        m1n[m1n_index(members_of_county[i], s)] = kPlaceholderDistance;
+                    }
+                    for (int ent : roster_by_spec[s]) {
+                        const std::vector<float>& d = dist_for(ent, k);
+                        for (int i = 0; i < to - from; ++i) {
+                            const int m = members_of_county[from + i];
+                            const int idx = m1n_index(m, s);
+                            if (d[size_t(i)] < m1n[idx]) m1n[idx] = d[size_t(i)];
+                        }
+                    }
+                }
+            }
+        };
+        if (nthreads > 1 && nk >= 4) {
+            EvictGate gate(cache_evict);
+            std::vector<std::thread> threads;
+            threads.reserve(size_t(nthreads));
+            for (int t = 0; t < nthreads; ++t) threads.emplace_back(worker);
+            for (auto& th : threads) th.join();
+        } else {
+            worker();
+        }
+    }
+
+    // S4: the removal path for the distance state. Recomputes only the
+    // (county, specialty) pairs the leaving entity served; cell distances for
+    // those cells follow, then thresholds refresh. Bit-identical to the full
+    // recompute on the affected slots, untouched elsewhere.
+    void remove_roster_state(int entity_idx) {
+        std::vector<int> specs;
+        for (int s = 0; s < specialty_count; ++s) {
+            if (entity_can_serve(entity_idx, s)) specs.push_back(s);
+        }
+        std::vector<char> seen(size_t(county_count), 0);
+        std::vector<int> counties;
+        for (int s : specs) {
+            for (int k : counties_with_specialty[s]) {
+                if (!seen[size_t(k)]) { seen[size_t(k)] = 1; counties.push_back(k); }
+            }
+        }
+        if (specs.empty() || counties.empty()) return;
+        reset_dist_cache();
+        for (int k : counties) county_threshold[size_t(k)] = kPlaceholderDistance;
+        recompute_m1n_scoped(specs, counties);
+        const std::vector<char> in_county(seen.begin(), seen.end());
+        for (int c = 0; c < cell_count; ++c) {
+            const int spec = cell_specialty[c];
+            if (spec < 0 || spec >= specialty_count) continue;
+            if (!entity_can_serve(entity_idx, spec)) continue;
+            if (!in_county[size_t(cell_county[c])]) continue;
+            recompute_cell_distance(c);
+        }
+        refresh_county_threshold();
+    }
+
     // Mean cell access over scored cells — already 0–100, no normalization.
     double raw_distance() const {
         if (scored_cell_count == 0) return 0.0;
@@ -1036,7 +1115,7 @@ void engine_remove(Engine* e, int entity_idx) {
     p->in_roster[entity_idx] = false;
     p->roster_remove_metric(entity_idx);
     p->union_apply(entity_idx, -1);
-    p->recompute_distance_state();
+    p->remove_roster_state(entity_idx);
 }
 
 void engine_clear_roster(Engine* e) {
@@ -1076,7 +1155,7 @@ void engine_set_aside(Engine* e, int entity_idx, int aside) {
         p->in_roster[entity_idx] = false;
         p->roster_remove_metric(entity_idx);
         p->union_apply(entity_idx, -1);
-        p->recompute_distance_state();
+        p->remove_roster_state(entity_idx);
     } else if (!p->aside[entity_idx] && was_aside) {
         // Back in the candidate pool, not in the roster: no distance state to
         // recompute (the roster set is unchanged).

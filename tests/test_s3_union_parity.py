@@ -77,6 +77,13 @@ def _run(db: Path) -> int:
     score_d = d.score()
     score_e = fresh(picks[:2]).score()
 
+    # G/H: removing the FIRST pick (a different specialty slot) must also match
+    # a fresh roster without it — exercises another m1n specialty column
+    g = fresh(picks[:3])
+    assert g.remove(picks[0])
+    score_g = g.score()
+    score_h = fresh([picks[1], picks[2]]).score()
+
     # F: clear() then re-add reproduces the incremental score
     f = NativeEngine(members, pool, thresholds)
     for p in picks:
@@ -87,10 +94,10 @@ def _run(db: Path) -> int:
     score_f = f.score()
 
     diffs = [abs(score_a - score_b), abs(cand_a - cand_b), abs(score_c - score_r),
-             abs(score_d - score_e), abs(score_a - score_f)]
+             abs(score_d - score_e), abs(score_a - score_f), abs(score_g - score_h)]
     delta_ok = abs(a.delta_candidate(cand) - (cand_a - score_a)) < 1e-9
     print(f"score A={score_a:.6f} B={score_b:.6f} C={score_c:.6f} R={score_r:.6f} "
-          f"D={score_d:.6f} E={score_e:.6f} F={score_f:.6f}")
+          f"D={score_d:.6f} E={score_e:.6f} F={score_f:.6f} G={score_g:.6f} H={score_h:.6f}")
     print(f"candidate A={cand_a:.6f} B={cand_b:.6f}")
     print(f"max diff: {max(diffs):.2e}  delta consistency: {delta_ok}")
     passed = max(diffs) < 1e-9 and delta_ok
