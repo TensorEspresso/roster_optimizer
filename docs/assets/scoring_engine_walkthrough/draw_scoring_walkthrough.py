@@ -193,19 +193,19 @@ ax.text(ccx, ccy - cr - 0.30, "angle exaggerated ×5 so it is visible", fontsize
 nx = x0 + 3.3
 rows = [
     (f"pair: A1 × m{T.cov[T.j]},  d = {T.d_pair:.1f} mi", C_TXT),
-    ("p ← provider lat/lon, once at build:", C_WARN),
-    ("p = (sinφcosλ, sinφsinλ, cosφ)", C_WARN),
+    ("degrees → radians: φ·π/180 · λ·π/180", C_WARN),
+    ("p = (cosφ cosλ, cosφ sinλ, sinφ), once at build", C_WARN),
     ("m ← member lat/lon, same transform", C_WARN),
+    (f"θ = d/R = {math.degrees(T.d_pair / T.R):.4f}° · R = {T.R} mi", C_TXT),
     (f"p·m = cos θ = {T.dot:.6f}", C_TXT),
-    (f"slack = 1 − p·m = {T.slack:.3e}", C_TXT),
-    (f"constant = 1 − cos(r/R) = {T.slack_const:.3e}", C_TXT),
-    ("slack ≤ constant → covered; haversine agrees", C_OK),
+    (f"slack = 1 − p·m = {T.slack:.3e} ≤ const = 1 − cos(r/R) = {T.slack_const:.3e}", C_OK),
+    ("→ covered; haversine agrees on the same pair", C_OK),
 ]
 yy = y1 - 0.52
 for txt, col in rows:
     ax.text(nx, yy, txt, fontsize=7.9, color=col)
     yy -= 0.28
-ax.text(x0 + 0.3, y0 + 0.06, "d ≤ r ⟺ θ ≤ r/R ⟺ p·m ≥ cos(r/R) · chord² = 2(1 − p·m): the slack test is the same verdict with no trig at runtime",
+ax.text(x0 + 0.3, y0 + 0.06, "small angles: slack ≈ θ²/2 ≈ (d/R)²/2 and const ≈ (r/R)²/2 — the test is d² ≤ r² on the sphere: exact, one dot product per pair, no trig",
         fontsize=7.4, color=C_SUB, style="italic")
 
 # ============ P6: score bars ============

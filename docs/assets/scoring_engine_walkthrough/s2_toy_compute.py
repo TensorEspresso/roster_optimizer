@@ -11,7 +11,7 @@ def hav_mi(a, b):
     return 2*R*math.asin(math.sqrt(max(0.0, s)))
 def unit(lat, lon):
     p, l = math.radians(lat), math.radians(lon)
-    return (math.sin(p)*math.cos(l), math.sin(p)*math.sin(l), math.cos(p))
+    return (math.cos(p)*math.cos(l), math.cos(p)*math.sin(l), math.sin(p))
 
 CENT = {"wayne": (42.35, -83.10), "washtenaw": (42.28, -83.74), "oakland": (42.95, -83.30)}
 MEM = {
