@@ -40,3 +40,6 @@ data/*.db
 # Raw CMS source feeds (re-downloadable; pinned by SHA256SUMS, which IS committed)
 data/sources/*
 !data/sources/SHA256SUMS
+
+# Local database backups (too large for git)
+data/backups/

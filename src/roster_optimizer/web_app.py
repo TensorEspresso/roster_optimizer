@@ -507,6 +507,85 @@ def _network_detail_safe(db_path, network_id: int, payer_roster: pd.DataFrame) -
         return {"error": f"network_detail failed: {e}"}
 
 
+def _contract_entity(db_path: Path, entity: str) -> tuple[int, str]:
+    """Contract one entity on the payer roster (the add_roster data layer).
+
+    Returns (http_code, message). An entity with no LOB tags is tagged
+    commercial at contract time; tags already on the entity are never
+    overwritten, so pre-contract tagging survives.
+    """
+    try:
+        conn = sqlite3.connect(str(db_path))
+        try:
+            row = conn.execute(
+                "SELECT id, lobs FROM entities WHERE lower(name) = lower(?)",
+                (entity,),
+            ).fetchone()
+            if not row:
+                return 404, f"unknown entity '{entity}'"
+            entity_id, lobs_json = row
+            try:
+                lobs_list = json.loads(lobs_json or "[]")
+            except json.JSONDecodeError:
+                lobs_list = []
+            tag_commercial = not lobs_list
+            if tag_commercial:
+                conn.execute("UPDATE entities SET lobs = ? WHERE id = ?",
+                             (json.dumps(["commercial"]), entity_id))
+            already_in = conn.execute(
+                "SELECT 1 FROM roster WHERE entity_id = ? AND session = 'default'",
+                (entity_id,),
+            ).fetchone()
+            if not already_in:
+                conn.execute(
+                    "INSERT INTO roster (entity_id, session, role) VALUES (?, 'default', 'member')",
+                    (entity_id,),
+                )
+            conn.commit()
+        finally:
+            conn.close()
+    except Exception as e:
+        return 500, f"could not update the roster: {e}"
+    tagged = " (commercial)" if tag_commercial else ""
+    return 200, (f"'{entity}' already on roster" if already_in
+                 else f"Added '{entity}'{tagged} to roster")
+
+
+def _set_entity_lobs(db_path: Path, entity, raw_lobs) -> tuple[int, str]:
+    """Set an entity's contract-level LOB tags (the set_lobs data layer).
+
+    Tags live on the entity row, so they can be set before contracting.
+    Returns (http_code, message).
+    """
+    if not entity or not isinstance(raw_lobs, list):
+        return 400, "missing entity or lobs"
+    lobs: list[str] = []
+    for lob in raw_lobs:
+        if not isinstance(lob, str):
+            continue
+        lob = lob.strip().lower()[:48]
+        if lob and lob not in lobs:
+            lobs.append(lob)
+    try:
+        conn = sqlite3.connect(str(db_path))
+        try:
+            row = conn.execute(
+                "SELECT id FROM entities WHERE lower(name) = lower(?)",
+                (entity,),
+            ).fetchone()
+            if not row:
+                return 404, f"unknown entity '{entity}'"
+            conn.execute("UPDATE entities SET lobs = ? WHERE id = ?",
+                         (json.dumps(lobs), row[0]))
+            conn.commit()
+        finally:
+            conn.close()
+    except Exception as e:
+        return 500, f"could not update LOBs: {e}"
+    return 200, (f"'{entity}' LOBs → {' · '.join(sorted(lobs))}" if lobs
+                 else f"'{entity}' LOBs cleared")
+
+
 def _network_membership_edit(db_path, network_id: int, entity: str, add: bool) -> tuple[bool, str]:
     """Add/remove one entity to a network's own membership. Returns (ok, message).
 
@@ -2320,6 +2399,13 @@ function lobVocab() {
   return [...v].sort();
 }
 
+function rerenderAfterLobEdit() {
+  // The editor lives on two views; re-render whichever one is on screen.
+  const active = document.querySelector('.view.active');
+  if (active && active.dataset.view === 'universe') fetchUniverse(false);
+  else renderPayerRoster();
+}
+
 function lobEditorHtml(r) {
   const sel = lobEdit.lobs;
   const vocab = [...new Set([...lobVocab(), ...sel])].sort();
@@ -2353,8 +2439,9 @@ function wireLobEditor(tr, r) {
     lobEdit = null;
     state.log = data.log || '';
     await refresh();
+    rerenderAfterLobEdit();
   });
-  tr.querySelector('.lob-cancel').addEventListener('click', () => { lobEdit = null; renderPayerRoster(); });
+  tr.querySelector('.lob-cancel').addEventListener('click', () => { lobEdit = null; rerenderAfterLobEdit(); });
   input.focus();
 }
 
@@ -2414,9 +2501,11 @@ function renderUniverse() {
   tbody.innerHTML = '';
   for (const r of rows) {
     const tr = document.createElement('tr');
+    const editing = lobEdit && lobEdit.entity === r.entity;
     const action = r.in_roster
       ? `<button class="small ghost rm-btn" data-e="${esc(r.entity)}" title="Un-contract from the payer roster">Remove</button>`
       : `<button class="small add-btn" data-e="${esc(r.entity)}" title="Add to payer roster">Add</button>`;
+    const lobBtn = `<button class="small ghost lob-edit-btn" data-e="${esc(r.entity)}" title="Set line of business before contracting">LOB</button>`;
     const shortName = String(r.entity).split(' (Organization-')[0];
     const coList = (r.counties || []).map(c => c.charAt(0).toUpperCase() + c.slice(1));
     const more = (r.county_total || 0) > coList.length ? ` (+${r.county_total - coList.length} more)` : '';
@@ -2426,7 +2515,17 @@ function renderUniverse() {
       <td><span class="cnt" title="${esc((r.specialties || []).join(' · '))}">${(r.specialties || []).length}</span></td>
       <td><span class="cnt" title="${esc(coList.join(' · '))}${more}">${(r.county_total || coList.length)}</span></td>
       <td><span class="cnt" title="${esc((r.states || []).join(' · '))}">${(r.states || []).length}</span></td>
-      <td class="row-actions">${action}</td>`;
+      <td class="row-actions">${editing ? lobEditorHtml(r) : action + ' ' + lobBtn}</td>`;
+    if (editing) {
+      wireLobEditor(tr, r);
+      tbody.appendChild(tr);
+      continue;
+    }
+    const lb = tr.querySelector('.lob-edit-btn');
+    if (lb) lb.addEventListener('click', () => {
+      lobEdit = { entity: r.entity, lobs: [...(r.lobs || [])] };
+      renderUniverse();
+    });
     const btn = tr.querySelector('.add-btn');
     if (btn) btn.addEventListener('click', async () => {
       const data = await api('/api/add_roster', { entity: btn.dataset.e });
@@ -3144,7 +3243,7 @@ class _State:
                 page.append({"entity": entity, "providers": int(r["providers"]),
                              "specialties": list(r["specialties"]), "counties": list(r["counties"]),
                              "county_total": len(set(r["counties"])), "states": list(r["states"]),
-                             "in_roster": in_roster})
+                             "in_roster": in_roster, "lobs": []})
             return {"rows": page, "total": total, "offset": offset, "limit": limit,
                     "rollup": self._universe_rollup()}
 
@@ -3185,9 +3284,9 @@ class _State:
                 f"SELECT COUNT(DISTINCT e.id) FROM entities e "
                 f"JOIN providers p ON p.entity_id = e.id WHERE {w}", params).fetchone()[0]
             head = conn.execute(
-                f"SELECT e.id, e.name, COUNT(*) AS n FROM entities e "
+                f"SELECT e.id, e.name, e.lobs, COUNT(*) AS n FROM entities e "
                 f"JOIN providers p ON p.entity_id = e.id WHERE {w} "
-                f"GROUP BY e.id, e.name ORDER BY {order} LIMIT ? OFFSET ?",
+                f"GROUP BY e.id, e.name, e.lobs ORDER BY {order} LIMIT ? OFFSET ?",
                 (*params, limit, offset)).fetchall()
             details: dict = {}
             if head:
@@ -3206,7 +3305,11 @@ class _State:
             conn.close()
 
         page = []
-        for eid, name, n in head:
+        for eid, name, lobs_json, n in head:
+            try:
+                entity_lobs = json.loads(lobs_json or "[]")
+            except json.JSONDecodeError:
+                entity_lobs = []
             d = details.get(eid, {"sp": set(), "co": set(), "st": set()})
             all_counties = sorted(d["co"])
             name_l = str(name).lower()
@@ -3219,6 +3322,7 @@ class _State:
                 "county_total": len(all_counties),
                 "states": sorted(d["st"]),
                 "in_roster": in_roster,
+                "lobs": [str(x) for x in (entity_lobs or [])],
             })
         return {"rows": page, "total": total, "offset": offset, "limit": limit,
                 "rollup": self._universe_rollup()}
@@ -3509,49 +3613,15 @@ class OptimizerHandler(BaseHTTPRequestHandler):
                 if not entity:
                     self._send_json(400, {"error": "missing entity"})
                     return
-                db_path = self.server.app_db_path  # type: ignore[attr-defined]
-                try:
-                    conn = sqlite3.connect(str(db_path))
-                    try:
-                        row = conn.execute(
-                            "SELECT id, lobs FROM entities WHERE lower(name) = lower(?)",
-                            (entity,),
-                        ).fetchone()
-                        if not row:
-                            self._send_json(404, {"error": f"unknown entity '{entity}'"})
-                            return
-                        entity_id, lobs_json = row
-                        try:
-                            lobs_list = json.loads(lobs_json or "[]")
-                        except json.JSONDecodeError:
-                            lobs_list = []
-                        tag_commercial = not lobs_list
-                        if tag_commercial:
-                            lobs_list = ["commercial"]
-                            conn.execute("UPDATE entities SET lobs = ? WHERE id = ?",
-                                         (json.dumps(lobs_list), entity_id))
-                        already_in = conn.execute(
-                            "SELECT 1 FROM roster WHERE entity_id = ? AND session = 'default'",
-                            (entity_id,),
-                        ).fetchone()
-                        if not already_in:
-                            conn.execute(
-                                "INSERT INTO roster (entity_id, session, role) VALUES (?, 'default', 'member')",
-                                (entity_id,),
-                            )
-                        conn.commit()
-                    finally:
-                        conn.close()
-                except Exception as e:
-                    self._send_json(500, {"error": f"could not update the roster: {e}"})
-                    return
                 # Contracting is a database write and nothing else: `payer_roster`
                 # re-reads the roster table, so the contract is visible on the next
                 # request with no in-process copy to keep in step.
-                tagged = " (commercial)" if tag_commercial else ""
-                log = (f"'{entity}' already on roster" if already_in
-                       else f"Added '{entity}'{tagged} to roster")
-                self._send_json(200, state.state_json(log=log))
+                code, msg = _contract_entity(self.server.app_db_path,  # type: ignore[attr-defined]
+                                             str(entity))
+                if code != 200:
+                    self._send_json(code, {"error": msg})
+                    return
+                self._send_json(200, state.state_json(log=msg))
                 return
             if path == "/api/remove_roster":
                 entity = body.get("entity")
@@ -3630,40 +3700,12 @@ class OptimizerHandler(BaseHTTPRequestHandler):
                 self._send_json(200, payload)
                 return
             if path == "/api/set_lobs":
-                entity = body.get("entity")
-                raw_lobs = body.get("lobs")
-                if not entity or not isinstance(raw_lobs, list):
-                    self._send_json(400, {"error": "missing entity or lobs"})
+                code, msg = _set_entity_lobs(self.server.app_db_path,  # type: ignore[attr-defined]
+                                             body.get("entity"), body.get("lobs"))
+                if code != 200:
+                    self._send_json(code, {"error": msg})
                     return
-                lobs: list[str] = []
-                for lob in raw_lobs:
-                    if not isinstance(lob, str):
-                        continue
-                    lob = lob.strip().lower()[:48]
-                    if lob and lob not in lobs:
-                        lobs.append(lob)
-                db_path = self.server.app_db_path  # type: ignore[attr-defined]
-                try:
-                    conn = sqlite3.connect(str(db_path))
-                    try:
-                        row = conn.execute(
-                            "SELECT id FROM entities WHERE lower(name) = lower(?)",
-                            (entity,),
-                        ).fetchone()
-                        if not row:
-                            self._send_json(404, {"error": f"unknown entity '{entity}'"})
-                            return
-                        conn.execute("UPDATE entities SET lobs = ? WHERE id = ?",
-                                     (json.dumps(lobs), row[0]))
-                        conn.commit()
-                    finally:
-                        conn.close()
-                except Exception as e:
-                    self._send_json(500, {"error": f"could not update LOBs: {e}"})
-                    return
-                log = (f"'{entity}' LOBs → {' · '.join(sorted(lobs))}" if lobs
-                       else f"'{entity}' LOBs cleared")
-                self._send_json(200, state.state_json(log=log))
+                self._send_json(200, state.state_json(log=msg))
                 return
         self._send_json(404, {"error": "not found", "path": path})
 
