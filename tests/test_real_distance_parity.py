@@ -1,17 +1,12 @@
 #!/usr/bin/env python3
 """Parity on REAL data, focused on the distance objective.
 
-tests/test_native_parity.py runs on the synthetic market, where the distance
-objective saturates at 100.0000 (a far outlier distance dominates the
-normalization range) — so it never actually exercises the distance maths, only
-coverage. That gap hid nothing this time but it would have: the S2 rewrite
-replaced the provider×member max_distance scan with a county-bbox bound plus
-exact verification, and moved distances into a county-local float cache.
-
-This test loads the real database at the SE-Michigan scope, subsamples it to a
-size the numpy reference can hold, and compares coverage, distance, the
-distance normalization internals, and candidate deltas. Skips if the real DB is
-absent.
+The distance objective is the radius-normalized access ramp: each member
+contributes max(0, 1 − d/r) against its cell radius r, cell value = 100 ×
+mean contribution, scalar = mean over scored cells. This test loads the real
+database at the SE-Michigan scope, subsamples it to a size the numpy reference
+can hold, and compares coverage, distance, the max_distance diagnostic, and
+candidate deltas. Skips if the real DB is absent.
 
 Usage: .venv/bin/python tests/test_real_distance_parity.py [entities] [prov_per_entity]
 """
@@ -63,13 +58,13 @@ def reference_max_distance(members: pd.DataFrame, pool: pd.DataFrame) -> float:
 
 def engine_distance_internals(eng: NativeEngine) -> dict:
     """Additive diagnostics added with the S2 engine; absent from the dense
-    engine, in which case the caller skips the internals comparison."""
+    engine, in which case the caller skips the internals comparison.
+    The singleton normalization slots are retired — raw_access replaces them."""
     probe = getattr(eng, "distance_internals", None)
     if probe is None:
         return {}
     d = probe()
-    return {"max_distance": d["max_distance"], "min_norm": d["min_norm"],
-            "max_norm": d["max_norm"], "raw": d["raw_distance"]}
+    return {"max_distance": d["max_distance"], "raw": d["raw_access"]}
 
 
 def subsample(pool: pd.DataFrame, entities: int, prov_per_entity: int) -> pd.DataFrame:
@@ -148,7 +143,7 @@ def main() -> int:
     if internals:
         rel = abs(internals["max_distance"] - ref_max) / max(ref_max, 1e-9)
         print(f"max_distance engine {internals['max_distance']:.6f} mi   ref {ref_max:.6f} mi   rel err {rel:.2e}")
-        print(f"norm range engine [{internals['min_norm']:.4f}, {internals['max_norm']:.4f}]")
+        print(f"raw access engine {internals['raw']:.4f}  (native distance {native_dist:.4f})")
         ok = ok and rel < 1e-9
     else:
         print("max_distance internals: not exposed by this engine build (skipped)")

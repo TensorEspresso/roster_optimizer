@@ -11,6 +11,7 @@ Parity is verified in tests/test_native_parity.py.
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import ctypes.util
 import sys
@@ -21,7 +22,7 @@ import pandas as pd
 
 EARTH_RADIUS_MI = 3958.8
 
-_LIB_CACHE: dict[str, "ctypes.CDLL"] = {}
+_LIB_CACHE: dict[str, ctypes.CDLL] = {}
 
 
 def _locate_lib() -> str:
@@ -225,10 +226,8 @@ class NativeEngine:
                 f"entities={len(self._entity_list)}, cells={len(self._cells)})")
 
     def __del__(self):
-        try:
+        with contextlib.suppress(Exception):
             _load_lib().engine_free(self._handle)
-        except Exception:
-            pass
 
     # -- entity bookkeeping (Python-side sets for UI) --
     @property
@@ -379,7 +378,10 @@ class NativeEngine:
         return dict(zip(keys, (int(v) for v in out)))
 
     def distance_internals(self) -> dict:
-        keys = ["max_distance", "min_norm", "max_norm", "raw_distance"]
+        # Slots 1-2 were the retired singleton normalization constants
+        # (min_norm/max_norm); access is now graded against each cell's
+        # radius, so they are reported as reserved zeros.
+        keys = ["max_distance", "reserved", "reserved", "raw_access"]
         out = (ctypes.c_double * len(keys))()
         _load_lib().engine_distance_stats(self._handle, out, len(keys))
         return dict(zip(keys, (float(v) for v in out)))
