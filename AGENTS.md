@@ -26,8 +26,8 @@ Per-network breakdowns are evidence, not the optimized quantity.
 payer's contracted set, and SQLite answers every request. The web UI is split by sidebar:
 **Roster** = the payer-level master (LOB badges, provider counts, specialties, counties + a
 roll-up; `POST /api/set_lobs`, Remove per row). **Networks** = the network definition —
-state → county cascade, specialties, radius rule (dataset radii / per-specialty / one global
-radius), per-network objective, saved membership and the stored score (`POST /api/save_network`,
+state → county cascade, specialties, radius rule (one global radius / editable radii per
+county type — urban / suburban / rural), per-network objective, saved membership and the stored score (`POST /api/save_network`,
 `/api/network_membership`, `/api/network_rescore`). **Healthcare Universe** = every entity in
 the database, national and un-filtered, searchable and paged, with an **Add** button per row
 (`POST /api/add_roster` contracts: tags `commercial` if unset, inserts the roster row).
@@ -80,14 +80,14 @@ Two pillars in one repo — see `README.md` for the full tree:
 | `scoring.py` | numpy PARITY REFERENCE — coverage + distance + access + weighted combine (`access_score`, `distance_score`, `compute_coverage`, `weighted_score`, `normalize_to_100`, `miles_to_radians`). The native engine owns the authoritative formula. |
 | `fast_engine.py` | ctypes bridge to the native C++ engine (`NativeEngine`): `score()`, `score_candidate()`, `distance_score()`, `weighted_score()`, `weighted_score_candidate()`, `set_objective()`, `set_aside()`, `roster_entities()`, `aside_entities()` |
 | `web_app.py` | Stdlib single-page web UI (`run_web_app`): one `_State` (config + scope) + `HTML` (the whole page as one string) + the request handlers. Every listing is a SQL read at request time; `_score_network` is the only engine user. |
-| `schema.py` | The 12 table definitions + `SCHEMA_VERSION`; `create_schema` is additive/migrating |
+| `schema.py` | The 13 table definitions + `SCHEMA_VERSION`; `create_schema` is additive/migrating |
 | `scope.py` | Scope from the networks table (`derive_scope_from_networks`, `empty_scope`, `estimate_build_work`) |
 | `search.py` | `RosterOptimizer` — phase 1 (greedy adds), phase 2 (swaps), first-improvement or steepest ascent, native engine only |
 
 ## The data layer
-The data layer is the database schema — that is all the app knows about data. Twelve tables:
+The data layer is the database schema — that is all the app knows about data. Thirteen tables:
 `entities`, `providers`, `members`, `cells`, `weights`, `roster`, `runs`, `build_info`,
-`networks`, `network_entities`, `network_scores`, `network_entity_service`. Nothing else is the
+`networks`, `network_entities`, `network_scores`, `network_entity_service`, `counties`. Nothing else is the
 app's source of truth, and the web app keeps no second copy of any of it in memory. The synthetic
 generator (`tools/synthetic_data.py`) is a dev-time precursor, not part of the app.
 
@@ -95,6 +95,7 @@ generator (`tools/synthetic_data.py`) is a dev-time precursor, not part of the a
 - **Pool / Roster** (provider-level, grouped by `entity`): `id`, `entity`, `specialty`, `lat`, `lon`, `state`, `effectiveness`, `efficiency` (+ optional `county`, city, location_confidence, claims)
 - **Members**: `id`, `state`, `county`, `lat`, `lon`
 - **Thresholds** (SQLite `cells` table): one row per `(state, county, specialty)` → `radius_mi` — binary coverage (member covered if any matching provider within distance)
+- **County types** (`counties` table, schema v10): one row per `(state, county)` → urban/suburban/rural, from the QHP `county_class` (CMS 5-tier scale validated against ERS RUCC 2023: L,M → urban; I → suburban; R,C → rural). Feeds the network editor's county-type radii; `tools/import_county_types.py` populates it.
 - **Weights** (SQLite `weights` table): one row per metric — e.g. efficiency 0.15, effectiveness 0.15. Values in [0, 1], sum < 1.0. access gets remaining weight.
 
 ## Key Patterns
