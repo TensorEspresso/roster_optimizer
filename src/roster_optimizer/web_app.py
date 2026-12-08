@@ -1243,6 +1243,8 @@ HTML = """<!DOCTYPE html>
   .doc-chip { display: inline-block; background: #eef5f4; border: 1px solid #d5e2df;
               border-radius: 10px; padding: 2px 9px; font-size: 11.5px; margin: 3px 3px 0 0; }
   .doc-note { font-size: 12px; color: #5c6b6a; margin-top: 8px; }
+  .doc-prose { font-size: 12.5px; color: #31423f; margin: 8px 0 0; line-height: 1.55; max-width: 880px; }
+  .doc-part { margin: 26px 0 10px; font-size: 13px; font-weight: 700; color: #0b5d54; letter-spacing: 0.04em; text-transform: uppercase; border-bottom: 1px solid #dfe7e5; padding-bottom: 6px; }
   .doc-body table.payer-table { margin-top: 6px; }
   .cards { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 20px; }
   .geo-bar { display: flex; align-items: center; gap: 10px; background: #fff; border: 1px solid #e5e5e0;
@@ -1968,7 +1970,7 @@ function renderDocScoring() {
     S5 += svgText(x5 + lb5(p) + 6, y + 29, Math.round(p).toLocaleString(), 'font-size:9.5px;fill:#0b5d54;font-weight:700');
     S5 += `<text x="936" y="${y + 24}" text-anchor="end" style="font-size:13px;font-weight:700;fill:#0b5d54">${ratio}</text>`;
   });
-  S5 += svgText(x5, y5 + 196, 'amber = today (haversine, trig per pair, distances stored) · teal = planned (squared chord, nothing stored)', T_SUB);
+  S5 += svgText(x5, y5 + 196, 'amber = the pre-optimization analysis (haversine, trig per pair) · teal = the shipped engine (squared-chord gate, trig-free pair test)', T_SUB);
   S5 += svgText(40, y5 + 222, net.name + ' update: the max_distance sweep is removed — the build seeds thresholds with a fixed 20,000 mi placeholder, not a dataset-wide scan.', T_BODY);
   S5 += svgText(40, y5 + 240, 'the ramp caps every distance at the cell radius, so the placeholder never enters a decision; the bars above date from the pre-removal analysis.', T_BODY);
   const hot = [[net.name, 0.13e6], ['SE-Michigan', 1.64e6], ['Michigan', 4.73e6], ['national', 187e6]];
@@ -1982,7 +1984,7 @@ function renderDocScoring() {
   };
   hot.forEach(([n, v], i) => S5 += bar6(y6 + i * 26, n, v, i === 0 ? '#3ba396' : '#0e7a6f'));
   S5 += svgText(x5, y6 + 118, net.name + '’s whole working set is 0.13 MB — it lives in one core’s L2.', 'font-size:11.5px;font-weight:700;fill:#0b5d54');
-  S5 += svgText(x5, y6 + 136, 'Michigan needs the shared L3. Today’s Michigan is 4.50 GB and lives in RAM.', 'font-size:11.5px;font-weight:700;fill:#0b5d54');
+  S5 += svgText(x5, y6 + 136, 'Michigan needs the shared L3; its working set is the mask cache plus the reach index. The pre-S4 Michigan tables were 4.50 GB and lived in RAM.', 'font-size:11.5px;font-weight:700;fill:#0b5d54');
   const f5 = `<svg viewBox="0 0 960 ${y6 + 152}" role="img" aria-label="cost">${SVG_DEFS}${S5}</svg>`;
 
   // =============================================================== STEP 6 · hardware
@@ -1991,7 +1993,7 @@ function renderDocScoring() {
   const lbw = v => ((Math.log10(v) - lm) / (lx - lm)) * LW6;
   const rows6 = [['L1d  32 KB / core', 32768, '#cfe6e2'], ['L2  256 KB / core', 262144, '#8cc7bf'],
                  ['L3  9 MB shared', 9437184, '#5fb3a8'], [net.name + ' hot state', 0.13e6, '#0e7a6f'],
-                 ['planned: Michigan hot state', 4.73e6, '#0e7a6f'], ['today: Michigan tables', 4.50e9, '#b45309']];
+                 ['Michigan hot state (planned layout)', 4.73e6, '#0e7a6f'], ['pre-S4 Michigan tables (historical)', 4.50e9, '#b45309']];
   S6 += svgText(40, 96, 'the hierarchy, to scale (log bytes)', 'font-size:10.5px;font-weight:700;fill:#0b5d54');
   [[9437184, 'L3 ceiling', '#0e7a6f'], [262144, 'L2', '#5c6b6a']].forEach(([v, lab, col]) => {
     const xx = ebx + lbw(v);
@@ -2009,7 +2011,7 @@ function renderDocScoring() {
   });
   S6 += svgText(40, 300, net.name + ' fits in one core’s L2;', 'font-size:10px;font-weight:700;fill:#0b5d54');
   S6 += svgText(40, 315, 'Michigan fits in the shared L3;', 'font-size:10px;font-weight:700;fill:#0b5d54');
-  S6 += svgText(40, 330, 'today’s Michigan is 477× past L3 and re-reads RAM per candidate', 'font-size:10px;font-weight:700;fill:#8a5a2b');
+  S6 += svgText(40, 330, 'the pre-S4 Michigan tables were 477× past L3 and re-read RAM per candidate', 'font-size:10px;font-weight:700;fill:#8a5a2b');
   const sx = 480, sy = 118;
   S6 += svgText(sx, sy - 20, 'AVX2 — 8 lanes: one chord² compare per 8 members', 'font-size:10.5px;font-weight:700;fill:#0b5d54');
   for (let i = 0; i < 8; i++) {
@@ -2023,10 +2025,10 @@ function renderDocScoring() {
   const gy = sy + 168;
   S6 += svgText(sx, gy, 'rate gates from the measured build', 'font-size:10.5px;font-weight:700;fill:#0b5d54');
   ['7.96M trig calcs/s — today, one thread', '6.96M/s clears Michigan ≤ 60 s — the prune alone is enough',
-   '13.8M/s clears SE-Michigan ≤ 15 s — needs chord² + AVX2', 'S9 target ≈ 4–6× on 6 cores, SMT +10–30% (not yet measured)']
+   '13.8M/s clears SE-Michigan ≤ 15 s — needs chord² + AVX2', 'S9 shipped: parallel reach-index build; Michigan statewide build 3.84 → 3.31 s']
     .forEach((s, i) => S6 += svgText(sx, gy + 20 + i * 18, s, i === 3 ? 'font-size:10px;fill:#8a5a2b' : 'font-size:10px;fill:#31423f'));
   const tx = 40, ty = 380;
-  S6 += svgText(tx, ty - 14, 'thread zones — today one thread; zones 1 and 2 are embarrassingly parallel', 'font-size:10.5px;font-weight:700;fill:#0b5d54');
+  S6 += svgText(tx, ty - 14, 'thread zones — the reach-index build runs in parallel; trig loops stay serial (a parallel attempt broke coverage parity and was reverted)', 'font-size:10.5px;font-weight:700;fill:#0b5d54');
   const zones = [['#0e7a6f', 80, 240], ['#3ba396', 330, 200], ['#8cc7bf', 540, 110]];
   for (let t = 0; t < 12; t++) {
     const y = ty + t * 13;
@@ -2039,11 +2041,88 @@ function renderDocScoring() {
    'reduce only the winner', '664 cells, one cache line per counter'].forEach((s, i) => S6 += svgText(680, ty + 14 + i * 16, s, 'font-size:9.5px;fill:#5c6b6a'));
   const f6 = `<svg viewBox="0 0 960 ${ty + 200}" role="img" aria-label="hardware">${SVG_DEFS}${S6}</svg>`;
 
-  const note = `<div class="doc-note">Every coordinate, count and score on this page was computed from <code>data/roster_real.db</code> on 2026-12-01: the map panels plot real member and provider positions, the four cells and their radii are this network's own row, and the 70.51 / 99.93 adequacy pair is a numpy replay of the engine's formulas with two real rosters. The only figures that are still arithmetic are the thread multipliers in step 6 — those are S9 targets to be measured in <code>engine/bench/</code>.</div>`;
-  return fig('The journey — one network, end to end', f0) + fig('Step 1 · The network being scored → its cells', f1)
-       + fig('Step 2 · Inside a cell: members, providers, radius', f2) + fig('Step 3 · What "covered" means', f3)
-       + fig('Step 4 · How the score is calculated', f4) + fig('Step 5 · What it costs, and what pruning buys', f5)
-       + fig('Step 6 · How the hardware pays for it', f6) + note;
+  // ---- Part A box: purpose line, plain prose, one visual ----
+  const box = (title, purpose, prose, svg) =>
+    `<div class="doc-fig"><h3>${title}</h3>` +
+    `<div class="doc-note"><b>Purpose.</b> ${purpose}</div>` +
+    (prose ? `<p class="doc-prose">${prose}</p>` : '') + (svg || '') + `</div>`;
+  const part = (label) => `<div class="doc-part">${label}</div>`;
+  const provNote = `<div class="doc-note">Every coordinate, count and score on this page was computed from <code>data/roster_real.db</code> on 2026-12-01: the map panels plot real member and provider positions, and the four cells and their radii are this network's own row.</div>`;
+
+  // ---- new figure: storage and freshness (step 5) ----
+  let S7 = svgText(40, 40, 'HOW THE SCORE IS STORED — AND HOW FRESHNESS IS CHECKED', 'font-size:10.5px;font-weight:700;fill:#0e7a6f;letter-spacing:0.08em');
+  S7 += svgCard(40, 62, 330, 210, '#c3d2ce');
+  S7 += svgText(56, 86, 'network_scores — one row per network', 'font-size:11px;font-weight:700;fill:#0b5d54');
+  ['adequacy · access · weighted', 'cells · members · entities', 'scored_at · membership_hash', 'detail JSON behind the report'].forEach((s, i) =>
+    S7 += svgText(56, 112 + i * 20, s, 'font-size:10px;fill:#31423f'));
+  S7 += svgArrow(376, 167, 428, 167);
+  S7 += svgCard(434, 62, 330, 210, '#0e7a6f');
+  S7 += svgText(450, 86, 'the read path', 'font-size:11px;font-weight:700;fill:#0b5d54');
+  ['the network page reads the row', 'hash compare against current membership', 'mismatch → stale flag, rescore offered', 'same pass writes network_entity_service'].forEach((s, i) =>
+    S7 += svgText(450, 112 + i * 20, s, 'font-size:10px;fill:#31423f'));
+  S7 += svgText(40, 300, 'derived tables are rewritten on every rescore; the universe tables never change.', T_SUB);
+  const f7 = `<svg viewBox="0 0 960 316" role="img" aria-label="storage">${SVG_DEFS}${S7}</svg>`;
+
+  const partA = part('Part A · The journey of one score')
+    + box('Step 0 · The journey, end to end', 'See the whole path a network takes before it has a score.',
+          'A network starts as one row in the database. It becomes cells. Cells hold members. Members reach providers. Two means over those cells become the score. The cores below the score run the loops. Six stops, one direction.', f0)
+    + box('Step 1 · The network becomes data', 'Show how one network row turns into the three tables the engine reads.',
+          'The app reads the network row, then reads SQLite once: the provider pool inside the geography and specialties, the members inside the cells, and the radius table. The radius rule lives on the row. Exactly one radius rule is in force. Nothing else is held in memory.', f1)
+    + box('Step 2 · Inside one cell', 'Show who is in scope for one cell, and the sweep that finds them.',
+          'One cell is one county times one specialty. Its members live inside it. The engine sweeps a wider radius, r plus rho, to find every provider that could reach the cell. Providers inside the sweep are candidates. Providers inside the radius r are the ones that can cover.', f2)
+    + box('Step 3 · What covered means', 'Show the data structure that remembers coverage without storing rows.',
+          'The cell keeps one bit per member, not one row per provider. Each contracted entity keeps its own coverage mask, built once. The union mask is the OR of all member masks. A candidate changes the union only where its mask is set and the union is not. That gain is one popcount per 64 members. Add ORs the mask and raises a reference count. Remove lowers the count and clears the bit at zero. Nothing is recomputed.', f3)
+    + box('Step 4 · How the score is calculated', 'Show the two means and the one weighted number.',
+          'Adequacy is the mean share of covered members across the cells. Access grades each member against its own cell radius: a member at distance d contributes 100 × (1 − d / r), capped at zero beyond r. The cell value is 100 × the mean contribution. The scalar is the mean over scored cells. The weighted score is the network weights times the two means. The weights live on the network row.', f4)
+    + box('Step 5 · How the score is stored', 'Show where the score lives and how the app knows it is fresh.',
+          'The rescore writes one row per network: adequacy, access, weighted, cell count, member count, entity count, and the detail JSON behind the report. The row also carries a membership hash. The app compares the hash to the current membership on every read. A mismatch marks the row stale and the network page offers a rescore. Derived counts per entity are written in the same pass.', f7)
+    + provNote;
+
+  const dsRows = [
+    ['County-local bitset masks', 'One bit per member, one mask per (entity, specialty), cached per cell', 'Coverage is OR plus popcount, not a row scan', 'Warm score in microseconds; 4.58 MB of masks on network 32'],
+    ['Squared-chord gate', 'Unit vectors per provider and member; the pair test is a dot product', 'No trig per pair; AVX2 compares 8 lanes at a time', '23.6M pair tests on 4 cells, down from 48.2M'],
+    ['Reach index', 'Providers that can reach each (entity, specialty)', 'Out-of-reach work is pruned before the pair test', '76.95M prunes on network 32'],
+    ['Clamped uint16 distance cache', 'Distance × 100, clamped to the cache range', 'Re-score without recomputing distances', 'Remove-one in 0.002 s'],
+    ['Parallel reach-index build', 'Per-thread buffers, lock-free merge, per-key order kept', 'Build scales with cores', 'Michigan statewide build 3.84 → 3.31 s'],
+    ['Disk bundle cache', 'Serialized engine on disk, atomic write', 'Skip the rebuild after a restart', 'Warm switch 0.01–0.02 s'],
+    ['Warm engine LRU', 'Built engines keyed by scope, radius and county type', 'Instant scope switch', 'Warm score 0.01 s'],
+  ];
+  const dsTable = `<div class="doc-fig"><h3>Data structures that buy the speed</h3>` +
+    `<div class="doc-note"><b>Purpose.</b> One table: structure, what it holds, what it buys, measured effect.</div>` +
+    `<table class="payer-table"><thead><tr><th>Structure</th><th>What it holds</th><th>What it buys</th><th>Measured effect</th></tr></thead><tbody>` +
+    dsRows.map(r => `<tr><td style="font-family:ui-monospace,Menlo,monospace;color:#0b5d54;">${r[0]}</td><td>${r[1]}</td><td>${r[2]}</td><td>${r[3]}</td></tr>`).join('') +
+    `</tbody></table></div>`;
+
+  const benchRows = [
+    ['Load: SQL → pool, members, thresholds', '3.81 s', 'bench, network 32, today'],
+    ['Engine build: vectors, reach index, parallel', '3.51 s', 'bench, network 32, today'],
+    ['Score, distance, weighted', '0.000 s each', 'bench, network 32, today'],
+    ['Candidate delta', '2.025 ms per candidate', 'bench, network 32, today'],
+    ['Add one / remove one entity', '0.001 s / 0.002 s', 'bench, network 32, today'],
+    ['SE-Michigan build', '2.99 s', 'S8 gate, 2026-12-08'],
+    ['Michigan statewide build', '3.31 s', 'S9 gate, 2026-12-08'],
+    ['Warm score on an LRU hit', '0.01–0.02 s', 'S8 gate, 2026-12-08'],
+  ];
+  const benchTable = `<div class="doc-fig"><h3>Measured numbers</h3>` +
+    `<div class="doc-note"><b>Purpose.</b> Every number on this page, with its source and date.</div>` +
+    `<table class="payer-table"><thead><tr><th>Measure</th><th>Value</th><th>Source</th></tr></thead><tbody>` +
+    benchRows.map(r => `<tr><td>${r[0]}</td><td style="font-weight:700;color:#0b5d54;white-space:nowrap;">${r[1]}</td><td style="color:#999;">${r[2]}</td></tr>`).join('') +
+    `</tbody></table></div>`;
+
+  const partB = part('Part B · Why it is fast')
+    + box('One compiled engine, one Python load', 'Show where the C++ starts and where the Python stops.',
+          'Python reads SQLite once and hands the engine three arrays: the provider pool, the member table, and the radius table. From that point every loop is C++ inside libengine.dylib. The ctypes bridge carries one call. No Python runs per request. The pandas view build costs about 2.5 s on the national pool and sits outside the engine; the engine does not shrink it.', null)
+    + dsTable + benchTable
+    + box('What the pruning buys', 'Show the pair-test counts before and after the optimizations.',
+          'The amber bars are the pre-optimization analysis: haversine with trig per pair. The teal bars are the shipped engine: squared-chord gate, trig-free pair test, reach index. The ratio grows with the cell count because the pruning skips whole regions, not just pairs.', f5)
+    + box('How the hardware pays for it', 'Show cache, SIMD and threads as measured facts.',
+          'The small network hot state fits one core’s L2. The Michigan working set needs the shared L3. AVX2 compares 8 member lanes per instruction. POPCNT counts 64 members per instruction. The reach-index build runs in parallel across cores; the trig loops stay serial because a parallel attempt broke coverage parity and was reverted.', f6);
+
+  const partC = part('Part C · What guards correctness')
+    + box('The gates that remain', 'Show what still watches the engine after the reference retirement.',
+          'The S3 gate folds an entity in and out and requires the same score as a from-scratch roster. The S8 gates score networks 27 and 28 and require monotonic reach. The S6 gates round-trip the disk bundle and reject corrupt files. The membership, roster and LOB gates guard the contract rules. The suite holds 50 tests. The numpy reference and its parity gates were retired 2026-12-08; the native engine is the only scoring implementation.', null);
+
+  return partA + partB + partC;
 }
 function renderDocHardware() {
   const cardS = (x, y, w, h, stroke) =>
