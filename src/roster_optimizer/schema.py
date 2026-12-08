@@ -186,14 +186,21 @@ def normalize_network_scopes(conn) -> int:
     `state` is kept only as a derived convenience (first sorted state) so older
     readers keep working; it must never be the source of truth.
 
+    Radius storage is canonical per mode (D2): 'global' keeps the value in
+    `radius_mi` and an empty `radii` map; 'county_type' keeps the map in `radii`
+    and a NULL `radius_mi`. Exactly one column carries the radius, so the scope
+    hash never sees two spellings of the same rule. Legacy modes are left alone.
+
     Idempotent: rows already canonical are not rewritten. Returns rows changed.
     """
     try:
-        rows = conn.execute("SELECT id, state, states, counties FROM networks").fetchall()
+        rows = conn.execute(
+            "SELECT id, state, states, counties, radius_mode, radius_mi, radii FROM networks"
+        ).fetchall()
     except Exception:                        # table absent on a partial database
         return 0
     changed = 0
-    for rid, legacy_state, states_json, counties_json in rows:
+    for rid, legacy_state, states_json, counties_json, mode, radius_mi, radii_json in rows:
         try:
             states = [str(s).strip().lower() for s in json.loads(states_json or "[]") if str(s).strip()]
         except ValueError:
@@ -219,9 +226,23 @@ def normalize_network_scopes(conn) -> int:
             counties.append(text)
         states_sorted = sorted(set(states))
         counties_sorted = sorted(set(counties))
+        # Radius canonicalization (D2): one column per mode carries the rule.
+        mode_text = str(mode or "global").strip().lower()
+        new_radius_mi = radius_mi
+        new_radii_json = radii_json
+        if mode_text == "county_type":
+            if radius_mi is not None:
+                new_radius_mi = None
+        elif mode_text == "global":
+            try:
+                stale_radii = json.loads(radii_json or "{}")
+            except ValueError:
+                stale_radii = None
+            if stale_radii:
+                new_radii_json = "{}"
         # Idempotence test on parsed values, not raw strings: a row already in
-        # canonical form (bare counties, states populated, state == first state)
-        # must not be rewritten on every startup.
+        # canonical form (bare counties, states populated, state == first state,
+        # one radius column per mode) must not be rewritten on every startup.
         try:
             raw_states = sorted({str(s).strip().lower() for s in json.loads(states_json or "[]") if str(s).strip()})
         except ValueError:
@@ -231,9 +252,12 @@ def normalize_network_scopes(conn) -> int:
         except ValueError:
             raw_counties = []
         if (raw_states != states_sorted or raw_counties != counties_sorted
-                or (states_sorted[0] != (legacy_state or ""))):
-            conn.execute("UPDATE networks SET state = ?, states = ?, counties = ? WHERE id = ?",
-                         (states_sorted[0], json.dumps(states_sorted), json.dumps(counties_sorted), rid))
+                or states_sorted[0] != (legacy_state or "")
+                or new_radius_mi != radius_mi or new_radii_json != radii_json):
+            conn.execute(
+                "UPDATE networks SET state = ?, states = ?, counties = ?, radius_mi = ?, radii = ? WHERE id = ?",
+                (states_sorted[0], json.dumps(states_sorted), json.dumps(counties_sorted),
+                 new_radius_mi, new_radii_json, rid))
             changed += 1
     conn.commit()
     return changed

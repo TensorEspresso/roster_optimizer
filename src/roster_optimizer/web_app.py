@@ -959,6 +959,7 @@ def _save_network(db_path, body: dict) -> tuple[int, str | None]:
     if radius_mode == "county_type":
         for t in COUNTY_TYPES:            # every type gets a value; defaults fill gaps
             radii.setdefault(t, COUNTY_TYPE_RADII[t])
+        radius_mi = None                  # one authoritative column per mode (D2)
     else:
         radii = {}                        # one authoritative column per mode (D2)
         if radius_mi is None:

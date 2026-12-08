@@ -2,8 +2,9 @@
 
 **Date:** 2026-12-01 · **Structure:** organized around the app's own shape (§1) — sections, data
 layer, Scoring Engine, Optimization Engine.
-**Updated:** 2026-12-07 — geography-picker references removed with the code (commit 425e30e);
-the networks table is the only scope source.
+**Updated:** 2026-12-08 — D2 closed (canonical radius storage per mode); 2026-12-07 —
+geography-picker references removed with the code (commit 425e30e); the networks table is
+the only scope source.
 **Status:** Data layer DONE on real national data · five sections built and in good shape ·
 **Scoring Engine** correct but not scalable past state scope (work: S1–S9) ·
 **Optimization Engine** add/drop only, LOB-blind (work: O1–O4) · GPU track = separate pillar.
@@ -184,6 +185,11 @@ add/remove round-trip green.
   and `:205` write both. Also `networks.counties` are stored as `"mi:wayne"` while
   `cells.county`/`members.county` are bare lowercase. A scope hash is only safe once one spelling
   of each field is authoritative. Blocks S2 and S6.
+  **DONE 2026-12-08:** counties bare lowercase + `states` authoritative (v9 migration); radius
+  canonical per mode — `global` keeps `radius_mi` with `radii='{}'`, `county_type` keeps `radii`
+  with `radius_mi` NULL (the startup migration and the save path each enforce one column per
+  mode); `state` survives only as derived `states[0]`; `network_scope_spec`/`scope_hash` read the
+  canonical form and ignore the unused radius column. S2 and S6 are unblocked.
 - **D3 — ops:** quarterly NPD re-fetch (last updated 2026-11-03) + PY2026 QHP when published; the
   fingerprint invalidates the engine cache. Org alias dedup (provider-groups Stage 2–3
   techniques); revisit LOB truth if CMS publishes the payer-network half (04/05/08/09).

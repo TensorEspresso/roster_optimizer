@@ -7,7 +7,9 @@ lowercase. A scope hash is only safe once one spelling is authoritative.
 
 Builds a temp DB, writes networks through the app's own save path with mixed
 spellings, runs the v9 migration over legacy-shaped rows, and asserts the
-canonical form plus hash stability across spellings.
+canonical form plus hash stability across spellings. Radius storage is canonical
+per mode too: 'global' keeps the value in `radius_mi` with an empty `radii` map;
+'county_type' keeps the map in `radii` with `radius_mi` NULL.
 """
 from __future__ import annotations
 
@@ -37,6 +39,25 @@ def _insert_legacy_row(conn: sqlite3.Connection) -> int:
     return int(cur.lastrowid or 0)
 
 
+def _insert_legacy_radius_rows(conn: sqlite3.Connection) -> tuple[int, int]:
+    """Two rows shaped like pre-D2-radius storage: a county_type row that also
+    carries radius_mi, and a global row that also carries a stale radii map."""
+    cur = conn.execute(
+        "INSERT INTO networks (session, name, state, states, counties, specialties, lobs, "
+        "suite_weight, weights, radius_mode, radius_mi, radii) "
+        "VALUES ('default', 'Legacy CT', 'mi', '[\"mi\"]', '[]', '[]', '[]', 1.0, '{}', "
+        "'county_type', 15.0, '{\"urban\": 15.0}')")
+    ct = int(cur.lastrowid or 0)
+    cur = conn.execute(
+        "INSERT INTO networks (session, name, state, states, counties, specialties, lobs, "
+        "suite_weight, weights, radius_mode, radius_mi, radii) "
+        "VALUES ('default', 'Legacy GL', 'mi', '[\"mi\"]', '[]', '[]', '[]', 1.0, '{}', "
+        "'global', 20.0, '{\"cardiology\": 20.0}')")
+    gl = int(cur.lastrowid or 0)
+    conn.commit()
+    return ct, gl
+
+
 def _row(conn: sqlite3.Connection, nid: int) -> sqlite3.Row:
     conn.row_factory = sqlite3.Row
     return conn.execute("SELECT * FROM networks WHERE id = ?", (nid,)).fetchone()
@@ -49,8 +70,10 @@ def main() -> int:
     conn = sqlite3.connect(db)
     create_schema(conn)
 
-    # 1. Migration normalizes a legacy row (prefixed counties, empty states).
+    # 1. Migration normalizes a legacy row (prefixed counties, empty states)
+    # and canonicalizes radius storage per mode.
     legacy = _insert_legacy_row(conn)
+    legacy_ct, legacy_gl = _insert_legacy_radius_rows(conn)
     changed = normalize_network_scopes(conn)
     r = _row(conn, legacy)
     stored_counties = json.loads(r["counties"])
@@ -59,7 +82,15 @@ def main() -> int:
     assert stored_counties == ["washtenaw", "wayne"], stored_counties
     assert stored_states == ["mi"], stored_states
     assert r["state"] == "mi"
-    assert changed == 1, changed
+    assert changed == 3, changed
+
+    # Radius canonicalization: exactly one column carries the rule per mode.
+    rct = _row(conn, legacy_ct)
+    assert rct["radius_mi"] is None, rct["radius_mi"]
+    assert json.loads(rct["radii"]) == {"urban": 15.0}, rct["radii"]
+    rgl = _row(conn, legacy_gl)
+    assert rgl["radius_mi"] == 20.0, rgl["radius_mi"]
+    assert json.loads(rgl["radii"]) == {}, rgl["radii"]
 
     # Idempotent: a second pass must not rewrite anything.
     assert normalize_network_scopes(conn) == 0, "migration is not idempotent"
@@ -94,6 +125,26 @@ def main() -> int:
         assert json.loads(rm["states"]) == ["in", "mi"], rm["states"]
         assert json.loads(rm["counties"]) == ["marion"], rm["counties"]
 
+        # 2b. The save path keeps exactly one radius column per mode (D2).
+        ct_id, err = _save_network(db, {
+            "name": "SaveCT", "states": ["MI"], "counties": ["wayne"],
+            "specialties": ["cardiology"], "lobs": ["commercial"],
+            "radius_mode": "county_type", "radius_mi": 25.0,
+            "radii": {"urban": 12.0}})
+        assert err is None, err
+        rc = _row(conn, ct_id)
+        assert rc["radius_mi"] is None, rc["radius_mi"]
+        assert json.loads(rc["radii"]) == {"urban": 12.0, "suburban": 30.0, "rural": 40.0}, rc["radii"]
+        gl_id, err = _save_network(db, {
+            "name": "SaveGL", "states": ["MI"], "counties": ["wayne"],
+            "specialties": ["cardiology"], "lobs": ["commercial"],
+            "radius_mode": "global", "radius_mi": 18.0,
+            "radii": {"urban": 9.0}})
+        assert err is None, err
+        rg = _row(conn, gl_id)
+        assert rg["radius_mi"] == 18.0, rg["radius_mi"]
+        assert json.loads(rg["radii"]) == {}, rg["radii"]
+
         # 3. Scope spec + hash are identical across the two spellings.
         spec_p, spec_b = network_scope_spec(rp), network_scope_spec(rb)
         assert spec_p["counties"] == {"wayne"} == spec_b["counties"]
@@ -113,7 +164,24 @@ def main() -> int:
         spec_all = network_scope_spec(_row(conn, multi))
         assert spec_all["counties"] == {"marion"} and spec_all["radius_mi"] == 20.0
 
+        # county_type: a stale radius_mi on an unmigrated row does not change
+        # the scope hash — the spec reduces the radius to the mode that uses it.
+        conn.execute(
+            "INSERT INTO networks (session, name, state, states, counties, specialties, lobs, "
+            "suite_weight, weights, radius_mode, radius_mi, radii) "
+            "VALUES ('default', 'StaleCT', 'in', '[\"in\"]', '[]', '[]', '[]', 1.0, '{}', "
+            "'county_type', 15.0, '{\"urban\": 15.0, \"suburban\": 30.0, \"rural\": 40.0}')")
+        conn.commit()
+        sid = int(conn.execute("SELECT last_insert_rowid()").fetchone()[0])
+        h_stale = scope_hash(network_scope_spec(_row(conn, sid)))
+        conn.execute("UPDATE networks SET radius_mi = NULL WHERE id = ?", (sid,))
+        conn.commit()
+        h_clean = scope_hash(network_scope_spec(_row(conn, sid)))
+        assert h_stale == h_clean, "stale radius_mi changed the scope hash"
+
         print(f"legacy migrated  : states={stored_states} counties={stored_counties} state={r['state']}")
+        print(f"radius canonical : county_type radius_mi=None radii={json.loads(rc['radii'])}"
+              f" | global radius_mi={rg['radius_mi']} radii={json.loads(rg['radii'])}")
         print(f"prefixed save    : states={json.loads(rp['states'])} counties={json.loads(rp['counties'])}")
         print(f"bare save        : states={json.loads(rb['states'])} counties={json.loads(rb['counties'])}")
         print(f"folded save      : states={json.loads(rm['states'])} counties={json.loads(rm['counties'])}")
