@@ -54,9 +54,17 @@ def _scope_where(scope: dict | None):
     return "WHERE " + " AND ".join(clauses), tuple(params)
 
 
-def load_pool(conn: sqlite3.Connection, scope: dict | None = None) -> pd.DataFrame:
-    """Load provider rows (canonical columns), ordered by provider id."""
-    where, params = _scope_where(scope)
+def load_pool(conn: sqlite3.Connection, scope: dict | None = None,
+              providers_by_reach: bool = False) -> pd.DataFrame:
+    """Load provider rows (canonical columns), ordered by provider id.
+
+    providers_by_reach (S5 flag): drop the geographic strip on providers.
+    Cells and members stay scoped by geography; providers are scoped by reach
+    inside the engine (build-time reach index), per the 4.2 scoping rule, so
+    out-of-county providers that can cover a member enter the pool instead of
+    being stripped upstream.
+    """
+    where, params = ("", ()) if providers_by_reach else _scope_where(scope)
     return pd.read_sql_query(
         """
         SELECT p.id AS id, e.name AS entity, p.specialty AS specialty, p.lat AS lat, p.lon AS lon,

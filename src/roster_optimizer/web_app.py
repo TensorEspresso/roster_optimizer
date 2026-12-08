@@ -18,6 +18,7 @@ from collections import OrderedDict
 import contextlib
 import hashlib
 import json
+import os
 import threading
 import time
 import sqlite3
@@ -680,6 +681,16 @@ def _db_fingerprint(db_path) -> tuple | None:
     return (birth,)
 
 
+def _reach_pool_enabled() -> bool:
+    """S5 flag (RO_PROVIDERS_BY_REACH): scope providers by reach, not county.
+
+    4.2 scoping rule: cells and members are scoped by geography; providers are
+    scoped by reach. Off by default until the measured score move on the
+    fixture networks is reviewed (S5).
+    """
+    return os.environ.get("RO_PROVIDERS_BY_REACH", "").strip().lower() in ("1", "true", "yes", "on")
+
+
 def _score_network(db_path, network_id: int) -> dict:
     """Score one network on its own entity set and STORE the result.
 
@@ -736,7 +747,7 @@ def _score_network(db_path, network_id: int) -> dict:
     typed_hash = hash(tuple(sorted(typed.items())))
     cache_key = (str(db_path), fingerprint,
                  frozenset(scope["states"]), frozenset(scope.get("counties") or ()),
-                 tuple(sorted(specs)), radius_key, typed_hash)
+                 tuple(sorted(specs)), radius_key, typed_hash, _reach_pool_enabled())
 
     warm: dict | None = None
     if fingerprint is not None:
@@ -776,7 +787,7 @@ def _score_network(db_path, network_id: int) -> dict:
     else:
         conn = sqlite3.connect(str(db_path))
         try:
-            pool = load_pool(conn, scope)
+            pool = load_pool(conn, scope, providers_by_reach=_reach_pool_enabled())
             members = load_members(conn, scope)
             thresholds = load_thresholds(conn, scope)
         finally:

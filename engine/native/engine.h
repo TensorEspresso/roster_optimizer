@@ -6,7 +6,8 @@
 // prune per county. Distance state is a per-(entity, county, specialty) min-
 // distance array, lazy and cached persistently: uint16 hundredths of a mile,
 // clamped at the county's largest cell radius (S4). Specialty scoping:
-// m1n[member][spec] sees only providers of that specialty.
+// m1n[member][spec] sees only providers of that specialty. Providers are
+// scoped by reach via a build-time (county, specialty, entity) index (S5).
 // Scoring = OR of in-roster masks per cell +
 // popcount (coverage) or running-min + ramp mean (distance).
 // Adequacy (S3): per-cell roster union + uint8 refcounts; score reads cached

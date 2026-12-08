@@ -27,6 +27,12 @@
 //     a county: dot(provider_unit, county_centroid_unit) below cos((r+rho)/R)
 //     removes the whole member loop. The kChordBand margin keeps every mask bit
 //     identical to the unpruned gate; reach_prunes counts the skips.
+//   - S5: providers scoped by reach. A build-time reach index maps
+//     (county, specialty, entity) to the providers whose metric ball can touch
+//     the county; mask_for and dist_for loop only those providers. The per-mask
+//     reach prune dot product is gone (reach_prunes now counts build-time
+//     discards), and with the S5 pool flag on, out-of-county providers that can
+//     cover a member enter the pool instead of being stripped upstream.
 //   - S4: specialty scoping. dist_for is keyed (entity, county, specialty) and
 //     loops the specialty bucket, so m1n[member][spec] is the min over providers
 //     OF THAT SPECIALTY only — the same gate the coverage masks used since
@@ -153,6 +159,12 @@ struct EngineImpl {
     // per-entity eligibility matrix and the "scan every entity" score loop.
     std::vector<std::vector<int>> eligible_of_cell;
     size_t eligible_pairs = 0;
+    // S5: provider reach index — (county, specialty, entity) -> providers whose
+    // metric ball can touch the county. Built once at build time with the
+    // adequacy_reach bound, so mask and distance materialization loop only
+    // providers in reach instead of testing every provider per mask.
+    std::unordered_map<uint64_t, std::vector<int>> reach_index;
+    static const std::vector<int> kNoProviders;
     // specialty -> counties that carry a cell of that specialty
     std::vector<std::vector<int>> counties_with_specialty;
     // county bounding boxes (metric-ball centroids)
@@ -228,6 +240,10 @@ struct EngineImpl {
     double distance_weight = 0.0;
 
     static int num_words(int n) { return (n + 63) / 64; }
+    uint64_t reach_key(int k, int s, int ent) const {
+        return (uint64_t(uint32_t(k)) * uint32_t(specialty_count) + uint32_t(s))
+               * uint32_t(entity_count) + uint32_t(ent);
+    }
     static uint64_t key2(int a, int b) {
         return (uint64_t(uint32_t(a)) << 32) | uint32_t(b);
     }
@@ -276,20 +292,14 @@ struct EngineImpl {
         // fall back to haversine so the decision stays bit-identical to the
         // old gate.
         const double slack_cap = 1.0 - std::cos(radius);
-        // adequacy_reach prune (S2): a provider can help any member of this
-        // county only when d(p, centroid) <= r + rho. With unit vectors that
-        // bound is one dot product: dot(p, centroid_unit) >= cos((r+rho)/R).
-        // Providers beyond the bound skip the whole member loop. The kChordBand
-        // margin keeps a floating-point tie from dropping a provider that still
-        // covers, so no mask bit can change against the unpruned gate.
-        const double reach_cap = std::cos(radius + county_radius[county] / EARTH_RADIUS_MI);
-        const double* cu = &county_unit[size_t(county) * 3];
-        const size_t ps = size_t(ent) * specialty_count + spec;
-        for (size_t pi = prov_spec_off[ps]; pi < prov_spec_off[ps + 1]; ++pi) {
-            const int p = prov_spec_arena[pi];
+        // S5: providers scoped by reach. The reach index holds exactly the
+        // providers of this (entity, specialty) whose metric ball can touch
+        // this county; the old per-mask reach prune is build-time work now.
+        // Bits are unchanged: the index bound is the same adequacy_reach bound
+        // with the kChordBand margin, and the pair test below stays exact.
+        const auto rit = reach_index.find(reach_key(county, spec, ent));
+        for (int p : (rit == reach_index.end() ? kNoProviders : rit->second)) {
             const double* pu = &provider_unit[size_t(p) * 3];
-            const double dot_c = pu[0] * cu[0] + pu[1] * cu[1] + pu[2] * cu[2];
-            if (dot_c < reach_cap - kChordBand) { ++reach_prunes; continue; }
             for (int i = 0; i < to - from; ++i) {
                 const int m = members_of_county[from + i];
                 const double* mu = &member_unit[size_t(m) * 3];
@@ -405,29 +415,6 @@ struct EngineImpl {
         return sum / double(cell_count) * 100.0;
     }
 
-    // ── metric-space pruning ──
-    // Great-circle distance is a metric, so for every member m of the county
-    //     d(p, m) >= d(p, centroid) - county_radius
-    // A provider whose bound already exceeds the county's threshold cannot
-    // lower the objective for ANY member there, so skipping it cannot change
-    // any stored value. One haversine per (provider, county) replaces one per
-    // (provider, member); exact, never approximate.
-    // S4: roster-independent relevance bound for the persistent distance
-    // cache. A provider can lower any stored value in this county only while
-    // d(p, centroid) - rho < clamp. Every consumer caps at a cell radius
-    // <= clamp, so a provider past the bound contributes nothing now or after
-    // any roster change: the cached array stays valid for all rosters. One dot
-    // product on unit vectors, with the kChordBand margin as before.
-    bool provider_relevant(int p, int county) const {
-        const double clamp = county_clamp_mi[county];
-        if (clamp <= 0.0) return true;
-        const double cap = std::cos((clamp + county_radius[county]) / EARTH_RADIUS_MI);
-        const double* pu = &provider_unit[size_t(p) * 3];
-        const double* cu = &county_unit[size_t(county) * 3];
-        const double dot = pu[0] * cu[0] + pu[1] * cu[1] + pu[2] * cu[2];
-        return dot > cap - kChordBand;
-    }
-
     // ── per-(entity, county) min distance, materialized on demand ──
     const std::vector<uint16_t>& dist_for(int ent, int county, int spec) const {
         // S4 specialty scoping: the cache key and the provider range both carry
@@ -450,10 +437,8 @@ struct EngineImpl {
         const double clamp = county_clamp_mi[county];
         const uint16_t seed = uint16_t(int(clamp * DIST_MI_SCALE + 0.5));
         std::vector<uint16_t> d(size_t(to - from), seed);
-        const size_t pso = size_t(ent) * specialty_count + spec;
-        for (size_t pi = prov_spec_off[pso]; pi < prov_spec_off[pso + 1]; ++pi) {
-            const int p = prov_spec_arena[pi];
-            if (!provider_relevant(p, county)) continue;
+        const auto rit = reach_index.find(reach_key(county, spec, ent));
+        for (int p : (rit == reach_index.end() ? kNoProviders : rit->second)) {
             const double plat = provider_lat[p];
             const double plon = provider_lon[p];
             for (int i = 0; i < to - from; ++i) {
@@ -789,6 +774,7 @@ struct EngineImpl {
 
 const std::vector<uint64_t> EngineImpl::kZeroMask;
 const std::vector<uint16_t> EngineImpl::kEmptyDist;
+const std::vector<int> EngineImpl::kNoProviders;
 
 }  // namespace
 
@@ -1041,6 +1027,32 @@ Engine* engine_build(int member_count, int provider_count, int cell_count,
     e->objective_weights.assign(e->metric_count, 0.0);
     e->roster_provider_count = 0;
     e->distance_weight = 0.0;
+
+    // S5: build the provider reach index. For every (entity, specialty)
+    // provider range, keep the provider in the reach list of each county whose
+    // metric ball it can touch (clamp + rho bound, the adequacy_reach form).
+    // reach_prunes counts the providers the bound discards at build time.
+    for (int ent = 0; ent < e->entity_count; ++ent) {
+        for (int s = 0; s < e->specialty_count; ++s) {
+            const size_t pso = size_t(ent) * e->specialty_count + s;
+            for (size_t pi = e->prov_spec_off[pso]; pi < e->prov_spec_off[pso + 1]; ++pi) {
+                const int p = e->prov_spec_arena[pi];
+                const double* pu = &e->provider_unit[size_t(p) * 3];
+                for (int k : e->counties_with_specialty[s]) {
+                    const double clamp = e->county_clamp_mi[k];
+                    if (clamp <= 0.0) continue;
+                    const double cap = std::cos((clamp + e->county_radius[k]) / EARTH_RADIUS_MI);
+                    const double* cu = &e->county_unit[size_t(k) * 3];
+                    const double dot = pu[0] * cu[0] + pu[1] * cu[1] + pu[2] * cu[2];
+                    if (dot > cap - kChordBand) {
+                        e->reach_index[e->reach_key(k, s, ent)].push_back(p);
+                    } else {
+                        ++e->reach_prunes;
+                    }
+                }
+            }
+        }
+    }
 
     e->m1n.assign(size_t(e->member_count) * e->specialty_count, kPlaceholderDistance);
     e->cell_distance.assign(cell_count, 0.0);

@@ -413,6 +413,20 @@ thread/omp/mutex anywhere; `CMakeLists.txt` uses `-O3 -Wall -Wextra`, no `-march
   stored rows re-scored through _score_network and now match the engine on all five networks.
 - **S5 — providers by reach, not county** (§4.2 scoping rule). Land behind a flag; show the score
   move on networks 7 and 8 before it becomes the default.
+  - Status: **flag landed, default pending owner review** (2026-12-08). Engine holds a build-time
+    reach index: (county, specialty, entity) → providers whose metric ball can touch the county
+    (adequacy_reach bound with the kChordBand margin). mask_for and dist_for loop only providers
+    in reach; the per-mask prune dot product is gone (reach_prunes now counts build-time
+    discards). `load_pool(providers_by_reach=...)` drops the geographic strip on providers;
+    env RO_PROVIDERS_BY_REACH=1 flips it in web_app and the bench. Move with the flag on
+    (national pool; OFF baseline in engine/bench/baseline_2026-12-08.txt, ON run in
+    engine/bench/reach_pool_on_2026-12-08.txt), adequacy/access: MI 9.30/5.14 → 9.37/5.16,
+    IN 22.70/8.79 → 23.80/9.13, TX 26.59/10.89 → 26.75/10.93, CA 43.02/25.32 → 43.13/25.35,
+    FL 49.34/25.42 → 49.50/25.50. Monotonic up as expected (pool is a superset); IN moves most
+    (border counties). Cost with the flag on: load ~4 s (national pool), build 3.5–5.5 s
+    (index over 837k providers), deltas 1.5–4.4 ms/cand — same band as off. All gates pass with
+    the flag off (default): 48/48, native parity 0.0002 pt, real-distance parity 0.0001 pt,
+    reach prune 0.000000, S3 union 0.00e+00. Stored rows keep the off values until the default flips.
 - **S6 — cache + retrigger semantics.** `engine/cache/<build_fingerprint>-<scope_hash>.bin`, mmap
   on load, atomic write. Roster add/remove → incremental state only. Network edit (add county /
   specialty) → append those cells. Radii or fingerprint change → rebuild. Roster state is never in

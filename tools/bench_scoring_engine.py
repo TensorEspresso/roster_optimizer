@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sqlite3
 import sys
 import time
@@ -24,6 +25,11 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
 from roster_optimizer.database import load_members, load_pool, load_thresholds  # noqa: E402
+
+
+def _reach_pool() -> bool:
+    """Mirror of web_app._reach_pool_enabled so the bench honors the S5 flag."""
+    return os.environ.get("RO_PROVIDERS_BY_REACH", "").strip().lower() in ("1", "true", "yes", "on")
 from roster_optimizer.fast_engine import NativeEngine  # noqa: E402
 
 
@@ -84,7 +90,7 @@ def bench(db_path: Path, network_id: int, deltas: int) -> dict:
     t0 = time.perf_counter()
     conn = sqlite3.connect(str(db_path))
     try:
-        pool = load_pool(conn, scope)
+        pool = load_pool(conn, scope, providers_by_reach=_reach_pool())
         members = load_members(conn, scope)
         thresholds = load_thresholds(conn, scope)
     finally:
