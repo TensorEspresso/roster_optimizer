@@ -3,13 +3,17 @@
 Stdlib http.server + vanilla JS. Requests are serialized through one lock.
 
 State sources: the database. Every listing, contract and LOB edit is a SQLite
-read or write answered at request time, and a network score builds its own
+read or write answered at request time. A network score builds its
 NativeEngine from the network's own rows and stores the result
-(`_score_network`). Nothing else is held in memory: no working roster, no
-candidate list, no scoring window sitting between the app and the tables.
+(`_score_network`); repeated rescores reuse a small fingerprint-keyed engine
+cache — derived state, invalidated by any database write. Nothing else is
+held in memory: no working roster, no candidate list, no scoring window
+sitting between the app and the tables.
 """
 
 from __future__ import annotations
+
+from collections import OrderedDict
 
 import contextlib
 import hashlib
@@ -628,12 +632,57 @@ def _entity_service(pool, members, thresholds, memberships, budget=_SERVICE_PAIR
     return {"rows": rows, "truncated": truncated}
 
 
+# ── warm-engine cache ─────────────────────────────────────────────────
+# A small LRU of built engines so a repeated rescore of a network whose
+# scope, database file, county types, specialty filter and radius rule are
+# unchanged skips the load (SQL → DataFrame) and build phases.
+# Invalidation, by signal:
+#   * database rebuild — tools/build_real_database.py unlinks the file, so
+#     the birthtime in the key changes and every entry misses;
+#   * county types — import_county_types.py rewrites the counties table in
+#     place, so the county-type map is read fresh per request and hashed
+#     into the key (a county's type decides its radius);
+#   * membership, weights and network edits — read fresh per request; the
+#     cached engine applies roster deltas and set_objective in place.
+# The score outputs (network_scores, network_entity_service) are written
+# after scoring and do NOT invalidate: they are results, not inputs.
+# Known limit: an in-place manual edit of providers/members/cells/entities
+# (outside the app's workflow) is not detected — restarting the app clears
+# the cache. SQLite stays the only source of truth: entries are derived
+# state, dropped on invalidation or LRU eviction, never written back.
+# Requests are serialized through app_lock; the engine lock guards entries
+# and roster deltas for any caller.
+_ENGINE_CACHE_MAX = 3
+_engine_cache: OrderedDict = OrderedDict()
+_engine_cache_lock = threading.Lock()
+
+
+def _db_fingerprint(db_path) -> tuple | None:
+    """Database-file identity for the cache key: birthtime, which a rebuild
+    changes (the tool unlinks the file) but score writes do not. Falls back
+    to (mtime_ns, size) where birthtime is unavailable — stricter, so it may
+    false-invalidate on writes, but never serves stale data."""
+    try:
+        st = Path(db_path).stat()
+    except OSError:
+        return None
+    birth = getattr(st, "st_birthtime", None)
+    if birth is None:
+        return (st.st_mtime_ns, st.st_size)
+    return (birth,)
+
+
 def _score_network(db_path, network_id: int) -> dict:
     """Score one network on its own entity set and STORE the result.
 
     One radius rule is applied (never two), cells are restricted to the network's
     specialty scope, and members/cells are scoped by geography while the provider
     pool is scoped by state + specialty only — provider county is never a filter.
+
+    The build is reused from the warm-engine cache when the database file
+    (birthtime), county types, scope, specialty filter and radius rule all
+    match; membership deltas since the previous score are applied to the
+    cached engine in place.
     """
     t0 = time.time()
     conn = sqlite3.connect(str(db_path))
@@ -648,11 +697,13 @@ def _score_network(db_path, network_id: int) -> dict:
     counties = sorted({c for cs in geo.values() for c in cs})
     if counties:
         scope["counties"] = set(counties)
+    specs = [str(s) for s in (net["specialties"] or [])]
+    radius = _radius_in_force(net)
+    # Membership and county types are read fresh per request: they are data,
+    # not cache. County types matter because import_county_types.py rewrites
+    # the counties table in place and a county's type decides its radius.
     conn = sqlite3.connect(str(db_path))
     try:
-        pool = load_pool(conn, scope)
-        members = load_members(conn, scope)
-        thresholds = load_thresholds(conn, scope)
         mine = conn.execute(
             "SELECT ne.entity_id, e.name FROM network_entities ne "
             "LEFT JOIN entities e ON e.id = ne.entity_id WHERE ne.network_id = ?",
@@ -665,60 +716,120 @@ def _score_network(db_path, network_id: int) -> dict:
             typed = {}                       # pre-v10 database without the counties table
     finally:
         conn.close()
-    specs = [str(s) for s in (net["specialties"] or [])]
-    if specs:
-        pool = pool[pool["specialty"].isin(specs)].reset_index(drop=True)
-        thresholds = {st: {co: {sp: r for sp, r in inner.items() if sp in specs}
-                           for co, inner in cos.items() if any(sp in specs for sp in inner)}
-                      for st, cos in thresholds.items()}
-        thresholds = {st: cos for st, cos in thresholds.items() if cos}
-    radius = _radius_in_force(net)
-    untyped_cells = 0
-    if radius["mode"] == "global":
-        for cos in thresholds.values():
-            for inner in cos.values():
-                for sp in list(inner):
-                    inner[sp] = radius["miles"]
-    elif radius["mode"] == "county_type":
-        # Every cell takes its county's type radius. A county with no type in the
-        # counties table keeps its build radius; the count goes into the stored
-        # text so a score never misreports the rule it ran under.
-        for st, cos in thresholds.items():
-            for co, inner in cos.items():
-                t = typed.get((st, co))
-                if t is None:
-                    untyped_cells += len(inner)
-                    continue
-                for sp in list(inner):
-                    inner[sp] = radius["per_type"][t]
-    radius_text = radius["text"]
-    if untyped_cells:
-        radius_text += f" · {untyped_cells} cells untyped — build radii kept"
     names = [str(r[1]).lower() for r in mine if r[1]]
     net_weights = dict(net["weights"] or {})
     weights = {k: float(v) for k, v in net_weights.items()
                if k not in ("distance", "access", "columns")}
     access_weight = float(net_weights.get("access") or net_weights.get("distance") or 0.0)
-    pool["entity"] = pool["entity"].astype(str).str.lower()
+
+    fingerprint = _db_fingerprint(db_path)
+    radius_key = (radius["mode"], radius.get("miles"),
+                  tuple(sorted((radius.get("per_type") or {}).items())))
+    typed_hash = hash(tuple(sorted(typed.items())))
+    cache_key = (str(db_path), fingerprint,
+                 frozenset(scope["states"]), frozenset(scope.get("counties") or ()),
+                 tuple(sorted(specs)), radius_key, typed_hash)
+
+    warm: dict | None = None
+    if fingerprint is not None:
+        with _engine_cache_lock:
+            hit = _engine_cache.get(cache_key)
+            if hit is not None:
+                _engine_cache.move_to_end(cache_key)
+                engine, roster, pool, members, thresholds, radius_text = hit
+                current = set(names)
+                for nm in sorted(roster - current):
+                    engine.remove(nm)
+                roster &= current
+                for nm in sorted(current - roster):
+                    if engine.add(nm):
+                        roster.add(nm)
+                engine.set_objective(weights, access_weight)
+                warm = {
+                    "engine": engine, "pool": pool, "members": members,
+                    "thresholds": thresholds, "radius_text": radius_text,
+                    "adequacy": round(float(engine.score()), 2),
+                    "access": round(float(engine.distance_score()), 2),
+                    "weighted": round(float(engine.weighted_score()), 2),
+                }
+                _engine_cache[cache_key] = (engine, roster, pool, members,
+                                            thresholds, radius_text)
+
+    if warm is not None:
+        engine = warm["engine"]
+        pool = warm["pool"]
+        members = warm["members"]
+        thresholds = warm["thresholds"]
+        radius_text = warm["radius_text"]
+        added = sum(1 for nm in names if engine.is_in_roster(nm))
+        adequacy = warm["adequacy"]
+        access = warm["access"]
+        weighted = warm["weighted"]
+    else:
+        conn = sqlite3.connect(str(db_path))
+        try:
+            pool = load_pool(conn, scope)
+            members = load_members(conn, scope)
+            thresholds = load_thresholds(conn, scope)
+        finally:
+            conn.close()
+        if specs:
+            pool = pool[pool["specialty"].isin(specs)].reset_index(drop=True)
+            thresholds = {st: {co: {sp: r for sp, r in inner.items() if sp in specs}
+                               for co, inner in cos.items() if any(sp in specs for sp in inner)}
+                          for st, cos in thresholds.items()}
+            thresholds = {st: cos for st, cos in thresholds.items() if cos}
+        untyped_cells = 0
+        if radius["mode"] == "global":
+            for cos in thresholds.values():
+                for inner in cos.values():
+                    for sp in list(inner):
+                        inner[sp] = radius["miles"]
+        elif radius["mode"] == "county_type":
+            # Every cell takes its county's type radius. A county with no type in the
+            # counties table keeps its build radius; the count goes into the stored
+            # text so a score never misreports the rule it ran under.
+            for st, cos in thresholds.items():
+                for co, inner in cos.items():
+                    t = typed.get((st, co))
+                    if t is None:
+                        untyped_cells += len(inner)
+                        continue
+                    for sp in list(inner):
+                        inner[sp] = radius["per_type"][t]
+        radius_text = radius["text"]
+        if untyped_cells:
+            radius_text += f" · {untyped_cells} cells untyped — build radii kept"
+        pool["entity"] = pool["entity"].astype(str).str.lower()
+        try:
+            engine = NativeEngine(members, pool, thresholds)
+        except Exception as e:
+            return {"error": f"engine build failed: {e}"}
+        engine.set_objective(weights, access_weight)
+        added = sum(1 for nm in names if engine.add(nm))
+        roster = {nm for nm in names if engine.is_in_roster(nm)}
+        if fingerprint is not None:
+            with _engine_cache_lock:
+                _engine_cache[cache_key] = (engine, roster, pool, members,
+                                            thresholds, radius_text)
+                while len(_engine_cache) > _ENGINE_CACHE_MAX:
+                    _engine_cache.popitem(last=False)
+        adequacy = round(float(engine.score()), 2)
+        access = round(float(engine.distance_score()), 2)
+        weighted = round(float(engine.weighted_score()), 2)
+
     n_cells = sum(len(inner) for cos in thresholds.values() for inner in cos.values())
-    try:
-        engine = NativeEngine(members, pool, thresholds)
-    except Exception as e:
-        return {"error": f"engine build failed: {e}"}
-    engine.set_objective(weights, access_weight)
-    added = sum(1 for nm in names if engine.add(nm))
     out = {
         "network_id": int(network_id), "name": net["name"],
         "entities_on_roster": added, "entities_requested": len(names),
         "provider_rows": int(len(pool)), "members": int(len(members)), "cells": int(n_cells),
-        "adequacy": round(float(engine.score()), 2),
-        "access": round(float(engine.distance_score()), 2),
-        "weighted": round(float(engine.weighted_score()), 2),
+        "adequacy": adequacy, "access": access, "weighted": weighted,
         "weights": {"adequacy": weights, "access_weight": access_weight},
         "radius_mode": radius["mode"], "radius_text": radius_text,
         "elapsed": round(time.time() - t0, 1),
     }
-    del engine
+    if warm is None:
+        del engine
     conn = sqlite3.connect(str(db_path))
     try:
         ids = sorted(int(r[0]) for r in mine)
@@ -2715,8 +2826,9 @@ loadGeoFigure();
 # the plan — is tabled (owner decision: the roster/network/universe data layer comes
 # first). Its view, its wiring and the in-process scoring engine it drove live at
 # commit dab823e: git show dab823e:src/roster_optimizer/web_app.py
-# Networks scoring (_score_network) builds its own engine per network from SQLite and
-# is unaffected. What remains here is the data layer: SQLite answers every listing.
+# Networks scoring (_score_network) builds its own engine per network from SQLite
+# (reusing a fingerprint-keyed engine cache between rescores) and is unaffected.
+# What remains here is the data layer: SQLite answers every listing.
 class _State:
     """In-process app state (single-threaded via a lock)."""
 

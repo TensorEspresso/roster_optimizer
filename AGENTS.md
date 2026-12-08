@@ -38,7 +38,11 @@ live at commit `dab823e`: `git show dab823e:src/roster_optimizer/web_app.py`.
 data is an asset (`docs/assets/geo_figure.json` → `/assets/geo-figure.json`). No LOBs by
 design on the Universe page. Nothing is held in memory as a second copy of the tables: no
 working roster, no candidate list, no set-asides, no scoring window. The only engine user is
-`_score_network`, which builds one per network from SQL and stores the result.
+`_score_network`, which builds one per network from SQL and stores the result. It may hold a
+small LRU of built engines (plus the scope DataFrames that built them) so repeated rescores skip
+load and build — derived state, keyed by database-file birthtime and a fresh county-type read,
+dropped when the database is rebuilt or county types change, never authoritative and never
+written back.
 
 ## Setup
 - **Python**: 3.9+ | **Venv**: `.venv/` (pre-created)
@@ -105,7 +109,7 @@ generator (`tools/synthetic_data.py`) is a dev-time precursor, not part of the a
 - **Member filtering**: Members outside the service area defined by thresholds are filtered out before optimization, reducing query scope.
 - **numpy reference coverage**: per-cell haversine + min-over-providers in `scoring.py`. Used by the parity test and the demo; shares no code with the native engine.
 - **Weighted objectives**: the native engine owns the full weighted formula — `engine_set_objective()` sets the session weights (per tracked metric column + distance_weight), `engine_score_weighted()` / `engine_score_weighted_candidate()` compute it. Columns normalized to 0-100 via pool min/max; the distance objective is radius-normalized — each member contributes max(0, 1 − d/r) against the cell radius r (0-100), no singleton-roster normalization. Running roster metric sums are maintained incrementally on add/remove — a candidate evaluation is a single native call (~0.1 ms). The numpy `weighted_score()` in `scoring.py` is the parity reference only. Configured via `OptimizerConfig.metric_weights` + `distance_weight`, the stored `weights` table (build-time default), or per network in the network editor (stored in `networks.weights` and applied when that network is scored). Access is always the remainder: `1.0 - distance_weight - sum(metrics)`.
-- **Answer from the tables**: a request reads SQLite and returns. The only in-process objects allowed are config, the scope label, and a memo over immutable build-time counts. The native engine appears only inside `_score_network`, which loads that network's own rows, scores them and writes `network_scores`. Do not add a second copy of a table to `_State`.
+- **Answer from the tables**: a request reads SQLite and returns. The only in-process objects allowed are config, the scope label, a memo over immutable build-time counts, and the warm-engine cache inside `_score_network` (a small LRU of built engines + their scope DataFrames; keyed by database-file birthtime and county types, so score writes never invalidate it). The native engine appears only inside `_score_network`, which loads that network's own rows, scores them and writes `network_scores`. Do not add a second copy of a table to `_State`.
 - **Python 3.9**: Use `from __future__ import annotations` for `X | None`, `list[X]` syntax.
 - **Ruff isort**: `scripts` is `known-first-party` alongside `roster_optimizer`.
 
