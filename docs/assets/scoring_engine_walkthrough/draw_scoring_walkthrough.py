@@ -14,7 +14,7 @@ ax = fig.add_axes([0, 0, 1, 1]); ax.set_xlim(0, 16); ax.set_ylim(0, 12.2); ax.ax
 C_TXT = "#e8ecf4"; C_SUB = "#9aa4b5"; C_EDGE = "#3a465c"; C_PANEL = "#141a28"
 C_ACC = "#4fc3f7"; C_WARN = "#e8a33d"; C_BAD = "#e05c5c"; C_OK = "#57c785"
 ENT_COL = {"A": C_OK, "B": C_WARN, "C": C_BAD}
-COUNTY_POS = {"wayne": (0.16, 0.52), "washtenaw": (0.50, 0.62), "oakland": (0.84, 0.38)}
+COUNTY_POS = {"wayne": (0.16, 0.45), "washtenaw": (0.50, 0.50), "oakland": (0.84, 0.34)}
 C_POS = (0.96, 0.06)
 S = 0.048          # inches per mile, for true-scale member and provider dots
 
@@ -85,6 +85,7 @@ def chip(x, y, text, col, w=None):
 
 # ============ P1: the world ============
 x0, y0, x1, y1 = panel(0, 0, "Step 1 · the world as saved — who A, B, C are")
+ax.text(x0 + 0.3, y1 - 0.56, "Purpose: show who is in this network and where everyone lives.", fontsize=7.8, color=C_TXT)
 mx0, my0, mw, mh = map_area(x0, y0, x1, y1, 0.95)
 for c in T.CENT: county_blob(mx0, my0, mw, mh, c); members_dots(mx0, my0, mw, mh, c)
 providers_dots(mx0, my0, mw, mh)
@@ -106,6 +107,7 @@ ax.text(x0 + 0.25, y0 + 0.16, "Blue dots = 15 members, bucketed by county (wayne
 
 # ============ P2: spec card ============
 x0, y0, x1, y1 = panel(1, 0, "Step 2 · row → canonical spec → hash")
+ax.text(x0 + 0.3, y1 - 0.56, "Purpose: read the saved settings into one agreed description of the network.", fontsize=7.8, color=C_TXT)
 def card(cy, title, lines, col):
     ax.add_patch(FancyBboxPatch((x0 + 0.3, cy - 1.15), x1 - x0 - 0.6, 1.15,
                  boxstyle="round,pad=0.03,rounding_size=0.08", linewidth=1.3,
@@ -126,6 +128,7 @@ ax.text(x0 + 0.3, y0 + 0.20, "scope.network_scope_spec → scope_hash (scope.py)
 
 # ============ P3: reach map ============
 x0, y0, x1, y1 = panel(0, 1, "Step 3 · reach prune — rings r and r + ρ around each centroid")
+ax.text(x0 + 0.3, y1 - 0.56, "Purpose: skip providers that are too far to help anyone in a county.", fontsize=7.8, color=C_TXT)
 mx0, my0, mw, mh = map_area(x0, y0, x1, y1, 0.95)
 for c in T.CENT:
     cx, cy = pos(mx0, my0, mw, mh, COUNTY_POS[c])
@@ -141,7 +144,7 @@ ax.annotate("ρ = 5.2 mi", xy=(cx - T.rho["wayne"] * S * 0.71, cy - T.rho["wayne
             xytext=(cx - 1.05, cy - 0.70), fontsize=7.4, color=C_ACC,
             arrowprops=dict(arrowstyle="->", color=C_ACC, lw=1.0))
 ax.text(cx + 0.80, cy - 0.78, "r = 15 mi", fontsize=7.4, color=C_OK)
-ax.text(cx - 0.35, cy + 1.02, "r + ρ ≈ 20.2 mi", fontsize=7.4, color=C_WARN)
+ax.text(cx + 0.45, cy - 0.95, "r + ρ ≈ 20.2 mi", fontsize=7.4, color=C_WARN)
 cy = y0 + 0.46
 chip(x0 + 0.25, cy, "A → {wayne}", C_OK)
 chip(x0 + 2.10, cy, "B → {washtenaw}", C_WARN)
@@ -153,6 +156,7 @@ ax.text(x0 + 0.25, y0 + 0.06, "A provider outside r + ρ of a centroid can cover
 
 # ============ P4: masks ============
 x0, y0, x1, y1 = panel(1, 1, "Step 4 · coverage masks — county-local bits")
+ax.text(x0 + 0.3, y1 - 0.56, "Purpose: remember which people each provider can help, as yes/no boxes.", fontsize=7.8, color=C_TXT)
 bw, bh = 0.42, 0.30
 ry = y1 - 0.95
 for c, n in [("wayne", 6), ("washtenaw", 4), ("oakland", 5)]:
@@ -174,8 +178,9 @@ ax.text(x0 + 0.3, y0 + 0.12, "Member ids restart per county bucket: wayne m0–m
 
 # ============ P5: pair geometry ============
 x0, y0, x1, y1 = panel(0, 2, "Step 5 · the pair test, drawn — p · m against the constant")
-ccx, ccy = x0 + 1.7, (y0 + y1) / 2 - 0.15
-cr = 1.05
+ax.text(x0 + 0.3, y1 - 0.56, "Purpose: check one provider-person pair and decide if that person is helped.", fontsize=7.8, color=C_TXT)
+ccx, ccy = x0 + 1.7, 1.45
+cr = 0.90
 ax.add_patch(Circle((ccx, ccy), cr, fill=False, edgecolor=C_EDGE, linewidth=1.3))
 ang_p, ang_m = 68, 44   # exaggerated apart so the angle is visible
 pv = (ccx + cr * math.cos(math.radians(ang_p)), ccy + cr * math.sin(math.radians(ang_p)))
@@ -189,9 +194,7 @@ ax.text(pv[0] - 0.80, pv[1] + 0.06, "p — provider A1", fontsize=7.8, color=C_O
 ax.text(mv[0] - 1.15, mv[1] - 0.25, f"m — wayne m{T.cov[T.j]}", fontsize=7.8, color=C_ACC)
 cmx, cmy = (pv[0] + mv[0]) / 2, (pv[1] + mv[1]) / 2
 ax.text(cmx + 0.10, cmy + 0.10, "chord", fontsize=7.2, color=C_WARN)
-ax.text(ccx + 0.55, ccy + 0.62, "θ", fontsize=9, color=C_WARN)
-ax.text(ccx, ccy - cr - 0.30, "angle exaggerated ×5 so it is visible", fontsize=7.0,
-        color=C_SUB, ha="center", style="italic")
+ax.text(ccx + 0.35, ccy + 0.45, "θ (exaggerated ×5)", fontsize=7.4, color=C_WARN)
 nx = x0 + 3.3
 rows = [
     (f"Take provider A1's lat, lon: {T.PROV['A'][0][0]}, {T.PROV['A'][0][1]}.", C_WARN),
@@ -205,33 +208,34 @@ rows = [
     (f"slack = 1 − p·m = {T.slack:.3e} ≤ const = 1 − cos(r/R) = {T.slack_const:.3e}", C_OK),
     ("Slack ≤ constant → covered; haversine agrees on this pair.", C_OK),
 ]
-yy = y1 - 0.50
+yy = y1 - 0.85
 for txt, col in rows:
     ax.text(nx, yy, txt, fontsize=7.9, color=col)
-    yy -= 0.20
+    yy -= 0.185
 ax.text(x0 + 0.3, y0 + 0.06, "small angles: slack ≈ θ²/2 ≈ (d/R)²/2 and const ≈ (r/R)²/2 — the test is d² ≤ r² on the sphere: exact, one dot product per pair, no trig",
         fontsize=7.4, color=C_SUB, style="italic")
 
 # ============ P6: score bars ============
 x0, y0, x1, y1 = panel(1, 2, "Step 6 · scores out the door — unchanged by S2")
+ax.text(x0 + 0.3, y1 - 0.56, "Purpose: turn the yes/no boxes into the numbers the app shows.", fontsize=7.8, color=C_TXT)
 groups = [("wayne", T.adeq["wayne"] * 100, T.acc_cell["wayne"]),
           ("washtenaw", T.adeq["washtenaw"] * 100, T.acc_cell["washtenaw"]),
           ("oakland", T.adeq["oakland"] * 100, T.acc_cell["oakland"]),
           ("network", T.net_adeq, T.net_acc)]
 bx0 = x0 + 1.55; bar_w = 4.6
-chip(x0 + 0.3, y1 - 0.68, "adequacy %", C_OK, w=1.3)
-chip(x0 + 1.75, y1 - 0.68, "access / 100", C_ACC, w=1.5)
-yy = y1 - 1.00
+chip(x0 + 0.3, y1 - 0.78, "adequacy %", C_OK, w=1.3)
+chip(x0 + 1.75, y1 - 0.78, "access / 100", C_ACC, w=1.5)
+yy = y1 - 1.20
 for name, a, acc in groups:
     ax.text(x0 + 0.3, yy + 0.20, name, fontsize=8.0, color=C_TXT)
     ax.add_patch(Rectangle((bx0, yy + 0.24), bar_w * a / 100, 0.16, facecolor=C_OK, edgecolor="none"))
     ax.add_patch(Rectangle((bx0, yy), bar_w * acc / 100, 0.16, facecolor=C_ACC, edgecolor="none"))
     ax.text(bx0 + bar_w * a / 100 + 0.10, yy + 0.30, f"{a:.1f}", fontsize=7.4, color=C_OK)
     ax.text(bx0 + bar_w * acc / 100 + 0.10, yy + 0.06, f"{acc:.1f}", fontsize=7.4, color=C_ACC)
-    yy -= 0.44
-ax.text(x0 + 0.3, y0 + 0.30, "adequacy(cell) = 100 × covered / total — covered = nearest specialty provider within r",
+    yy -= 0.40
+ax.text(x0 + 0.3, y0 + 0.14, "adequacy(cell) = 100 × covered / total — covered = nearest specialty provider within r",
         fontsize=7.2, color=C_OK, style="italic")
-ax.text(x0 + 0.3, y0 + 0.12, "access(cell) = 100 × mean over members of max(0, 1 − d/r) · network = mean over cells",
+ax.text(x0 + 0.3, y0 + 0.02, "access(cell) = 100 × mean over members of max(0, 1 − d/r) · network = mean over cells",
         fontsize=7.2, color=C_ACC, style="italic")
 
 plt.savefig(os.path.join(HERE, "scoring_engine_walkthrough.png"), facecolor=fig.get_facecolor(), bbox_inches="tight")
