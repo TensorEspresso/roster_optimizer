@@ -8,10 +8,8 @@ Saving or deleting a network is the event that re-labels a running app's
 scope (`web_app._rescope_to_networks`).
 
 The engine's memory is no longer the blocker for wide scopes (S2 made masks
-county-local and lazily materialized), but build work still is: coverage masks
-cost ~sum over cells of (providers of that cell's specialty x members of that
-cell's county) haversine tests. `estimate_build_work` computes exactly that from
-SQL so a scope can be refused with a number instead of swapping to death.
+county-local and lazily materialized; S5 scopes providers by reach). The old
+startup work-budget check and its --force-scope escape are retired.
 """
 from __future__ import annotations
 
@@ -183,47 +181,6 @@ def derive_scope_from_networks(conn: sqlite3.Connection, label: str = "Saved net
         "states": states,
         "counties": counties,
         "enabled": True,
-    }
-
-
-def estimate_build_work(conn: sqlite3.Connection, scope: dict) -> dict:
-    """Exact haversine work for coverage-mask construction, plus the size of the
-    store the pre-S2 dense engine would have needed (kept for comparison)."""
-    where, params = _where(scope)
-    q = lambda sql, p=(): conn.execute(sql, p).fetchone()[0]  # noqa: E731
-    providers = q(f"SELECT COUNT(*) FROM providers WHERE {where}", params)
-    members = q(f"SELECT COUNT(*) FROM members WHERE {where}", params)
-    entities = q(f"SELECT COUNT(DISTINCT entity_id) FROM providers WHERE {where}", params)
-    cells = q(f"SELECT COUNT(*) FROM cells WHERE {where}", params)
-
-    # coverage masks: per cell, providers of that cell's specialty in that cell's
-    # state x members of that cell's county (the county-bbox pass' haversine work)
-    coverage = 0
-    distance = 0
-    members_by_county = {(r[0], r[1]): r[2] for r in conn.execute(
-        f"SELECT state, county, COUNT(*) FROM members WHERE {where} GROUP BY 1,2", params)}
-    providers_by_spec = {(r[0], r[1]): r[2] for r in conn.execute(
-        f"SELECT state, specialty, COUNT(*) FROM providers WHERE {where} GROUP BY 1,2", params)}
-    providers_by_state = {r[0]: r[1] for r in conn.execute(
-        f"SELECT state, COUNT(*) FROM providers WHERE {where} GROUP BY 1", params)}
-    counties_in_scope = {(r[0], r[1]) for r in conn.execute(
-        f"SELECT DISTINCT state, county FROM cells WHERE {where}", params)}
-    for (state, county) in counties_in_scope:
-        # distance: per (entity, county) the engine walks that entity's providers x
-        # the county's members; summed over entities that is providers x members.
-        distance += members_by_county.get((state, county), 0) * providers_by_state.get(state, 0)
-    for (state, county, specialty) in conn.execute(
-            f"SELECT state, county, specialty FROM cells WHERE {where}", params):
-        coverage += (members_by_county.get((state, county), 0)
-                     * providers_by_spec.get((state, specialty), 0))
-    dense_mask_bytes = entities * cells * ((members + 63) // 64) * 8
-    dense_dist_bytes = entities * members * 8
-    return {
-        "providers": providers, "members": members, "entities": entities, "cells": cells,
-        "coverage_haversine_pairs": coverage,
-        "distance_haversine_pairs": distance,
-        "dense_mask_store_bytes": dense_mask_bytes,
-        "dense_dist_store_bytes": dense_dist_bytes,
     }
 
 

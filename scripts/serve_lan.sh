@@ -12,5 +12,4 @@ exec .venv/bin/python -m roster_optimizer \
     --web \
     --web-host 0.0.0.0 \
     --web-port 8797 \
-    --db data/roster_real.db \
-    --force-scope
+    --db data/roster_real.db
