@@ -23,6 +23,10 @@
 //     product on build-time unit vectors instead of a per-pair haversine
 //     call; pairs within kChordBand of the boundary fall back to haversine,
 //     so every mask bit is bit-identical to the old gate.
+//   - The adequacy_reach prune skips providers that cannot help any member of
+//     a county: dot(provider_unit, county_centroid_unit) below cos((r+rho)/R)
+//     removes the whole member loop. The kChordBand margin keeps every mask bit
+//     identical to the unpruned gate; reach_prunes counts the skips.
 // Scoring semantics are unchanged; the C ABI is unchanged (engine_stats() is an
 // additive diagnostic export).
 #include "engine.h"
@@ -142,6 +146,7 @@ struct EngineImpl {
     mutable std::unordered_map<uint64_t, std::vector<uint64_t>> mask_cache;
     mutable size_t mask_cache_bytes = 0;
     mutable std::atomic<uint64_t> mask_cache_hits{0}, mask_cache_misses{0};
+    mutable std::atomic<uint64_t> reach_prunes{0};
     mutable std::unordered_map<uint64_t, std::vector<float>> dist_cache;
     mutable size_t dist_cache_bytes = 0;
     mutable std::atomic<uint64_t> dist_cache_hits{0}, dist_cache_misses{0};
@@ -167,6 +172,9 @@ struct EngineImpl {
     std::vector<double> county_threshold;    // [county]
     // Metric ball per county: centroid + radius to the farthest member.
     std::vector<double> county_centroid_lat, county_centroid_lon, county_radius;
+    // Unit vector per county centroid: the reach prune compares a provider's
+    // unit vector against this with one dot product.
+    std::vector<double> county_unit;
     int scored_cell_count = 0;
 
     // ── weighted objective state (unchanged by S2) ──
@@ -228,10 +236,20 @@ struct EngineImpl {
         // fall back to haversine so the decision stays bit-identical to the
         // old gate.
         const double slack_cap = 1.0 - std::cos(radius);
+        // adequacy_reach prune (S2): a provider can help any member of this
+        // county only when d(p, centroid) <= r + rho. With unit vectors that
+        // bound is one dot product: dot(p, centroid_unit) >= cos((r+rho)/R).
+        // Providers beyond the bound skip the whole member loop. The kChordBand
+        // margin keeps a floating-point tie from dropping a provider that still
+        // covers, so no mask bit can change against the unpruned gate.
+        const double reach_cap = std::cos(radius + county_radius[county] / EARTH_RADIUS_MI);
+        const double* cu = &county_unit[size_t(county) * 3];
         const size_t ps = size_t(ent) * specialty_count + spec;
         for (size_t pi = prov_spec_off[ps]; pi < prov_spec_off[ps + 1]; ++pi) {
             const int p = prov_spec_arena[pi];
             const double* pu = &provider_unit[size_t(p) * 3];
+            const double dot_c = pu[0] * cu[0] + pu[1] * cu[1] + pu[2] * cu[2];
+            if (dot_c < reach_cap - kChordBand) { ++reach_prunes; continue; }
             for (int i = 0; i < to - from; ++i) {
                 const int m = members_of_county[from + i];
                 const double* mu = &member_unit[size_t(m) * 3];
@@ -734,6 +752,15 @@ Engine* engine_build(int member_count, int provider_count, int cell_count,
         }
         e->county_radius[k] = r;
     }
+    e->county_unit.assign(size_t(e->county_count) * 3, 0.0);
+    for (int k = 0; k < e->county_count; ++k) {
+        const double phi = e->county_centroid_lat[k] * M_PI / 180.0;
+        const double lam = e->county_centroid_lon[k] * M_PI / 180.0;
+        const double cphi = std::cos(phi);
+        e->county_unit[size_t(k) * 3 + 0] = cphi * std::cos(lam);
+        e->county_unit[size_t(k) * 3 + 1] = cphi * std::sin(lam);
+        e->county_unit[size_t(k) * 3 + 2] = std::sin(phi);
+    }
     // Counties with no members: collapse the empty bbox to a point so the
     // corner bound stays finite (their masks are empty anyway).
     for (int k = 0; k < e->county_count; ++k) {
@@ -998,19 +1025,20 @@ void engine_set_aside(Engine* e, int entity_idx, int aside) {
 // Additive diagnostic: cache residency and index sizes (no ABI change to the
 // functions above). out = [mask_bytes, mask_entries, mask_hits, mask_misses,
 // dist_bytes, dist_entries, dist_hits, dist_misses, eligible_pairs,
-// entity_count, mask_cache_cap, dist_cache_cap]
+// entity_count, mask_cache_cap, dist_cache_cap, reach_prunes]
 void engine_stats(Engine* e, long long* out, int n) {
     if (!e || !out || n <= 0) return;
     auto* p = (EngineImpl*)e;
-    long long v[12] = {
+    long long v[13] = {
         static_cast<long long>(p->mask_cache_bytes), static_cast<long long>(p->mask_cache.size()),
         static_cast<long long>(p->mask_cache_hits), static_cast<long long>(p->mask_cache_misses),
         static_cast<long long>(p->dist_cache_bytes), static_cast<long long>(p->dist_cache.size()),
         static_cast<long long>(p->dist_cache_hits), static_cast<long long>(p->dist_cache_misses),
         static_cast<long long>(p->eligible_pairs), static_cast<long long>(p->entity_count),
         static_cast<long long>(MASK_CACHE_CAP_BYTES), static_cast<long long>(DIST_CACHE_CAP_BYTES),
+        static_cast<long long>(p->reach_prunes),
     };
-    for (int i = 0; i < n && i < 12; ++i) out[i] = v[i];
+    for (int i = 0; i < n && i < 13; ++i) out[i] = v[i];
 }
 
 // Additive diagnostic: distance-objective internals. The singleton

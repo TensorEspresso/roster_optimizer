@@ -368,8 +368,12 @@ thread/omp/mutex anywhere; `CMakeLists.txt` uses `-O3 -Wall -Wextra`, no `-march
   `kChordBand` (1e-12 slack) boundary fallback to haversine so every mask bit is bit-identical to
   the old gate. SE-Michigan measured: coverage path 1.00 → 0.28 ms/candidate, score 16× faster,
   identical scores; `test_native_parity.py` and `test_real_distance_parity.py` PASS; 48/48 pytest.
-  Build cost grows by one trig set per point (SE-MI build 0.05 → 0.28 s). REMAINS: reach sets as a
-  first-class resolved structure and the adequacy_reach (r + ρ) prune on the mask path.
+  Build cost grows by one trig set per point (SE-MI build 0.05 → 0.28 s). The adequacy_reach
+  (r + ρ) prune shipped the same day: one dot product per provider against the county centroid
+  unit vector, cosine-form bound cos((r+ρ)/R) with the kChordBand margin; reach resolves lazily
+  from unit vectors instead of a stored provider×county matrix (~16 GB at national scale). New
+  gate `tests/test_reach_prune_parity.py` (wayne+isabella scope where the bound fires; native vs
+  numpy diff 0.000000). S2 DONE.
 - **S3 — adequacy incremental.** Per-cell roster union + `uint8` refcounts per (cell,
   member-in-bucket) = 8×M bytes (431 KB at MI, 17 MB national). Score → cached counts; candidate
   gain → `Σ_c popcount(cand_c & ~union_c)`. Remove stops triggering a global recompute.

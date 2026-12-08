@@ -372,7 +372,8 @@ class NativeEngine:
     def cache_stats(self) -> dict:
         keys = ["mask_bytes", "mask_entries", "mask_hits", "mask_misses",
                 "dist_bytes", "dist_entries", "dist_hits", "dist_misses",
-                "eligible_pairs", "entity_count", "mask_cache_cap", "dist_cache_cap"]
+                "eligible_pairs", "entity_count", "mask_cache_cap", "dist_cache_cap",
+                "reach_prunes"]
         out = (ctypes.c_longlong * len(keys))()
         _load_lib().engine_stats(self._handle, out, len(keys))
         return dict(zip(keys, (int(v) for v in out)))
