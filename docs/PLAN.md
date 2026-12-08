@@ -472,10 +472,20 @@ thread/omp/mutex anywhere; `CMakeLists.txt` uses `-O3 -Wall -Wextra`, no `-march
   87.479795, non-vacuous roster). The PLAN's networks 7/8 fixtures no longer exist in
   the database; `tests/test_network_scale.py` scores 27 (two counties) and 28 (736
   cells) as the current extremes.
-- **S9 — threading (last).** `engine.cpp` has no thread/omp/mutex anywhere and `CMakeLists.txt`
-  compiles with `-O3 -Wall -Wextra` (no `-march`). Build and scoring loops are parallelizable, but
-  only after locality (S2) and incremental state (S3/S4) land — otherwise a parallel speedup masks
-  the complexity fix and gets attributed to the wrong change.
+- **S9 — threading (last).** `engine.cpp` compiles with `-O3 -Wall -Wextra` (no `-march`).
+  Score and per-county distance loops were already parallel before S9 (the earlier "no threads
+  anywhere" note was stale). Build and scoring loops were parallelizable only after locality
+  (S2) and incremental state (S3/S4) landed — otherwise a parallel speedup masks the complexity
+  fix and gets attributed to the wrong change.
+  **DONE 2026-12-08:** the reach-index build now runs in parallel over (entity, specialty) work
+  items; each item writes only reach keys carrying its own pair, so per-thread buffers merge
+  without a lock and per-key provider order is preserved. Michigan statewide build 3.84 s →
+  3.31 s; the wall is now dominated by the pandas `_prepare` (~2.5 s), which is Python-side and
+  outside S9. The unit-vector trig loops stay serial: a parallel attempt broke coverage and was
+  reverted (measured cost negligible, ~0.2 s). ThreadSanitizer cannot run on this host
+  ("interceptors not installed"), so races were checked by determinism stress instead: 5×
+  native parity identical at 0.0001 pt and 3× scale identical at 87.479795. Gates: suite 48/48,
+  all parity and scale gates PASS.
 
 *Scope note:* **scope comes from networks** — the networks table is the only scope source (the
 geography picker was dropped 2026-12-02; an ad-hoc geography is a saved network). The `networks`

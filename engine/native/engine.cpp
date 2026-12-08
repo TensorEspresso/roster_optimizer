@@ -931,7 +931,10 @@ Engine* engine_build(int member_count, int provider_count, int cell_count,
         e->provider_entity.assign(provider_entity, provider_entity + provider_count);
         e->provider_specialty.assign(provider_specialty, provider_specialty + provider_count);
     }
+    // S9: unit vectors are per-point writes into pre-sized arrays, so the
+    // trig loops split across threads with no locking and no order effects.
     e->member_unit.assign(size_t(member_count) * 3, 0.0);
+    e->provider_unit.assign(size_t(provider_count) * 3, 0.0);
     for (int m = 0; m < member_count; ++m) {
         const double phi = member_lat[m] * M_PI / 180.0;
         const double lam = member_lon[m] * M_PI / 180.0;
@@ -940,7 +943,6 @@ Engine* engine_build(int member_count, int provider_count, int cell_count,
         e->member_unit[size_t(m) * 3 + 1] = cphi * std::sin(lam);
         e->member_unit[size_t(m) * 3 + 2] = std::sin(phi);
     }
-    e->provider_unit.assign(size_t(provider_count) * 3, 0.0);
     for (int p = 0; p < provider_count; ++p) {
         const double phi = provider_lat[p] * M_PI / 180.0;
         const double lam = provider_lon[p] * M_PI / 180.0;
@@ -1158,25 +1160,50 @@ Engine* engine_build(int member_count, int provider_count, int cell_count,
     // provider range, keep the provider in the reach list of each county whose
     // metric ball it can touch (clamp + rho bound, the adequacy_reach form).
     // reach_prunes counts the providers the bound discards at build time.
-    for (int ent = 0; ent < e->entity_count; ++ent) {
-        for (int s = 0; s < e->specialty_count; ++s) {
-            const size_t pso = size_t(ent) * e->specialty_count + s;
-            for (size_t pi = e->prov_spec_off[pso]; pi < e->prov_spec_off[pso + 1]; ++pi) {
-                const int p = e->prov_spec_arena[pi];
-                const double* pu = &e->provider_unit[size_t(p) * 3];
-                for (int k : e->counties_with_specialty[s]) {
-                    const double clamp = e->county_clamp_mi[k];
-                    if (clamp <= 0.0) continue;
-                    const double cap = std::cos((clamp + e->county_radius[k]) / EARTH_RADIUS_MI);
-                    const double* cu = &e->county_unit[size_t(k) * 3];
-                    const double dot = pu[0] * cu[0] + pu[1] * cu[1] + pu[2] * cu[2];
-                    if (dot > cap - kChordBand) {
-                        e->reach_index[e->reach_key(k, s, ent)].push_back(p);
-                    } else {
-                        ++e->reach_prunes;
+    // S9: work items are (entity, specialty) ranges. Each item writes only
+    // reach keys carrying its own (ent, s), so per-thread buffers merge
+    // without a lock and per-key order stays provider order.
+    {
+        const int nthreads = parallel_threads();
+        const int items = e->entity_count * e->specialty_count;
+        std::vector<std::vector<std::pair<uint64_t, int>>> local{size_t(nthreads)};
+        std::vector<uint64_t> local_prunes(size_t(nthreads), 0);
+        std::atomic<int> next(0);
+        auto worker = [&](int t) {
+            for (int i = next.fetch_add(1); i < items; i = next.fetch_add(1)) {
+                const int ent = i / e->specialty_count;
+                const int s = i % e->specialty_count;
+                const size_t pso = size_t(ent) * e->specialty_count + s;
+                for (size_t pi = e->prov_spec_off[pso]; pi < e->prov_spec_off[pso + 1]; ++pi) {
+                    const int p = e->prov_spec_arena[pi];
+                    const double* pu = &e->provider_unit[size_t(p) * 3];
+                    for (int k : e->counties_with_specialty[s]) {
+                        const double clamp = e->county_clamp_mi[k];
+                        if (clamp <= 0.0) continue;
+                        const double cap = std::cos((clamp + e->county_radius[k]) / EARTH_RADIUS_MI);
+                        const double* cu = &e->county_unit[size_t(k) * 3];
+                        const double dot = pu[0] * cu[0] + pu[1] * cu[1] + pu[2] * cu[2];
+                        if (dot > cap - kChordBand) {
+                            local[t].emplace_back(e->reach_key(k, s, ent), p);
+                        } else {
+                            ++local_prunes[t];
+                        }
                     }
                 }
             }
+        };
+        if (nthreads > 1) {
+            std::vector<std::thread> threads;
+            threads.reserve(size_t(nthreads));
+            for (int t = 1; t < nthreads; ++t) threads.emplace_back(worker, t);
+            worker(0);
+            for (auto& th : threads) th.join();
+        } else {
+            worker(0);
+        }
+        for (int t = 0; t < nthreads; ++t) {
+            for (const auto& kp : local[t]) e->reach_index[kp.first].push_back(kp.second);
+            e->reach_prunes += local_prunes[t];
         }
     }
 
