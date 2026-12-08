@@ -27,6 +27,12 @@
 //     a county: dot(provider_unit, county_centroid_unit) below cos((r+rho)/R)
 //     removes the whole member loop. The kChordBand margin keeps every mask bit
 //     identical to the unpruned gate; reach_prunes counts the skips.
+//   - S4: the distance cache is persistent across roster changes. Entries are
+//     uint16 hundredths of a mile, clamped at the county's largest cell
+//     radius; the prune inside dist_for is a roster-independent relevance
+//     bound (provider past d(centroid) - rho >= clamp changes nothing for any
+//     roster), so removes no longer flush it and a removal recompute reads
+//     cached arrays instead of recomputing haversine.
 //   - S3: adequacy is incremental. Per-cell roster union (bits) + uint8
 //     refcounts per member; add/remove fold one entity's masks in or out, so
 //     score reads cached counts and a candidate is one popcount of
@@ -63,6 +69,13 @@ constexpr size_t DIST_CACHE_CAP_BYTES = 320ull << 20;   // 320 MiB
 // >= any real distance; the ramp caps every value at the cell radius (r <= 40 mi),
 // so any larger constant would score identically.
 constexpr double kPlaceholderDistance = 20000.0;
+
+// S4: persistent distance-cache quantization. Distances are stored as
+// hundredths of a mile (uint16), clamped at the county's largest cell radius.
+// Quantization error is <= 0.005 mi, inside the S8 access tolerance; the clamp
+// is exact for every consumer because the ramp caps each member at its cell
+// radius, and that radius is <= the county clamp.
+constexpr double DIST_MI_SCALE = 100.0;
 
 // Boundary band for the squared-chord coverage test. Away from the band the
 // dot-product decision is provably identical to the haversine decision (the
@@ -151,7 +164,10 @@ struct EngineImpl {
     mutable size_t mask_cache_bytes = 0;
     mutable std::atomic<uint64_t> mask_cache_hits{0}, mask_cache_misses{0};
     mutable std::atomic<uint64_t> reach_prunes{0};
-    mutable std::unordered_map<uint64_t, std::vector<float>> dist_cache;
+    // S4: persistent across roster changes. The relevance bound inside
+    // dist_for is roster-independent (see provider_relevant), so a cached
+    // array stays valid for every roster, not just the one it was built under.
+    mutable std::unordered_map<uint64_t, std::vector<uint16_t>> dist_cache;
     mutable size_t dist_cache_bytes = 0;
     mutable std::atomic<uint64_t> dist_cache_hits{0}, dist_cache_misses{0};
     mutable std::mutex mask_cache_mutex;
@@ -185,6 +201,10 @@ struct EngineImpl {
     // distance arrays are per-(entity, county) and shared by every cell of the
     // county, so pruning must be valid for all of them at once.
     std::vector<double> county_threshold;    // [county]
+    // S4: largest cell radius in each county (miles) — the clamp for the
+    // persistent distance cache. Every access consumer caps at a cell radius
+    // <= this, so clamped stored values are exact for scoring and pruning.
+    std::vector<double> county_clamp_mi;     // [county]
     // Metric ball per county: centroid + radius to the farthest member.
     std::vector<double> county_centroid_lat, county_centroid_lon, county_radius;
     // Unit vector per county centroid: the reach prune compares a provider's
@@ -387,27 +407,24 @@ struct EngineImpl {
     // lower the objective for ANY member there, so skipping it cannot change
     // any stored value. One haversine per (provider, county) replaces one per
     // (provider, member); exact, never approximate.
-    bool provider_can_improve(int p, int county) const {
-        const double t = county_threshold[county];
-        if (t >= kPlaceholderDistance) return true;  // no threshold established yet
-        const double d = haversine_rad(
-            provider_lat[p], provider_lon[p],
-            county_centroid_lat[county], county_centroid_lon[county]) * EARTH_RADIUS_MI;
-        return d - county_radius[county] < t;
-    }
-
-    // The distance cache is per-evaluation working set: candidates are distinct
-    // entities, so keeping entries across evaluations only accumulates memory
-    // and triggers the whole-cache flush. Clearing it also protects pruning
-    // correctness, since a cached array is only valid for thresholds no larger
-    // than the one it was built under, and a roster removal raises thresholds.
-    void reset_dist_cache() const {
-        dist_cache.clear();
-        dist_cache_bytes = 0;
+    // S4: roster-independent relevance bound for the persistent distance
+    // cache. A provider can lower any stored value in this county only while
+    // d(p, centroid) - rho < clamp. Every consumer caps at a cell radius
+    // <= clamp, so a provider past the bound contributes nothing now or after
+    // any roster change: the cached array stays valid for all rosters. One dot
+    // product on unit vectors, with the kChordBand margin as before.
+    bool provider_relevant(int p, int county) const {
+        const double clamp = county_clamp_mi[county];
+        if (clamp <= 0.0) return true;
+        const double cap = std::cos((clamp + county_radius[county]) / EARTH_RADIUS_MI);
+        const double* pu = &provider_unit[size_t(p) * 3];
+        const double* cu = &county_unit[size_t(county) * 3];
+        const double dot = pu[0] * cu[0] + pu[1] * cu[1] + pu[2] * cu[2];
+        return dot > cap - kChordBand;
     }
 
     // ── per-(entity, county) min distance, materialized on demand ──
-    const std::vector<float>& dist_for(int ent, int county) const {
+    const std::vector<uint16_t>& dist_for(int ent, int county) const {
         const uint64_t k = key2(ent, county);
         {
             std::lock_guard<std::mutex> lk(dist_cache_mutex);
@@ -417,20 +434,27 @@ struct EngineImpl {
         ++dist_cache_misses;
         const int from = county_start[county];
         const int to = county_start[county + 1];
-        std::vector<float> d(size_t(to - from), float(kPlaceholderDistance));
+        // Seeded with the clamp: a member no relevant provider reaches stores
+        // the clamp value, which every consumer caps at the cell radius exactly
+        // as the old placeholder did.
+        const double clamp = county_clamp_mi[county];
+        const uint16_t seed = uint16_t(int(clamp * DIST_MI_SCALE + 0.5));
+        std::vector<uint16_t> d(size_t(to - from), seed);
         for (int p : providers_of_entity[ent]) {
-            if (!provider_can_improve(p, county)) continue;
+            if (!provider_relevant(p, county)) continue;
             const double plat = provider_lat[p];
             const double plon = provider_lon[p];
             for (int i = 0; i < to - from; ++i) {
                 const int m = members_of_county[from + i];
-                const double v = haversine_rad(member_lat[m], member_lon[m], plat, plon) * EARTH_RADIUS_MI;
-                if (v < d[size_t(i)]) d[size_t(i)] = float(v);
+                const double v = std::min(
+                    haversine_rad(member_lat[m], member_lon[m], plat, plon) * EARTH_RADIUS_MI, clamp);
+                const uint16_t q = uint16_t(int(v * DIST_MI_SCALE + 0.5));
+                if (q < d[size_t(i)]) d[size_t(i)] = q;
             }
         }
         // Double-checked insert, same pattern as mask_for: the expensive loop
         // runs outside the lock; only cache access is guarded.
-        const size_t add = d.size() * sizeof(float);
+        const size_t add = d.size() * sizeof(uint16_t);
         std::lock_guard<std::mutex> lk(dist_cache_mutex);
         auto it = dist_cache.find(k);
         if (it != dist_cache.end()) return it->second;
@@ -522,11 +546,12 @@ struct EngineImpl {
                 const int to = county_start[county + 1];
                 for (int s : specs) {
                     for (int ent : roster_by_spec[s]) {
-                        const std::vector<float>& d = dist_for(ent, county);
+                        const std::vector<uint16_t>& d = dist_for(ent, county);
                         for (int i = 0; i < to - from; ++i) {
                             const int m = members_of_county[from + i];
                             const int idx = m1n_index(m, s);
-                            if (d[size_t(i)] < m1n[idx]) m1n[idx] = d[size_t(i)];
+                            const double dv = double(d[size_t(i)]) / DIST_MI_SCALE;
+                            if (dv < m1n[idx]) m1n[idx] = dv;
                         }
                     }
                 }
@@ -544,9 +569,6 @@ struct EngineImpl {
     }
 
     void recompute_distance_state() {
-        // Removals raise thresholds, which invalidates arrays cached under
-        // tighter ones; the per-evaluation reset keeps that safe.
-        reset_dist_cache();
         // Removal also raises m1n, so the carried-over county thresholds are
         // too low to prune safely: a provider beyond a stale threshold may
         // still be the new nearest for a member whose m1n rose past it, and
@@ -588,11 +610,12 @@ struct EngineImpl {
                         m1n[m1n_index(members_of_county[i], s)] = kPlaceholderDistance;
                     }
                     for (int ent : roster_by_spec[s]) {
-                        const std::vector<float>& d = dist_for(ent, k);
+                        const std::vector<uint16_t>& d = dist_for(ent, k);
                         for (int i = 0; i < to - from; ++i) {
                             const int m = members_of_county[from + i];
                             const int idx = m1n_index(m, s);
-                            if (d[size_t(i)] < m1n[idx]) m1n[idx] = d[size_t(i)];
+                            const double dv = double(d[size_t(i)]) / DIST_MI_SCALE;
+                            if (dv < m1n[idx]) m1n[idx] = dv;
                         }
                     }
                 }
@@ -626,7 +649,8 @@ struct EngineImpl {
             }
         }
         if (specs.empty() || counties.empty()) return;
-        reset_dist_cache();
+        // Pruning inside dist_for is roster-independent now, so cached arrays
+        // stay valid; only the m1n slots this removal can raise are recomputed.
         for (int k : counties) county_threshold[size_t(k)] = kPlaceholderDistance;
         recompute_m1n_scoped(specs, counties);
         const std::vector<char> in_county(seen.begin(), seen.end());
@@ -660,7 +684,6 @@ struct EngineImpl {
     // Access if `extra` were added to the roster (same radius-normalized ramp).
     double raw_distance_with(int extra) const {
         if (scored_cell_count == 0) return 0.0;
-        reset_dist_cache();
         double sum = 0.0;
         for (int c = 0; c < cell_count; ++c) {
             if (!cell_has_members(c)) continue;
@@ -673,12 +696,13 @@ struct EngineImpl {
             const int county = cell_county[c];
             const int from = county_start[county];
             const int to = county_start[county + 1];
-            const std::vector<float>& d = dist_for(extra, county);
+            const std::vector<uint16_t>& d = dist_for(extra, county);
             double capped_sum = 0.0;
             for (int i = 0; i < to - from; ++i) {
                 const int m = members_of_county[from + i];
                 double v = m1n[m1n_index(m, specialty)];
-                if (d[size_t(i)] < v) v = d[size_t(i)];
+                const double dv = double(d[size_t(i)]) / DIST_MI_SCALE;
+                if (dv < v) v = dv;
                 capped_sum += std::min(v, r);
             }
             sum += 100.0 * (1.0 - capped_sum / (double(to - from) * r));
@@ -874,6 +898,13 @@ Engine* engine_build(int member_count, int provider_count, int cell_count,
         }
         e->county_radius[k] = r;
     }
+    // S4: per-county clamp for the persistent distance cache.
+    e->county_clamp_mi.assign(e->county_count, 0.0);
+    for (int c = 0; c < cell_count; ++c) {
+        const int k = e->cell_county[c];
+        const double rmi = e->cell_radius_rad[c] * EARTH_RADIUS_MI;
+        if (rmi > e->county_clamp_mi[size_t(k)]) e->county_clamp_mi[size_t(k)] = rmi;
+    }
     e->county_unit.assign(size_t(e->county_count) * 3, 0.0);
     for (int k = 0; k < e->county_count; ++k) {
         const double phi = e->county_centroid_lat[k] * M_PI / 180.0;
@@ -1055,11 +1086,6 @@ void engine_add(Engine* e, int entity_idx) {
     p->roster_add_metric(entity_idx);
     p->union_apply(entity_idx, +1);
 
-    // Thresholds carried over from the previous roster are >= the ones about to
-    // hold, so pruning during this update stays conservative; they are refreshed
-    // afterwards for the next evaluation.
-    p->reset_dist_cache();
-
     // Incremental m1n update, restricted to counties carrying a cell of each
     // of this entity's specialties. Counties hold disjoint member sets, so the
     // updates run in parallel; dist_for is entity-level, so each county's
@@ -1082,12 +1108,13 @@ void engine_add(Engine* e, int entity_idx) {
                 if (specs.empty()) continue;
                 const int from = p->county_start[county];
                 const int to = p->county_start[county + 1];
-                const std::vector<float>& d = p->dist_for(entity_idx, county);
+                const std::vector<uint16_t>& d = p->dist_for(entity_idx, county);
                 for (int s : specs) {
                     for (int i = 0; i < to - from; ++i) {
                         const int m = p->members_of_county[from + i];
                         const int idx = p->m1n_index(m, s);
-                        if (d[size_t(i)] < p->m1n[idx]) p->m1n[idx] = d[size_t(i)];
+                        const double dv = double(d[size_t(i)]) / DIST_MI_SCALE;
+                        if (dv < p->m1n[idx]) p->m1n[idx] = dv;
                     }
                 }
             }

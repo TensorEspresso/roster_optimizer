@@ -4,7 +4,8 @@
 // per (entity, cell) into a byte-capped cache; the coverage gate is a
 // squared-chord dot product on build-time unit vectors, with an adequacy_reach
 // prune per county. Distance state is a per-(entity, county) min-distance
-// array, also lazy and cached. Scoring = OR of in-roster masks per cell +
+// array, lazy and cached persistently: uint16 hundredths of a mile, clamped at
+// the county's largest cell radius (S4). Scoring = OR of in-roster masks per cell +
 // popcount (coverage) or running-min + ramp mean (distance).
 // Adequacy (S3): per-cell roster union + uint8 refcounts; score reads cached
 // counts; a candidate adds one popcount of (cand & ~union); add/remove fold

@@ -1,30 +1,30 @@
 ── network 27 · Test MI Comm ──
   entities 1 · providers 26049 · members 53839 · cells 664 · untyped 0
   adequacy    9.30 · access   13.70 · weighted   10.62 · stored [9.3, 13.7, 10.62] · match True
-  load   0.33s · build   0.14s · add_roster   0.20s · score  0.000s · distance  0.000s · weighted  0.000s
-  deltas   0.17s (1.739 ms/cand) · add_one  0.001s · remove_one  0.276s · warm_score  0.000s
+  load   0.33s · build   0.13s · add_roster   0.22s · score  0.000s · distance  0.000s · weighted  0.000s
+  deltas   0.16s (1.57 ms/cand) · add_one  0.001s · remove_one  0.001s · warm_score  0.000s
   masks 67064 entries / 5720640 bytes · hits 332 · misses 67064 · reach_prunes 64313
 ── network 28 · Test IN Comm ──
   entities 1 · providers 13785 · members 41059 · cells 736 · untyped 0
   adequacy   22.70 · access   26.05 · weighted   23.71 · stored [22.7, 26.05, 23.71] · match True
   load   0.19s · build   0.08s · add_roster   0.07s · score  0.000s · distance  0.000s · weighted  0.000s
-  deltas   0.17s (1.652 ms/cand) · add_one  0.004s · remove_one  0.090s · warm_score  0.000s
+  deltas   0.18s (1.807 ms/cand) · add_one  0.004s · remove_one  0.001s · warm_score  0.000s
   masks 74336 entries / 4421376 bytes · hits 1104 · misses 74336 · reach_prunes 46048
 ── network 29 · Perf TX Comm ──
   entities 6 · providers 56529 · members 339939 · cells 2032 · untyped 0
   adequacy   26.59 · access   29.18 · weighted   26.59 · stored [26.59, 29.18, 26.59] · match True
-  load   1.27s · build   0.52s · add_roster   5.69s · score  0.000s · distance  0.000s · weighted  0.000s
-  deltas   0.38s (3.779 ms/cand) · add_one  0.004s · remove_one 11.095s · warm_score  0.000s
+  load   1.25s · build   0.50s · add_roster   6.22s · score  0.000s · distance  0.000s · weighted  0.000s
+  deltas   0.38s (3.814 ms/cand) · add_one  0.004s · remove_one  0.006s · warm_score  0.000s
   masks 214630 entries / 36774400 bytes · hits 508 · misses 214630 · reach_prunes 1280454
 ── network 30 · Perf CA Comm ──
   entities 6 · providers 95877 · members 195227 · cells 464 · untyped 0
   adequacy   43.02 · access   52.01 · weighted   43.02 · stored [43.02, 52.01, 43.02] · match True
-  load   1.12s · build   0.47s · add_roster   9.66s · score  0.000s · distance  0.000s · weighted  0.000s
-  deltas   0.15s (1.477 ms/cand) · add_one  0.003s · remove_one 24.823s · warm_score  0.000s
+  load   1.12s · build   0.46s · add_roster  10.60s · score  0.001s · distance  0.000s · weighted  0.000s
+  deltas   0.15s (1.465 ms/cand) · add_one  0.003s · remove_one  0.006s · warm_score  0.000s
   masks 49126 entries / 20856528 bytes · hits 348 · misses 49126 · reach_prunes 765552
 ── network 31 · Perf FL Comm ──
   entities 6 · providers 48489 · members 115161 · cells 536 · untyped 0
   adequacy   49.34 · access   51.64 · weighted   49.34 · stored [49.34, 51.64, 49.34] · match True
-  load   0.63s · build   0.26s · add_roster   1.30s · score  0.000s · distance  0.000s · weighted  0.000s
-  deltas   0.16s (1.558 ms/cand) · add_one  0.001s · remove_one  3.215s · warm_score  0.000s
+  load   0.62s · build   0.25s · add_roster   1.44s · score  0.000s · distance  0.000s · weighted  0.000s
+  deltas   0.16s (1.556 ms/cand) · add_one  0.001s · remove_one  0.001s · warm_score  0.000s
   masks 56816 entries / 12428288 bytes · hits 134 · misses 56816 · reach_prunes 320174
