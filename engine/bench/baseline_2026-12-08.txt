@@ -1,0 +1,30 @@
+── network 27 · Test MI Comm ──
+  entities 1 · providers 26049 · members 53839 · cells 664 · untyped 0
+  adequacy    9.30 · access   13.70 · weighted   10.62 · stored [9.3, 13.7, 10.62] · match True
+  load   0.33s · build   0.14s · add_roster   0.17s · score  0.013s · distance  0.000s · weighted  0.001s
+  deltas   0.17s (1.715 ms/cand) · add_one  0.001s · remove_one  0.273s · warm_score  0.001s
+  masks 9711 entries / 828360 bytes · hits 134128 · misses 9711 · reach_prunes 64313
+── network 28 · Test IN Comm ──
+  entities 1 · providers 13785 · members 41059 · cells 736 · untyped 0
+  adequacy   22.70 · access   26.05 · weighted   23.71 · stored [22.7, 26.05, 23.71] · match True
+  load   0.20s · build   0.08s · add_roster   0.06s · score  0.004s · distance  0.000s · weighted  0.001s
+  deltas   0.18s (1.764 ms/cand) · add_one  0.004s · remove_one  0.089s · warm_score  0.001s
+  masks 12144 entries / 722304 bytes · hits 148672 · misses 12144 · reach_prunes 46048
+── network 29 · Perf TX Comm ──
+  entities 6 · providers 56529 · members 339939 · cells 2032 · untyped 0
+  adequacy   26.59 · access   29.18 · weighted   26.59 · stored [26.59, 29.18, 26.59] · match True
+  load   1.28s · build   0.51s · add_roster   4.84s · score  0.183s · distance  0.000s · weighted  0.007s
+  deltas   1.36s (13.639 ms/cand) · add_one  0.004s · remove_one 11.017s · warm_score  0.008s
+  masks 39878 entries / 6832640 bytes · hits 2308860 · misses 39878 · reach_prunes 1280454
+── network 30 · Perf CA Comm ──
+  entities 6 · providers 95877 · members 195227 · cells 464 · untyped 0
+  adequacy   43.02 · access   52.01 · weighted   43.02 · stored [43.02, 52.01, 43.02] · match True
+  load   1.13s · build   0.47s · add_roster   8.41s · score  0.307s · distance  0.000s · weighted  0.002s
+  deltas   0.37s (3.742 ms/cand) · add_one  0.003s · remove_one 24.744s · warm_score  0.002s
+  masks 9222 entries / 3915216 bytes · hits 550652 · misses 9222 · reach_prunes 765552
+── network 31 · Perf FL Comm ──
+  entities 6 · providers 48489 · members 115161 · cells 536 · untyped 0
+  adequacy   49.34 · access   51.64 · weighted   49.34 · stored [49.34, 51.64, 49.34] · match True
+  load   0.63s · build   0.25s · add_roster   1.07s · score  0.040s · distance  0.000s · weighted  0.002s
+  deltas   0.42s (4.218 ms/cand) · add_one  0.001s · remove_one  3.170s · warm_score  0.003s
+  masks 10854 entries / 2374272 bytes · hits 649632 · misses 10854 · reach_prunes 320174
