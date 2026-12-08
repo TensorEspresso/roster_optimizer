@@ -2103,114 +2103,44 @@ function renderDocHardware() {
 }
 
 function renderDocDataLayer() {
-  const pipe = `<svg viewBox="0 0 960 300" role="img" aria-label="data pipeline">${SVG_DEFS}
-    ${svgCard(30, 20, 250, 250)}
-    ${svgText(46, 44, 'Sources — pinned', T_TITLE)}
-    ${svgText(46, 66, 'CMS NPD (national provider):', T_BODY)}
-    ${svgText(56, 84, '01-Organization.ndjson.zst · 287 MB', T_BODY)}
-    ${svgText(56, 101, '02-Location.ndjson.zst · 194 MB', T_BODY)}
-    ${svgText(56, 118, '06-Practitioner.ndjson.zst · 849 MB', T_BODY)}
-    ${svgText(56, 135, '07-PractitionerRole.ndjson.zst · 901 MB', T_BODY)}
-    ${svgText(46, 158, 'SHA256SUMS-pinned in data/sources/', T_SUB)}
-    ${svgText(46, 182, 'CMS QHP population sample (SQLite)', T_BODY)}
-    ${svgText(46, 199, '(ZIP centroids + county crosswalk)', T_SUB)}
-    ${svgText(46, 223, 'NUCC taxonomy → 8 benchmark families', T_BODY)}
-    ${svgText(46, 240, '(validated code→label, not requirements col)', T_SUB)}
-    ${svgArrow(280, 145, 350, 145)}
-    ${svgCard(350, 55, 250, 190, '#0e7a6f')}
-    ${svgText(366, 79, 'tools/build_real_database.py', T_TITLE)}
-    ${svgText(366, 100, 'streaming ingest → staging tables', T_BODY)}
-    ${svgText(366, 118, 'NUCC codes → 8 specialties', T_BODY)}
-    ${svgText(366, 136, 'coords: role site, else ZIP centroid', T_BODY)}
-    ${svgText(366, 154, 'entity = org name, else solo practitioner', T_BODY)}
-    ${svgText(366, 172, 'cells = member county × specialty,', T_BODY)}
-    ${svgText(366, 190, 'radius by county tier (urban/sub/rural)', T_BODY)}
-    ${svgText(366, 214, 'fingerprint = SHA256 of source set', T_SUB)}
-    ${svgArrow(600, 145, 670, 145)}
-    ${svgCard(670, 30, 260, 240)}
-    ${svgText(686, 54, 'data/roster_real.db', T_TITLE)}
-    ${svgText(686, 72, 'schema v6 · 242 MB', T_SUB)}
-    ${svgText(686, 96, 'entities     264,731', T_BODY)}
-    ${svgText(686, 113, 'providers    837,621', T_BODY)}
-    ${svgText(686, 130, 'members    2,166,060', T_BODY)}
-    ${svgText(686, 147, 'cells         25,136', T_BODY)}
-    ${svgText(686, 164, 'weights · roster · networks', T_BODY)}
-    ${svgText(686, 181, 'runs · build_info', T_BODY)}
-    ${svgText(686, 206, 'built 2026-11-30', T_SUB)}
-    ${svgText(686, 223, 'fingerprint 970c6aa1…', T_SUB)}
-    ${svgText(686, 248, 'app reads it directly (SQLite)', T_SUB)}
-  </svg>`;
-  const er = `<svg viewBox="0 0 960 480" role="img" aria-label="schema diagram">${SVG_DEFS}
-    ${svgCard(30, 30, 230, 130, '#0e7a6f')}
-    ${svgText(46, 52, 'entities  · 264,731', T_TITLE)}
-    ${svgText(46, 72, 'id PK · name UNIQUE', T_BODY)}
-    ${svgText(46, 89, 'lobs JSON · kind org|solo', T_BODY)}
-    ${svgText(46, 106, 'npi_org (org rows)', T_BODY)}
-    ${svgText(46, 128, '107,295 org · 157,436 solo', T_SUB)}
-    ${svgArrow(260, 95, 340, 95)}
-    ${svgText(272, 86, '1 : N', T_LBL)}
-    ${svgCard(340, 20, 270, 190, '#0e7a6f')}
-    ${svgText(356, 42, 'providers  · 837,621', T_TITLE)}
-    ${svgText(356, 62, 'id PK · entity_id FK → entities', T_BODY)}
-    ${svgText(356, 79, 'specialty (8 benchmark families)', T_BODY)}
-    ${svgText(356, 96, 'state · county · lat · lon', T_BODY)}
-    ${svgText(356, 113, 'effectiveness · efficiency', T_BODY)}
-    ${svgText(356, 130, 'npi (practitioner)', T_BODY)}
-    ${svgText(356, 147, 'location_confidence:', T_BODY)}
-    ${svgText(356, 164, 'site 671,645 · zip_centroid rest', T_SUB)}
-    ${svgText(356, 186, 'the searchable universe', T_SUB)}
-    ${svgCard(30, 210, 230, 100)}
-    ${svgText(46, 232, 'roster', T_TITLE)}
-    ${svgText(46, 252, 'entity_id FK · session PK', T_BODY)}
-    ${svgText(46, 269, 'role (member)', T_BODY)}
-    ${svgText(46, 291, 'payer contracted set (session default)', T_SUB)}
-    ${svgArrow(145, 210, 145, 160)}
-    ${svgText(152, 190, 'N : 1', T_LBL)}
-    ${svgCard(670, 20, 260, 240, '#0e7a6f')}
-    ${svgText(686, 42, 'networks  · stored defs', T_TITLE)}
-    ${svgText(686, 62, 'id · name · session', T_BODY)}
-    ${svgText(686, 79, 'state + states JSON (v5)', T_BODY)}
-    ${svgText(686, 96, 'counties JSON (state:county)', T_BODY)}
-    ${svgText(686, 113, 'specialties · lobs JSON', T_BODY)}
-    ${svgText(686, 130, 'suite_weight (network weight)', T_BODY)}
-    ${svgText(686, 147, 'weights JSON (adequacy/access)', T_BODY)}
-    ${svgText(686, 164, 'radius_mode build|network|specialty', T_BODY)}
-    ${svgText(686, 181, 'radius_mi · radii JSON (stored values still dataset|global)', T_SUB)}
-    ${svgText(686, 204, 'the row the scorer reads to scope a run', T_SUB)}
-    ${svgText(686, 224, 'geography: [] = whole state(s)', T_SUB)}
-    ${svgCard(340, 260, 270, 110)}
-    ${svgText(356, 282, 'members  · 2,166,060', T_TITLE)}
-    ${svgText(356, 302, 'id · state · county · lat · lon', T_BODY)}
-    ${svgText(356, 324, 'QHP sample · 51 states · 3,142 counties', T_SUB)}
-    ${svgCard(670, 300, 260, 120)}
-    ${svgText(686, 322, 'cells  · 25,136', T_TITLE)}
-    ${svgText(686, 342, 'state+county+specialty PK', T_BODY)}
-    ${svgText(686, 359, 'radius_mi = the build radius', T_BODY)}
-    ${svgText(686, 382, 'coverage thresholds per geography', T_SUB)}
-    <line x1="610" y1="310" x2="670" y2="330" stroke="#0e7a6f" stroke-width="1.4" stroke-dasharray="5 4"/>
-    <line x1="610" y1="300" x2="670" y2="345" stroke="#0e7a6f" stroke-width="1.4" stroke-dasharray="5 4"/>
-    ${svgCard(30, 360, 230, 100)}
-    ${svgText(46, 382, 'meta tables', T_TITLE)}
-    ${svgText(46, 402, 'weights (metric → value)', T_BODY)}
-    ${svgText(46, 419, 'runs (optimize history)', T_BODY)}
-    ${svgText(46, 436, 'build_info (fingerprint…)', T_BODY)}
-    ${svgText(340, 430, 'v5 + v6 columns were added in place with idempotent ALTER TABLE migrations at app startup.', T_SUB)}
-    ${svgText(340, 448, 'Engine masks: county-local, materialized on demand per (entity, cell) — scored by OR + popcount.', T_SUB)}
-  </svg>`;
-  const sources = `<div class="doc-fig"><h3>Sources</h3>
-    <table class="payer-table"><thead><tr><th>Source</th><th>Size</th><th>Role</th></tr></thead><tbody>
-      <tr><td>CMS NPD 01-Organization</td><td>287 MB</td><td>org names, org NPI — entity identity</td></tr>
-      <tr><td>CMS NPD 02-Location</td><td>194 MB</td><td>practice locations (coords when present)</td></tr>
-      <tr><td>CMS NPD 06-Practitioner</td><td>849 MB</td><td>people + NUCC taxonomy → 8 specialties</td></tr>
-      <tr><td>CMS NPD 07-PractitionerRole</td><td>901 MB</td><td>practitioner → org + location wiring</td></tr>
-      <tr><td>CMS QHP population sample</td><td>SQLite attach</td><td>2.17 M members · ZIP centroids · county crosswalk</td></tr>
-      <tr><td>SHA256SUMS</td><td>pinned</td><td>exact source-file fingerprints → DB fingerprint</td></tr>
-    </tbody></table>
-    <div class="doc-note">Specialty mapping: every practitioner's NUCC qualification codes are regex-matched against the 8 benchmark families (most-specific family wins); practitioners with no match are excluded. The mapping was validated against NPD's own code→display labels — a third-party "requirements" taxonomy column was found to be wrong and is not used.</div>
-  </div>`;
-  return fig('Ingest pipeline — sources to the single SQLite store', pipe)
-       + fig('Schema v6 — the nine tables the app knows', er)
-       + sources;
+  // Purpose: where the data lives and what each table is. One table, three groups.
+  const groups = [
+    ['The universe — reference data, read-only', [
+      ['entities', 'Every organization and solo practice in the country. This is what you contract.', '264,731'],
+      ['providers', 'Work locations under an entity, each with a specialty and coordinates. The searchable universe.', '837,621'],
+      ['members', 'People in the sample population, with county and home location.', '2,166,060'],
+      ['cells', 'Member county × specialty. The unit every score averages over, and where the build radius lives.', '25,136'],
+      ['counties', 'County metadata, including county type (urban / suburban / rural). Drives the county-type radius rule.', '—'],
+      ['weights', 'Default metric weights, metric → value.', '—'],
+    ]],
+    ['Your contracts — the data you edit', [
+      ['roster', 'The payer master set of contracted entities. A network can only seat entities that are on it.', '—'],
+      ['networks', 'Saved network definitions: geography, lines of business, weights, and the radius rule.', '—'],
+      ['network_entities', 'Which roster entities sit in which network.', '—'],
+    ]],
+    ['Derived results — the app writes these', [
+      ['network_scores', 'One score row per network: adequacy, access, weighted, plus the detail JSON behind the report.', '—'],
+      ['network_entity_service', 'Members served per entity, computed inside the rescore.', '—'],
+      ['runs', 'Optimizer run history.', '—'],
+      ['build_info', 'Database fingerprint and schema version.', '—'],
+    ]],
+  ];
+  const body = groups.map(([label, rows]) =>
+    `<tr><td colspan="3" style="padding-top:14px;color:#0b5d54;font-weight:700;font-size:11px;` +
+    `text-transform:uppercase;letter-spacing:0.06em;border-bottom:1px solid #e8e0cd;">${label}</td></tr>` +
+    rows.map(([t, what, n]) =>
+      `<tr><td style="font-family:ui-monospace,Menlo,monospace;color:#0b5d54;white-space:nowrap;">${t}</td>` +
+      `<td>${what}</td><td style="white-space:nowrap;color:#999;">${n}</td></tr>`).join('')).join('');
+  const table = `<table class="payer-table"><thead><tr><th>Table</th><th>What it holds</th><th>Rows</th></tr></thead>` +
+    `<tbody>${body}</tbody></table>`;
+  return `<div class="doc-fig"><h3>The data layer — one SQLite file</h3>` +
+    `<div class="doc-note">Purpose: where the data lives and what each table is, in plain terms.</div>` +
+    table +
+    `<div class="doc-note">Everything lives in a single SQLite file, <b>data/roster_real.db</b> (schema v10). ` +
+    `The app reads and writes it with plain SQL — no database server, no ORM. The universe tables come from ` +
+    `pinned public sources and never change; the contract tables are what you edit; the derived tables are ` +
+    `written by the app and rebuilt on every rescore. Engine caches under engine/cache/ are derived files, ` +
+    `not part of the database, and are safe to delete at any time.</div></div>`;
 }
 renderDocs();
 
