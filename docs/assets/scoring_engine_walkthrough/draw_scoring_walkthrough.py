@@ -169,6 +169,8 @@ for c, n in [("wayne", 6), ("washtenaw", 4), ("oakland", 5)]:
     ry -= 0.78
 ax.text(x0 + 0.3, y0 + 0.30, "Green = covered member bit. Each cell's mask is one bit per member of its own county bucket — no dead bits.",
         fontsize=7.4, color=C_SUB, style="italic")
+ax.text(x0 + 0.3, y0 + 0.12, "Member ids restart per county bucket: wayne m0–m5 · washtenaw m0–m3 · oakland m0–m4.",
+        fontsize=7.4, color=C_SUB, style="italic")
 
 # ============ P5: pair geometry ============
 x0, y0, x1, y1 = panel(0, 2, "Step 5 · the pair test, drawn — p · m against the constant")
@@ -184,7 +186,7 @@ ax.add_patch(FancyArrowPatch((ccx, ccy), mv, arrowstyle="-|>", mutation_scale=13
              linewidth=2.0, color=C_ACC))
 ax.plot([pv[0], mv[0]], [pv[1], mv[1]], color=C_WARN, lw=1.4, linestyle="--")
 ax.text(pv[0] - 0.80, pv[1] + 0.06, "p — provider A1", fontsize=7.8, color=C_OK)
-ax.text(mv[0] - 1.15, mv[1] - 0.25, f"m — member m{T.cov[T.j]}", fontsize=7.8, color=C_ACC)
+ax.text(mv[0] - 1.15, mv[1] - 0.25, f"m — wayne m{T.cov[T.j]}", fontsize=7.8, color=C_ACC)
 cmx, cmy = (pv[0] + mv[0]) / 2, (pv[1] + mv[1]) / 2
 ax.text(cmx + 0.10, cmy + 0.10, "chord", fontsize=7.2, color=C_WARN)
 ax.text(ccx + 0.55, ccy + 0.62, "θ", fontsize=9, color=C_WARN)
@@ -194,10 +196,10 @@ nx = x0 + 3.3
 rows = [
     (f"Take provider A1's lat, lon: {T.PROV['A'][0][0]}, {T.PROV['A'][0][1]}.", C_WARN),
     ("Degrees → radians: multiply each by π/180.", C_WARN),
-    ("p = (cosφ cosλ, cosφ sinλ, sinφ); m = same transform on m6.", C_WARN),
+    (f"p = (cosφ cosλ, cosφ sinλ, sinφ); m = same transform on wayne m{T.cov[T.j]}.", C_WARN),
     ("Done once per point at build — never per pair.", C_WARN),
     ("θ = angle between p and m; arc d = R·θ, R = 3958.8 mi.", C_TXT),
-    (f"Our pair: d = {T.d_pair:.1f} mi → θ = d/R = {math.degrees(T.d_pair / T.R):.4f}°.", C_TXT),
+    (f"Our pair: A1 × wayne m{T.cov[T.j]}, d = {T.d_pair:.1f} mi → θ = {math.degrees(T.d_pair / T.R):.4f}°.", C_TXT),
     (f"Dot product of unit vectors: p·m = cos θ = {T.dot:.6f}.", C_TXT),
     ("Covered means d ≤ r, i.e. θ ≤ r/R; cosine flips it: p·m ≥ cos(r/R).", C_OK),
     (f"slack = 1 − p·m = {T.slack:.3e} ≤ const = 1 − cos(r/R) = {T.slack_const:.3e}", C_OK),
