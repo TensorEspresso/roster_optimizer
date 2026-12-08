@@ -152,9 +152,9 @@ ax.text(x0 + 0.25, y0 + 0.06, "A provider outside r + ρ of a centroid can cover
         fontsize=7.4, color=C_SUB, style="italic")
 
 # ============ P4: masks ============
-x0, y0, x1, y1 = panel(1, 1, "Step 4 · coverage masks — county-local bits vs full space")
+x0, y0, x1, y1 = panel(1, 1, "Step 4 · coverage masks — county-local bits")
 bw, bh = 0.42, 0.30
-ry = y1 - 0.85
+ry = y1 - 0.95
 for c, n in [("wayne", 6), ("washtenaw", 4), ("oakland", 5)]:
     ax.text(x0 + 0.3, ry + 0.02, c, fontsize=8.0, color=C_TXT)
     for i in range(n):
@@ -166,18 +166,8 @@ for c, n in [("wayne", 6), ("washtenaw", 4), ("oakland", 5)]:
                 fontsize=6.6, color=C_SUB)
     ax.text(x0 + 1.75 + n * (bw + 0.06) + 0.12, ry + 0.02,
             f"{n} bits · {bin(T.masks[c]).count('1')}/{n} covered", fontsize=7.6, color=C_SUB)
-    ry -= 0.62
-ry -= 0.15
-ax.text(x0 + 0.3, ry + 0.02, "full space", fontsize=8.0, color=C_BAD)
-for i in range(15):
-    in_wayne = i < 6
-    set_bit = in_wayne and ((T.masks["wayne"] >> i) & 1)
-    ax.add_patch(Rectangle((x0 + 1.75 + i * (bw * 0.45 + 0.05), ry), bw * 0.45, bh,
-                 facecolor=C_OK if set_bit else ("#3a1f27" if in_wayne else "#232c3d"),
-                 edgecolor=C_EDGE, linewidth=1.0))
-ax.text(x0 + 1.75 + 15 * (bw * 0.45 + 0.05) + 0.12, ry + 0.02, "15 bits · 9 never set",
-        fontsize=7.6, color=C_BAD)
-ax.text(x0 + 0.3, y0 + 0.20, "Green = covered member bit. County-local width = that county's members; full space pays for every member of the scope.",
+    ry -= 0.78
+ax.text(x0 + 0.3, y0 + 0.30, "Green = covered member bit. Each cell's mask is one bit per member of its own county bucket — no dead bits.",
         fontsize=7.4, color=C_SUB, style="italic")
 
 # ============ P5: pair geometry ============
