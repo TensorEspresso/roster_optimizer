@@ -1,0 +1,416 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Roster Optimizer — Data Layer &amp; Load Path</title>
+<style>
+:root{
+  --bg:#0d1117; --panel:#161b22; --card:#1c2129; --line:#30363d;
+  --text:#e6edf3; --muted:#8b949e; --accent:#58a6ff; --green:#3fb950;
+  --amber:#d29922; --red:#f85149; --purple:#bc8cff; --cyan:#39c5cf;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--text);
+  font:15px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
+.wrap{max-width:1300px;margin:0 auto;padding:24px 20px 80px}
+header.hero{padding:28px 20px 20px;border-bottom:1px solid var(--line);
+  background:linear-gradient(180deg,#101623 0%,var(--bg) 100%)}
+.hero .wrap{padding:0 20px}
+h1{margin:0 0 6px;font-size:26px;letter-spacing:.2px}
+h1 .thin{color:var(--muted);font-weight:400}
+.sub{color:var(--muted);margin:0 0 14px}
+.badges{display:flex;flex-wrap:wrap;gap:8px}
+.badge{display:inline-block;padding:3px 10px;border:1px solid var(--line);
+  border-radius:999px;font-size:12.5px;color:var(--muted);background:var(--panel)}
+.badge b{color:var(--text);font-weight:600}
+.badge.green b{color:var(--green)} .badge.amber b{color:var(--amber)}
+.badge.cyan b{color:var(--cyan)} .badge.purple b{color:var(--purple)}
+nav.toc{position:sticky;top:0;z-index:10;background:#0d1117ee;backdrop-filter:blur(6px);
+  border-bottom:1px solid var(--line);padding:10px 20px}
+nav.toc .wrap{padding:0 20px;display:flex;flex-wrap:wrap;gap:8px}
+nav.toc a{color:var(--accent);text-decoration:none;font-size:13.5px;
+  padding:4px 10px;border-radius:6px;border:1px solid transparent}
+nav.toc a:hover{border-color:var(--line);background:var(--panel)}
+section{margin-top:44px}
+h2{font-size:20px;margin:0 0 4px;display:flex;align-items:center;gap:10px}
+h2 .num{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;
+  border-radius:8px;background:var(--panel);border:1px solid var(--line);
+  color:var(--accent);font-size:14px;flex:none}
+.sec-sub{color:var(--muted);margin:0 0 18px;font-size:14px}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:18px}
+.grid{display:grid;gap:12px}
+.g2{grid-template-columns:repeat(auto-fit,minmax(300px,1fr))}
+.g3{grid-template-columns:repeat(auto-fit,minmax(250px,1fr))}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px}
+.card:hover{border-color:var(--accent)}
+.card h3{margin:0 0 2px;font-size:15px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+.count{float:right;font-size:12px;color:var(--cyan);background:#0b2430;
+  border:1px solid #14404f;padding:1px 8px;border-radius:999px;white-space:nowrap}
+.count.zero{color:var(--amber);background:#2a2113;border-color:#4d3a17}
+.desc{color:var(--muted);font-size:13px;margin:6px 0 0}
+details{margin-top:8px}
+details summary{cursor:pointer;color:var(--accent);font-size:12.5px;user-select:none}
+cols{display:block;margin-top:6px}
+col.chip{display:inline-block;font-family:ui-monospace,Menlo,monospace;font-size:11.5px;
+  color:var(--text);background:#222831;border:1px solid var(--line);
+  border-radius:5px;padding:1px 6px;margin:2px 3px 2px 0}
+col.chip.pk{color:var(--green);border-color:#1d4a2a}
+col.chip.fk{color:var(--purple);border-color:#3d2a55}
+.group-label{font-size:12px;letter-spacing:1.5px;text-transform:uppercase;
+  color:var(--muted);margin:22px 0 10px}
+.callout{border-left:3px solid var(--amber);background:#211d12;border-radius:0 8px 8px 0;
+  padding:10px 14px;font-size:13.5px;color:#e8dcb8;margin-top:16px}
+.callout.blue{border-color:var(--accent);background:#0f1c2e;color:#cfe3ff}
+.callout.green{border-color:var(--green);background:#0f2317;color:#c9ecd4}
+code{font-family:ui-monospace,Menlo,monospace;font-size:.92em;color:var(--cyan)}
+/* store cylinder */
+.store-flex{display:flex;gap:20px;flex-wrap:wrap;align-items:stretch}
+.cyl{flex:0 0 220px;display:flex;flex-direction:column;align-items:center;justify-content:center;
+  background:var(--card);border:1px solid var(--line);border-radius:12px;padding:20px 14px;text-align:center}
+.cyl .can{width:120px;height:110px;position:relative;margin-bottom:10px}
+.cyl .can .body{position:absolute;left:0;top:14px;width:120px;height:82px;
+  background:linear-gradient(90deg,#1f6feb22,#1f6feb44,#1f6feb22);
+  border-left:2px solid var(--accent);border-right:2px solid var(--accent);border-bottom:2px solid var(--accent)}
+.cyl .can .bot{position:absolute;left:0;bottom:6px;width:120px;height:20px;border-radius:50%;
+  border:2px solid var(--accent);border-top:none;background:#0b2430}
+.cyl .can .top{position:absolute;left:0;top:6px;width:120px;height:20px;border-radius:50%;
+  border:2px solid var(--accent);background:#12293f}
+.cyl .fname{font-family:ui-monospace,Menlo,monospace;font-size:12.5px;color:var(--text)}
+.cyl .fmeta{font-size:11.5px;color:var(--muted);margin-top:4px}
+.facts{flex:1;min-width:280px}
+.facts table{width:100%;border-collapse:collapse;font-size:13.5px}
+.facts td{padding:5px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+.facts td:first-child{color:var(--muted);white-space:nowrap;width:1%}
+/* pipeline steps */
+.steps{list-style:none;margin:0;padding:0;position:relative}
+.steps::before{content:"";position:absolute;left:17px;top:8px;bottom:8px;width:2px;background:var(--line)}
+.step{position:relative;padding:0 0 18px 52px}
+.step:last-child{padding-bottom:0}
+.step .dot{position:absolute;left:0;top:2px;width:36px;height:36px;border-radius:10px;
+  background:var(--panel);border:1px solid var(--line);display:flex;align-items:center;
+  justify-content:center;font-weight:700;color:var(--accent);font-size:15px}
+.step .who{display:inline-block;font-size:11px;letter-spacing:.8px;text-transform:uppercase;
+  color:var(--purple);border:1px solid #3d2a55;background:#1a1424;border-radius:5px;
+  padding:1px 7px;margin-bottom:4px}
+.step .what{font-size:14px}
+.step .guard{font-size:12.5px;color:var(--amber);margin-top:3px}
+.step .guard::before{content:"GUARD — "}
+/* flows */
+.flow{display:flex;flex-wrap:wrap;align-items:stretch;gap:0}
+.fnode{background:var(--card);border:1px solid var(--line);border-radius:10px;
+  padding:10px 14px;font-size:13px;min-width:150px;max-width:230px;flex:1}
+.fnode b{display:block;font-size:13.5px;margin-bottom:2px}
+.fnode span{color:var(--muted);font-size:12px}
+.farrow{display:flex;align-items:center;padding:0 8px;color:var(--accent);font-size:18px;flex:none}
+.fnode.hot{border-color:var(--green)} .fnode.hot b{color:var(--green)}
+.fnode.warn{border-color:var(--amber)} .fnode.warn b{color:var(--amber)}
+/* endpoint chips */
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.chip2{font-family:ui-monospace,Menlo,monospace;font-size:12px;padding:4px 10px;
+  border-radius:7px;border:1px solid var(--line);background:var(--card);color:var(--text)}
+.chip2.get{border-color:#1d4a2a;color:#7ee2a8}
+.chip2.post{border-color:#4d3a17;color:#e8c468}
+.chip2.cache{border-color:#3d2a55;color:var(--purple)}
+/* request lifecycle */
+.lifecycle{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:14px}
+.lc{background:var(--card);border:1px solid var(--line);border-radius:9px;padding:9px 13px;font-size:13px}
+.lc b{color:var(--accent)}
+.lc-arrow{color:var(--accent);font-size:16px}
+footer{margin-top:60px;border-top:1px solid var(--line);padding-top:16px;
+  color:var(--muted);font-size:12.5px}
+footer .src{font-family:ui-monospace,Menlo,monospace;font-size:11.5px}
+.toolbar{display:flex;gap:8px;margin:14px 0 0}
+.toolbar button{background:var(--panel);border:1px solid var(--line);color:var(--text);
+  border-radius:7px;padding:5px 12px;font-size:12.5px;cursor:pointer}
+.toolbar button:hover{border-color:var(--accent)}
+@media (max-width:700px){.farrow{transform:rotate(90deg);padding:2px 0;width:100%;justify-content:center}
+  .fnode{max-width:none}}
+</style>
+</head>
+<body>
+
+<header class="hero">
+  <div class="wrap">
+    <h1>Roster Optimizer <span class="thin">— Data Layer &amp; Load Path</span></h1>
+    <p class="sub">One SQLite store answers every request. The web app holds no copy of the tables.</p>
+    <div class="badges">
+      <span class="badge"><b>SQLite</b> single store</span>
+      <span class="badge cyan"><b>schema v10</b> (idempotent at startup)</span>
+      <span class="badge green"><b>live DB</b> data/roster_real.db · 254 MB</span>
+      <span class="badge amber"><b>snapshot</b> 2026-12-07 counts</span>
+      <span class="badge purple"><b>served by</b> web_app.py · stdlib http.server</span>
+    </div>
+  </div>
+</header>
+
+<nav class="toc"><div class="wrap">
+  <a href="#store">1 · The store</a>
+  <a href="#startup">2 · Startup path</a>
+  <a href="#request">3 · Per request</a>
+  <a href="#scoring">4 · Scoring on demand</a>
+  <a href="#cli">5 · CLI contrast</a>
+</div></nav>
+
+<div class="wrap">
+
+<!-- ============ 1 · STORE ============ -->
+<section id="store">
+  <h2><span class="num">1</span>The store — SQLite, schema v10</h2>
+  <p class="sec-sub">Built by tools/build_real_database.py from CMS NPD + QHP data. The build tools drop and recreate every table, so a rebuild is safe.</p>
+
+  <div class="panel">
+    <div class="store-flex">
+      <div class="cyl">
+        <div class="can"><div class="top"></div><div class="body"></div><div class="bot"></div></div>
+        <div class="fname">data/roster_real.db</div>
+        <div class="fmeta">built 2026-11-30 · source: cms-npd + cms-qhp<br>seed fingerprint stored in build_info</div>
+      </div>
+      <div class="facts">
+        <table>
+          <tr><td>providers</td><td><b>837,621</b> rows · 671,645 site-located</td></tr>
+          <tr><td>entities</td><td><b>264,731</b> rows · 107,295 org · 157,436 solo</td></tr>
+          <tr><td>members</td><td><b>2,166,060</b> rows · 51 states · 3,142 counties</td></tr>
+          <tr><td>cells</td><td><b>25,136</b> rows · (state, county, specialty) → radius_mi</td></tr>
+          <tr><td>indexes</td><td>providers(entity_id) · providers(specialty) · providers(state,county) · members(state,county) · network_entity_service(entity_id)</td></tr>
+          <tr><td>migrations</td><td>create_schema runs at every startup: v5 adds <code>states</code>, v6 adds <code>radii</code>, v9 normalizes counties to bare lowercase and makes <code>states</code> authoritative, v10 adds <code>counties</code> table (urban/suburban/rural) and changes <code>radius_mode</code> to support county-type radii</td></tr>
+        </table>
+      </div>
+    </div>
+
+    <div class="group-label">Core input tables — the optimizer's universe</div>
+    <div class="grid g3">
+      <div class="card"><h3>entities <span class="count">264,731</span></h3>
+        <p class="desc">One row per organization or solo practitioner.</p>
+        <details><summary>columns</summary><cols>
+          <span class="chip pk">id PK</span><span class="chip">name UNIQUE</span><span class="chip">lobs (JSON)</span><span class="chip">kind: org·solo·synthetic</span><span class="chip">npi_org</span>
+        </cols></details></div>
+      <div class="card"><h3>providers <span class="count">837,621</span></h3>
+        <p class="desc">One row per provider record, linked to its entity.</p>
+        <details><summary>columns</summary><cols>
+          <span class="chip pk">id PK</span><span class="chip fk">entity_id FK</span><span class="chip">specialty</span><span class="chip">state</span><span class="chip">county</span><span class="chip">lat</span><span class="chip">lon</span><span class="chip">effectiveness</span><span class="chip">efficiency</span><span class="chip">npi</span><span class="chip">location_confidence</span>
+        </cols></details></div>
+      <div class="card"><h3>members <span class="count">2,166,060</span></h3>
+        <p class="desc">One row per member location. The access side of every coverage test.</p>
+        <details><summary>columns</summary><cols>
+          <span class="chip pk">id PK</span><span class="chip">state</span><span class="chip">county</span><span class="chip">lat</span><span class="chip">lon</span>
+        </cols></details></div>
+      <div class="card"><h3>cells <span class="count">25,136</span></h3>
+        <p class="desc">The threshold map: the access standard per state, county and specialty.</p>
+        <details><summary>columns</summary><cols>
+          <span class="chip pk">(state, county, specialty) PK</span><span class="chip">radius_mi</span>
+        </cols></details></div>
+      <div class="card"><h3>counties <span class="count">3,142</span></h3>
+        <p class="desc">County → county-type map (v10): urban / suburban / rural. Drives the per-county-type radius rule.</p>
+        <details><summary>columns</summary><cols>
+          <span class="chip pk">(state, county) PK</span><span class="chip">county_type</span>
+        </cols></details></div>
+      <div class="card"><h3>weights <span class="count">2</span></h3>
+        <p class="desc">Global metric weights. Currently effectiveness 0.0, efficiency 0.0 — per-network objectives live in networks.weights JSON.</p>
+        <details><summary>columns</summary><cols>
+          <span class="chip pk">metric PK</span><span class="chip">value</span>
+        </cols></details></div>
+      <div class="card"><h3>roster <span class="count">2 rows</span></h3>
+        <p class="desc">The payer's contracted entities, per session. Currently empty.</p>
+        <details><summary>columns</summary><cols>
+          <span class="chip pk">(entity_id, session) PK</span><span class="chip fk">entity_id FK</span><span class="chip">role</span>
+        </cols></details></div>
+    </div>
+
+    <div class="group-label">App-state tables — networks, scores, history</div>
+    <div class="grid g3">
+      <div class="card"><h3>networks <span class="count">5 rows</span></h3>
+        <p class="desc">Saved networks. A network defines geography (states + counties), specialties, LOBs, weights and radius mode.</p>
+        <details><summary>columns</summary><cols>
+          <span class="chip pk">id PK</span><span class="chip">name</span><span class="chip">state (derived)</span><span class="chip">states (authoritative JSON)</span><span class="chip">counties (bare lowercase, v9)</span><span class="chip">specialties</span><span class="chip">lobs</span><span class="chip">suite_weight</span><span class="chip">weights JSON</span><span class="chip">radius_mode</span><span class="chip">radius_mi</span><span class="chip">radii JSON</span>
+        </cols></details></div>
+      <div class="card"><h3>network_entities <span class="count">20 rows</span></h3>
+        <p class="desc">Entities contracted INTO one network — a slice of the roster.</p>
+        <details><summary>columns</summary><cols>
+          <span class="chip pk">(network_id, entity_id) PK</span><span class="chip">added_at</span>
+        </cols></details></div>
+      <div class="card"><h3>network_scores <span class="count">5 rows</span></h3>
+        <p class="desc">One stored score per network. Computed on demand, never on every page load. membership_hash lets the UI flag staleness.</p>
+        <details><summary>columns</summary><cols>
+          <span class="chip pk">network_id PK</span><span class="chip">scored_at</span><span class="chip">membership_hash</span><span class="chip">adequacy</span><span class="chip">access</span><span class="chip">weighted</span><span class="chip">radius_mode</span><span class="chip">detail</span>
+        </cols></details></div>
+      <div class="card"><h3>network_entity_service <span class="count">20 rows</span></h3>
+        <p class="desc">Per-entity service facts inside one network (v8), stored with id sets so the UI unions across networks without double-counting.</p>
+        <details><summary>columns</summary><cols>
+          <span class="chip pk">(network_id, entity_id) PK</span><span class="chip">servicing_providers</span><span class="chip">members_served</span><span class="chip">members_total</span><span class="chip">detail</span><span class="chip">membership_hash</span>
+        </cols></details></div>
+      <div class="card"><h3>runs <span class="count zero">0 rows</span></h3>
+        <p class="desc">Optimizer run history.</p>
+        <details><summary>columns</summary><cols>
+          <span class="chip pk">id PK</span><span class="chip">config</span><span class="chip">score</span><span class="chip">created_at</span>
+        </cols></details></div>
+      <div class="card"><h3>build_info <span class="count">14 keys</span></h3>
+        <p class="desc">Key/value store: fingerprint, built_at, source, schema_version.</p>
+        <details><summary>keys</summary><cols>
+          <span class="chip pk">key PK</span><span class="chip">fingerprint</span><span class="chip">built_at</span><span class="chip">source</span><span class="chip">schema_version</span>
+        </cols></details></div>
+    </div>
+
+    <div class="callout">
+      <b>Current state (2026-12-07):</b> 5 saved networks (MI · IN · TX · CA · FL test networks), a
+      contracted roster and stored scores. The app resolves its scope from the networks table — the
+      union of saved networks — at startup.
+    </div>
+  </div>
+</section>
+
+<!-- ============ 2 · STARTUP ============ -->
+<section id="startup">
+  <h2><span class="num">2</span>Startup path — step by step</h2>
+  <p class="sec-sub">From the cron watchdog to a listening server. Nothing but the metric weights loads up front.</p>
+
+  <div class="panel">
+    <ol class="steps">
+      <li class="step"><span class="dot">1</span>
+        <span class="who">cron watchdog</span>
+        <div class="what">A no_agent cron job probes <code>http://127.0.0.1:8797/</code> every tick. Silent when healthy.</div></li>
+      <li class="step"><span class="dot">2</span>
+        <span class="who">keepalive script</span>
+        <div class="what">If the probe fails, spawn <code>scripts/serve_lan.sh</code> detached (<code>start_new_session</code>) so the server outlives the cron tick. It checks <code>pgrep -f "roster_optimizer --web"</code> first so instances do not stack.</div></li>
+      <li class="step"><span class="dot">3</span>
+        <span class="who">serve_lan.sh</span>
+        <div class="what">Runs <code>.venv/bin/python -m roster_optimizer --web --web-host 0.0.0.0 --web-port 8797 --db data/roster_real.db --force-scope</code>. No geography argument is passed; <code>--force-scope</code>
+        bypasses the startup work budget, which does not apply to web mode (per-network scoring).</div></li>
+      <li class="step"><span class="dot">4</span>
+        <span class="who">main.py</span>
+        <div class="what">Check the database file exists.</div>
+        <div class="guard">missing file → exit with build instructions.</div></li>
+      <li class="step"><span class="dot">5</span>
+        <span class="who">scope.py</span>
+        <div class="what">Resolve the scope from the networks table — the only source: (a) the union of saved networks; (b) <code>empty_scope()</code> — a sentinel state that never matches, so the app boots with an empty universe instead of loading the whole country.</div>
+        <div class="guard">scope not runnable → exit with its description.</div></li>
+      <li class="step"><span class="dot">6</span>
+        <span class="who">main.py</span>
+        <div class="what">Estimate build work: count coverage haversine pairs (providers × members per cell) from SQL.</div>
+        <div class="guard">above 6,000,000,000 pairs and no <code>--force-scope</code> → refuse to start and print the number.</div></li>
+      <li class="step"><span class="dot">7</span>
+        <span class="who">database.py</span>
+        <div class="what">Load the metric weights (<code>load_weights_from</code>). This is the only dataset the web path loads before serving.</div></li>
+      <li class="step"><span class="dot">8</span>
+        <span class="who">web_app.py</span>
+        <div class="what"><code>run_web_app(None, None, {}, weights, …)</code> — pool, members and thresholds arrive as None or empty. Run <code>create_schema</code> (migrations + county normalization), stamp <code>schema_version</code> into build_info, build <code>_State</code>, start <code>ThreadingHTTPServer</code>, attach one lock, then <code>serve_forever</code>.</div></li>
+    </ol>
+  </div>
+</section>
+
+<!-- ============ 3 · PER REQUEST ============ -->
+<section id="request">
+  <h2><span class="num">3</span>Per request — the database answers everything</h2>
+  <p class="sec-sub">Every listing, contract and LOB edit is a SQLite read or write answered at request time.</p>
+
+  <div class="panel">
+    <div class="lifecycle">
+      <div class="lc"><b>request</b> arrives</div><span class="lc-arrow">→</span>
+      <div class="lc">handler opens its <b>own sqlite3 connection</b></div><span class="lc-arrow">→</span>
+      <div class="lc"><b>one lock</b> serializes all requests</div><span class="lc-arrow">→</span>
+      <div class="lc">read or write the tables</div><span class="lc-arrow">→</span>
+      <div class="lc">connection closes · answer returns</div>
+    </div>
+
+    <div class="group-label">GET endpoints</div>
+    <div class="chips">
+      <span class="chip2 get">/ → app HTML</span>
+      <span class="chip2 get">/api/state</span>
+      <span class="chip2 get">/api/universe?q&amp;specialty&amp;county&amp;state&amp;offset&amp;limit&amp;sort</span>
+      <span class="chip2 get">/api/networks</span>
+      <span class="chip2 get">/api/network_detail?id=</span>
+      <span class="chip2 cache">/assets/geo-figure.json · read once, cached</span>
+      <span class="chip2 cache">/assets/architecture · this page</span>
+    </div>
+
+    <div class="group-label">POST endpoints — writes go straight to SQLite</div>
+    <div class="chips">
+      <span class="chip2 post">membership add / remove</span>
+      <span class="chip2 post">save network</span>
+      <span class="chip2 post">LOB edits</span>
+      <span class="chip2 post">contract edits</span>
+    </div>
+
+    <div class="callout blue">
+      <b>No second copy of the tables.</b> The <code>payer_roster</code> property re-reads the roster table on
+      every access — no working roster, candidate list or scoring window sits in <code>_State</code>. The
+      in-memory caches are derived state only: a small LRU of built engines (plus the scope frames that built
+      them) and a per-network record of the service rows' inputs, so repeated rescores skip load/build and
+      recompute only changed entities. Both are keyed by database-file birthtime + a fresh county-type read,
+      dropped on rebuild or county-type change, never authoritative and never written back.
+    </div>
+  </div>
+</section>
+
+<!-- ============ 4 · SCORING ============ -->
+<section id="scoring">
+  <h2><span class="num">4</span>Scoring — computed on demand, stored with a hash</h2>
+  <p class="sec-sub">A network scores against its own data load. Page loads never trigger a rescore.</p>
+
+  <div class="panel">
+    <div class="flow">
+      <div class="fnode warn"><b>membership or objective changes</b><span>entity added/removed · weights · radius mode</span></div>
+      <div class="farrow">→</div>
+      <div class="fnode"><b>_score_network</b><span>loads the network's own rows: scoped pool, members, thresholds</span></div>
+      <div class="farrow">→</div>
+      <div class="fnode"><b>NativeEngine</b><span>built from the network's data load only</span></div>
+      <div class="farrow">→</div>
+      <div class="fnode hot"><b>network_scores</b><span>adequacy · access · weighted + membership_hash + scored_at</span></div>
+    </div>
+    <div style="height:14px"></div>
+    <div class="flow">
+      <div class="fnode"><b>page load</b><span>compare stored hash vs current membership, radius and objective</span></div>
+      <div class="farrow">→</div>
+      <div class="fnode hot"><b>match</b><span>serve the stored score</span></div>
+      <div class="farrow">/</div>
+      <div class="fnode warn"><b>mismatch</b><span>flag stale — rescore only on an explicit request</span></div>
+    </div>
+    <div class="callout green">
+      Staleness keys on three things: <b>membership</b>, <b>radius</b>, <b>objective</b>.
+      The native engine runs only inside <code>_score_network</code>. A small LRU may hold built engines so
+      repeated rescores skip load and build — keyed by database-file birthtime + a fresh county-type read,
+      dropped on rebuild or county-type change; membership and weight edits apply to the cached engine in
+      place, and score writes never invalidate it.
+    </div>
+  </div>
+</section>
+
+<!-- ============ 5 · CLI ============ -->
+<section id="cli">
+  <h2><span class="num">5</span>CLI contrast — the only in-memory path</h2>
+  <p class="sec-sub">Without <code>--web</code>, main.py loads the full dataset into pandas and runs the optimizer.</p>
+
+  <div class="panel">
+    <div class="flow">
+      <div class="fnode"><b>load_all(db, scope)</b><span>pool · members · thresholds · initial_roster as pandas frames</span></div>
+      <div class="farrow">→</div>
+      <div class="fnode"><b>entity-size filters</b><span>min/max providers per entity</span></div>
+      <div class="farrow">→</div>
+      <div class="fnode"><b>NativeEngine(members, pool, thresholds)</b><span>required — exits with build instructions if absent</span></div>
+      <div class="farrow">→</div>
+      <div class="fnode"><b>RosterOptimizer.optimize()</b><span>two-phase local search</span></div>
+      <div class="farrow">→</div>
+      <div class="fnode hot"><b>JSON result</b><span>score · roster entities · entities added/swapped</span></div>
+    </div>
+    <div class="callout">
+      <b>DO NOT</b> expect the web UI to behave like this path. The web UI loads nothing at startup;
+      the CLI path is the only place the dataset sits in memory.
+    </div>
+  </div>
+</section>
+
+<footer>
+  <div class="toolbar" style="margin-bottom:12px">
+    <button onclick="document.querySelectorAll('details').forEach(d=>d.open=true)">Expand all columns</button>
+    <button onclick="document.querySelectorAll('details').forEach(d=>d.open=false)">Collapse all</button>
+  </div>
+  Sources: <span class="src">src/roster_optimizer/database.py · schema.py · scope.py · main.py · web_app.py ·
+  scripts/serve_lan.sh · ~/.hermes/scripts/roster-optimizer-keepalive.sh</span><br>
+  Counts are a snapshot of data/roster_real.db taken 2026-12-07. The page is a fixed-name docs asset:
+  the route never takes a filename from the request.
+</footer>
+
+</div>
+</body>
+</html>
