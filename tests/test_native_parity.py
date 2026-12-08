@@ -4,7 +4,7 @@
 Builds the synthetic dataset, adds the same entity set to both paths, and
 compares coverage, distance, and the full weighted objective (the engine owns
 the weighted formula authoritatively; scoring.weighted_score() is the parity
-reference). Expected difference: < 0.5 percentage points absolute (same
+reference). S8 declared tolerance: <= 0.01 percentage points absolute (same
 haversine math, fp noise only).
 """
 
@@ -122,9 +122,11 @@ def _run(repo: Path, db: Path) -> int:
     cand_diff = abs(native_cand - ref_cand)
     print(f"Candidate weighted: native {native_cand:.4f}%  ref {ref_cand:.4f}%  diff {cand_diff:.4f} pt")
 
-    passed = (diff < 0.5 and native_delta > 0 and dist_diff < 0.5
-              and native_dist_delta >= -0.5
-              and wdiff_ref < 0.5 and wdiff_native < 0.5 and cand_diff < 0.5)
+    # S8 declared tolerance: 0.01 percentage points on every scalar.
+    passed = (diff <= 0.01 and native_delta > 0 and dist_diff <= 0.01
+              and native_dist_delta >= -0.01
+              and wdiff_ref <= 0.01 and wdiff_native <= 0.01
+              and cand_diff <= 0.01)
     print("PASS" if passed else "FAIL")
     return 0 if passed else 1
 

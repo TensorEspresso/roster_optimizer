@@ -465,6 +465,13 @@ thread/omp/mutex anywhere; `CMakeLists.txt` uses `-O3 -Wall -Wextra`, no `-march
   1.97B trig calcs in 4m07s = **7.96M calcs/s**, and MI ≤ 60 s over 417.8M tests needs only
   **6.96M/s** — so the prune alone clears the Michigan gate, while SE-MI ≤ 15 s needs **13.8M/s**,
   which is what the chord² + AVX2 work is for.
+  **DONE 2026-12-08:** gates green on the real database. Warm switch 0.02 s on both
+  scale networks (< 1 s); SE-MI build 3.0 s (≤ 15 s) and Michigan statewide 3.8 s (≤ 60 s)
+  single-threaded; native parity passes at the declared 0.01 pt tolerance (measured
+  0.0002); reach-pool adequacy ≥ county-scoped adequacy on SE-MI (87.479795 vs
+  87.479795, non-vacuous roster). The PLAN's networks 7/8 fixtures no longer exist in
+  the database; `tests/test_network_scale.py` scores 27 (two counties) and 28 (736
+  cells) as the current extremes.
 - **S9 — threading (last).** `engine.cpp` has no thread/omp/mutex anywhere and `CMakeLists.txt`
   compiles with `-O3 -Wall -Wextra` (no `-march`). Build and scoring loops are parallelizable, but
   only after locality (S2) and incremental state (S3/S4) land — otherwise a parallel speedup masks
