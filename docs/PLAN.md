@@ -2,6 +2,8 @@
 
 **Date:** 2026-12-01 · **Structure:** organized around the app's own shape (§1) — sections, data
 layer, Scoring Engine, Optimization Engine.
+**Updated:** 2026-12-07 — geography-picker references removed with the code (commit 425e30e);
+the networks table is the only scope source.
 **Status:** Data layer DONE on real national data · five sections built and in good shape ·
 **Scoring Engine** correct but not scalable past state scope (work: S1–S9) ·
 **Optimization Engine** add/drop only, LOB-blind (work: O1–O4) · GPU track = separate pillar.
@@ -65,7 +67,7 @@ network-scoped as the roster model lands (O2/U1).
 | Section | What it does today (verified in-app) | What it waits on |
 |---|---|---|
 | **Roster** | Payer-level master: roll-up cards + entity table with LOB badges, inline LOB pill editor (`POST /api/set_lobs`), "X of Y" provider counts (here · total everywhere), **Remove** per row. Add/remove round-trips verified against the payer table, live engine and roll-ups. | O2 (network-scoped view), O3 (cost terms behind "extend") |
-| **Networks** | Network definition: geography picker + county checkbox grid + specialty pills + radius override; two stored networks (fixtures 7 and 8) with LOB overlap calc (`web_app.py:102–118`). | S2 (canonical scope spec), S7 (per-network score views) |
+| **Networks** | Network definition: state→county cascade + specialty chips + radius rule (dataset / per-specialty / global) + objective weights; saved membership and the stored score with staleness flags. The networks table is the app's only scope source. | S2 (canonical scope spec), S7 (per-network score views) |
 | **Optimization** | Headline cards + objectives panel + roster & recommendations (add/remove/set-aside, Δ-vs-current) + optimize/clear/undo + recommended plan (debounced auto-preview + explicit run) + status log. | S1–S7 (scoring speed), O1 (swap ranking), O3 (collective objective) |
 | **Healthcare Universe** | The whole national universe, **un-scoped**: name/state/specialty/county filters with state→county cascade, roll-up, Add/Remove per row, `out_of_scope` marking; no LOBs by design. Sub-second national search (SQLite-direct). | nothing pending |
 | **Documentation** | In-app sub-tabs — **Scoring Engine** (the provider/member journeys, the measured pair-test and byte budget, the instruction/cache/thread plan), **Hardware Stack** (topology, three machines, measured timings, as-of stamp) and **Data Layer** (source pins → builder → schema with real counts). Deep links `/#docs` and `/#docs/scoring`; `/docs` 302s there. | build-out paused by owner 2026-12-01 |
@@ -390,10 +392,11 @@ thread/omp/mutex anywhere; `CMakeLists.txt` uses `-O3 -Wall -Wextra`, no `-march
   only after locality (S2) and incremental state (S3/S4) land — otherwise a parallel speedup masks
   the complexity fix and gets attributed to the wrong change.
 
-*Scope note:* **scope comes from networks**, not from the geography picker. The `networks` row
-(states, counties, specialties, lobs, weights, radius_mode/radius_mi, suite_weight) already *is* a
-scope spec; the picker becomes a wrapper that builds an ad-hoc one. "National" stops being one
-giant scope and becomes many networks — which is what makes the national scope reachable at all.
+*Scope note:* **scope comes from networks** — the networks table is the only scope source (the
+geography picker was dropped 2026-12-02; an ad-hoc geography is a saved network). The `networks`
+row (states, counties, specialties, lobs, weights, radius_mode/radius_mi, suite_weight) already
+*is* a scope spec. "National" stops being one giant scope and becomes many networks — which is
+what makes the national scope reachable at all.
 Fixtures: network **7 "Test MI Comm"** (mi · washtenaw+wayne · cardiology+family med · commercial ·
 4 cells / 10,231 members / 1,755 providers / 817 entities) and network **8 "Test IN Comm"**
 (in · whole state · all 8 specialties · 736 cells / 41,059 members / 13,785 providers /
@@ -434,7 +437,7 @@ an owner decision.
   (quadratic pandas concat per add). Gated by S3/S4 (incremental state) — swap economics are
   meaningless while a remove is a global recompute.
 - **O2 — network-scoped search.** Each network's candidate set and its roster projection
-  (roster ∩ target LOBs); the geography picker becomes an ad-hoc network. Depends on S2/S7 and D2.
+  (roster ∩ target LOBs); an ad-hoc geography is just a saved network. Depends on S2/S7 and D2.
 - **O3 — the collective objective.** `Σ_networks (suite_weight × score) − costs`, with **add /
   extend / remove** as the move set and extension economics as the distinguishing feature: prefer
   amending an already-contracted entity to a new LOB over a fresh contract at comparable marginal
@@ -479,9 +482,11 @@ at michigan scope (4m build, cardiology×washtenaw search, real entity adds move
 the real universe, **Add real entities through the UI**, watch them appear in Roster with LOB
 badges; the roster starts empty and grows through the app.
 
-Geography picker keeps its shape on the real DB: `michigan` = 83 real counties, `se-michigan` =
-real Wayne/Oakland/Macomb; `national` is disabled until S1–S7 land (`geography.py:37` — "needs the
-engine prune + cache work"; the row counts in §3.2 are why full-space bitsets are infeasible).
+The geography presets are gone — `geography.py` was dropped 2026-12-02; an ad-hoc geography is a
+saved network, and the networks table is the only scope source. On the real DB the shapes stay the
+same: a `michigan` network = 83 real counties, `se-michigan` = real Wayne/Oakland/Macomb.
+"National" as one giant scope stays refused until S1–S7 land (the build-work budget; the row
+counts in §3.2 are why full-space bitsets are infeasible).
 
 Measured cost (better than feared): scope engine builds are one-off per scope — SE-Michigan ready
 ~100 s, full Michigan **4m07s** (vs the 25–35 min feared); after that, search/Add/remove are
