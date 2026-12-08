@@ -458,6 +458,15 @@ struct EngineImpl {
         // Removals raise thresholds, which invalidates arrays cached under
         // tighter ones; the per-evaluation reset keeps that safe.
         reset_dist_cache();
+        // Removal also raises m1n, so the carried-over county thresholds are
+        // too low to prune safely: a provider beyond a stale threshold may
+        // still be the new nearest for a member whose m1n rose past it, and
+        // skipping it would leave that member at the placeholder. Placeholder
+        // thresholds disable pruning for this recompute; the resulting
+        // distance arrays are complete, stay valid for any threshold, and
+        // refresh_county_threshold() restores the pruning bounds after.
+        std::fill(county_threshold.begin(), county_threshold.end(),
+                  kPlaceholderDistance);
         recompute_m1n();
         recompute_all_cell_distances();
         refresh_county_threshold();
