@@ -1,0 +1,234 @@
+import sys, os, math
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import s2_toy_compute as T
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+from matplotlib.patches import FancyBboxPatch, FancyArrowPatch, Circle, Ellipse, Rectangle, Wedge
+
+fig = plt.figure(figsize=(16, 12.2), dpi=150)
+fig.patch.set_facecolor("#0f1420")
+ax = fig.add_axes([0, 0, 1, 1]); ax.set_xlim(0, 16); ax.set_ylim(0, 12.2); ax.axis("off")
+
+C_TXT = "#e8ecf4"; C_SUB = "#9aa4b5"; C_EDGE = "#3a465c"; C_PANEL = "#141a28"
+C_ACC = "#4fc3f7"; C_WARN = "#e8a33d"; C_BAD = "#e05c5c"; C_OK = "#57c785"
+ENT_COL = {"A": C_OK, "B": C_WARN, "C": C_BAD}
+COUNTY_POS = {"wayne": (0.16, 0.52), "washtenaw": (0.50, 0.62), "oakland": (0.84, 0.38)}
+C_POS = (0.96, 0.06)
+S = 0.048          # inches per mile, for true-scale member and provider dots
+
+ax.text(8, 11.85, "S2 · Step by step, drawn — the toy network A · B · C", ha="center",
+        fontsize=16, fontweight="bold", color=C_TXT)
+ax.text(8, 11.52, "Three entities: A has 2 providers in wayne · B has 1 provider in washtenaw · C has 1 provider far from every county. 15 members, bucketed by county.",
+        ha="center", fontsize=8.8, color=C_SUB)
+
+ROWS = [(7.05, 11.3), (3.35, 6.75), (0.35, 3.05)]
+COLS = [(0.4, 7.7), (8.3, 15.6)]
+
+def panel(col, row, title):
+    x0, x1 = COLS[col]; y0, y1 = ROWS[row]
+    ax.add_patch(FancyBboxPatch((x0, y0), x1 - x0, y1 - y0,
+                 boxstyle="round,pad=0.05,rounding_size=0.10",
+                 linewidth=1.4, facecolor=C_PANEL, edgecolor=C_EDGE))
+    ax.text(x0 + 0.25, y1 - 0.32, title, ha="left", fontsize=9.6, fontweight="bold", color=C_TXT)
+    return x0, y0, x1, y1
+
+def map_area(x0, y0, x1, y1, top_pad):
+    mx0, mx1 = x0 + 0.25, x1 - 0.25
+    my0, my1 = y0 + top_pad, y1 - 0.55
+    return mx0, my0, mx1 - mx0, my1 - my0
+
+def pos(mx0, my0, mw, mh, uv):
+    return mx0 + uv[0] * mw, my0 + uv[1] * mh
+
+def county_blob(mx0, my0, mw, mh, c, face="#1d2a3d", edge="#2c3c55"):
+    cx, cy = pos(mx0, my0, mw, mh, COUNTY_POS[c])
+    ax.add_patch(Ellipse((cx, cy), 1.15, 0.85, facecolor=face, edgecolor=edge, linewidth=1.2))
+    ax.plot([cx], [cy], marker="*", ms=8, color=C_SUB)
+    ax.text(cx, cy + 0.52, c, ha="center", fontsize=8.0, color=C_TXT)
+
+def members_dots(mx0, my0, mw, mh, c):
+    cx, cy = pos(mx0, my0, mw, mh, COUNTY_POS[c])
+    for (la, lo) in T.members[c]:
+        dx = (lo - T.CENT[c][1]) * 69.0 * math.cos(math.radians(T.CENT[c][0])) * S
+        dy = (la - T.CENT[c][0]) * 69.0 * S
+        ax.plot([cx + dx], [cy + dy], "o", ms=4.2, color=C_ACC, alpha=0.9)
+
+def providers_dots(mx0, my0, mw, mh, crossed=None):
+    for name, ps in T.PROV.items():
+        col = ENT_COL[name]
+        if name == "C":
+            xs = [pos(mx0, my0, mw, mh, C_POS)]
+        else:
+            cc = "wayne" if name == "A" else "washtenaw"
+            cx, cy = pos(mx0, my0, mw, mh, COUNTY_POS[cc])
+            xs = []
+            for pp in ps:
+                dx = (pp[1] - T.CENT[cc][1]) * 69.0 * math.cos(math.radians(T.CENT[cc][0])) * S
+                dy = (pp[0] - T.CENT[cc][0]) * 69.0 * S
+                xs.append((cx + dx, cy + dy))
+        for (x, y) in xs:
+            ax.plot([x], [y], "o", ms=8.5, color=col, zorder=5)
+            if crossed and name in crossed:
+                ax.plot([x - 0.09, x + 0.09], [y - 0.09, y + 0.09], "-", color=C_BAD, lw=2, zorder=6)
+                ax.plot([x - 0.09, x + 0.09], [y + 0.09, y - 0.09], "-", color=C_BAD, lw=2, zorder=6)
+
+def chip(x, y, text, col, w=None):
+    w = w or (0.10 + 0.062 * len(text))
+    ax.add_patch(FancyBboxPatch((x, y), w, 0.30, boxstyle="round,pad=0.02,rounding_size=0.08",
+                 linewidth=1.3, facecolor="#101623", edgecolor=col))
+    ax.text(x + w / 2, y + 0.15, text, ha="center", va="center", fontsize=7.6, color=col)
+    return w
+
+# ============ P1: the world ============
+x0, y0, x1, y1 = panel(0, 0, "Step 1 · the world as saved — who A, B, C are")
+mx0, my0, mw, mh = map_area(x0, y0, x1, y1, 0.95)
+for c in T.CENT: county_blob(mx0, my0, mw, mh, c); members_dots(mx0, my0, mw, mh, c)
+providers_dots(mx0, my0, mw, mh)
+ax.text(pos(mx0, my0, mw, mh, (COUNTY_POS["wayne"][0] - 0.13, COUNTY_POS["wayne"][1] + 0.16))[0],
+        pos(mx0, my0, mw, mh, (0, 0))[1] + COUNTY_POS["wayne"][1] * mh + 0.62,
+        "A", fontsize=9, fontweight="bold", color=C_OK)
+ax.text(pos(mx0, my0, mw, mh, (0, 0))[0] + COUNTY_POS["washtenaw"][0] * mw + 0.62,
+        pos(mx0, my0, mw, mh, (0, 0))[1] + COUNTY_POS["washtenaw"][1] * mh + 0.10,
+        "B", fontsize=9, fontweight="bold", color=C_WARN)
+ax.text(pos(mx0, my0, mw, mh, (0, 0))[0] + C_POS[0] * mw - 0.10,
+        pos(mx0, my0, mw, mh, (0, 0))[1] + C_POS[1] * mh + 0.16,
+        "C", fontsize=9, fontweight="bold", color=C_BAD)
+cy = y0 + 0.50
+chip(x0 + 0.25, cy, "A · 2 providers · in wayne", C_OK)
+chip(x0 + 0.25 + 2.35, cy, "B · 1 provider · in washtenaw", C_WARN)
+chip(x0 + 0.25 + 4.70, cy, "C · 1 provider · far out", C_BAD)
+ax.text(x0 + 0.25, y0 + 0.16, "Blue dots = 15 members, bucketed by county (wayne 6 · washtenaw 4 · oakland 5). ★ = county centroid.",
+        fontsize=7.4, color=C_SUB, style="italic")
+
+# ============ P2: spec card ============
+x0, y0, x1, y1 = panel(1, 0, "Step 2 · row → canonical spec → hash")
+def card(cy, title, lines, col):
+    ax.add_patch(FancyBboxPatch((x0 + 0.3, cy - 1.15), x1 - x0 - 0.6, 1.15,
+                 boxstyle="round,pad=0.03,rounding_size=0.08", linewidth=1.3,
+                 facecolor="#101623", edgecolor=col))
+    ax.text(x0 + 0.5, cy - 0.22, title, fontsize=8.6, fontweight="bold", color=col)
+    for i, ln in enumerate(lines):
+        ax.text(x0 + 0.5, cy - 0.52 - i * 0.26, ln, fontsize=7.6, color=C_TXT, family="monospace")
+card(y1 - 0.55, "networks row (as stored)", [
+    'states ["mi"]  counties ["wayne","washtenaw","oakland"]',
+    'specialties ["cardiology"]  radius_mode global  radius_mi 15.0'], C_WARN)
+ax.add_patch(FancyArrowPatch(((x0 + x1) / 2, y1 - 1.75), ((x0 + x1) / 2, y1 - 2.05),
+             arrowstyle="-|>", mutation_scale=13, linewidth=1.5, color=C_EDGE))
+card(y1 - 2.05, f"NetworkSpec → hash {T.h}", [
+    'states {mi}  counties {oakland, wayne, washtenaw}',
+    'specialties {cardiology}  radius_mi 15.0  radii {}'], C_OK)
+ax.text(x0 + 0.3, y0 + 0.20, "scope.network_scope_spec → scope_hash (scope.py). D2 made one spelling authoritative.",
+        fontsize=7.4, color=C_SUB, style="italic")
+
+# ============ P3: reach map ============
+x0, y0, x1, y1 = panel(0, 1, "Step 3 · reach prune — rings r and r + ρ around each centroid")
+mx0, my0, mw, mh = map_area(x0, y0, x1, y1, 0.95)
+for c in T.CENT:
+    cx, cy = pos(mx0, my0, mw, mh, COUNTY_POS[c])
+    ax.plot([cx], [cy], marker="*", ms=8, color=C_SUB)
+    ax.text(cx, cy + 0.52, c, ha="center", fontsize=8.0, color=C_TXT)
+    members_dots(mx0, my0, mw, mh, c)
+    ax.add_patch(Circle((cx, cy), T.rho[c] * S, fill=False, edgecolor=C_ACC, linewidth=1.5))
+    ax.add_patch(Circle((cx, cy), T.R_MI * S, fill=False, edgecolor=C_OK, linewidth=1.4))
+    ax.add_patch(Circle((cx, cy), (T.R_MI + T.rho[c]) * S, fill=False, edgecolor=C_WARN, linewidth=1.2, linestyle="--"))
+providers_dots(mx0, my0, mw, mh, crossed={"C"})
+cx, cy = pos(mx0, my0, mw, mh, COUNTY_POS["wayne"])
+ax.annotate("ρ = 5.2 mi", xy=(cx - T.rho["wayne"] * S * 0.71, cy - T.rho["wayne"] * S * 0.71),
+            xytext=(cx - 1.05, cy - 0.70), fontsize=7.4, color=C_ACC,
+            arrowprops=dict(arrowstyle="->", color=C_ACC, lw=1.0))
+ax.text(cx + 0.80, cy - 0.78, "r = 15 mi", fontsize=7.4, color=C_OK)
+ax.text(cx - 0.35, cy + 1.02, "r + ρ ≈ 20.2 mi", fontsize=7.4, color=C_WARN)
+cy = y0 + 0.46
+chip(x0 + 0.25, cy, "A → {wayne}", C_OK)
+chip(x0 + 2.10, cy, "B → {washtenaw}", C_WARN)
+chip(x0 + 4.30, cy, "C → { }  62 mi > 15 + ρ", C_BAD, w=2.6)
+ax.text(x0 + 0.25, y0 + 0.28, "ρ = radius to the farthest member of the county bucket (metric ball), set once per county at build.",
+        fontsize=7.4, color=C_SUB, style="italic")
+ax.text(x0 + 0.25, y0 + 0.06, "A provider outside r + ρ of a centroid can cover no member there — the triangle inequality makes the discard exact.",
+        fontsize=7.4, color=C_SUB, style="italic")
+
+# ============ P4: masks ============
+x0, y0, x1, y1 = panel(1, 1, "Step 4 · coverage masks — county-local bits vs full space")
+bw, bh = 0.42, 0.30
+ry = y1 - 0.85
+for c, n in [("wayne", 6), ("washtenaw", 4), ("oakland", 5)]:
+    ax.text(x0 + 0.3, ry + 0.02, c, fontsize=8.0, color=C_TXT)
+    for i in range(n):
+        set_bit = (T.masks[c] >> i) & 1
+        ax.add_patch(Rectangle((x0 + 1.75 + i * (bw + 0.06), ry), bw, bh,
+                     facecolor=C_OK if set_bit else "#232c3d",
+                     edgecolor=C_OK if set_bit else C_EDGE, linewidth=1.1))
+        ax.text(x0 + 1.75 + i * (bw + 0.06) + bw / 2, ry - 0.16, f"m{i}", ha="center",
+                fontsize=6.6, color=C_SUB)
+    ax.text(x0 + 1.75 + n * (bw + 0.06) + 0.12, ry + 0.02,
+            f"{n} bits · {bin(T.masks[c]).count('1')}/{n} covered", fontsize=7.6, color=C_SUB)
+    ry -= 0.62
+ry -= 0.15
+ax.text(x0 + 0.3, ry + 0.02, "full space", fontsize=8.0, color=C_BAD)
+for i in range(15):
+    in_wayne = i < 6
+    set_bit = in_wayne and ((T.masks["wayne"] >> i) & 1)
+    ax.add_patch(Rectangle((x0 + 1.75 + i * (bw * 0.45 + 0.05), ry), bw * 0.45, bh,
+                 facecolor=C_OK if set_bit else ("#3a1f27" if in_wayne else "#232c3d"),
+                 edgecolor=C_EDGE, linewidth=1.0))
+ax.text(x0 + 1.75 + 15 * (bw * 0.45 + 0.05) + 0.12, ry + 0.02, "15 bits · 9 never set",
+        fontsize=7.6, color=C_BAD)
+ax.text(x0 + 0.3, y0 + 0.20, "Green = covered member bit. County-local width = that county's members; full space pays for every member of the scope.",
+        fontsize=7.4, color=C_SUB, style="italic")
+
+# ============ P5: pair geometry ============
+x0, y0, x1, y1 = panel(0, 2, "Step 5 · the pair test, drawn — p · m against the constant")
+ccx, ccy = x0 + 1.7, (y0 + y1) / 2 - 0.15
+cr = 1.05
+ax.add_patch(Circle((ccx, ccy), cr, fill=False, edgecolor=C_EDGE, linewidth=1.3))
+ang_p, ang_m = 68, 44   # exaggerated apart so the angle is visible
+pv = (ccx + cr * math.cos(math.radians(ang_p)), ccy + cr * math.sin(math.radians(ang_p)))
+mv = (ccx + cr * math.cos(math.radians(ang_m)), ccy + cr * math.sin(math.radians(ang_m)))
+ax.add_patch(FancyArrowPatch((ccx, ccy), pv, arrowstyle="-|>", mutation_scale=13,
+             linewidth=2.0, color=C_OK))
+ax.add_patch(FancyArrowPatch((ccx, ccy), mv, arrowstyle="-|>", mutation_scale=13,
+             linewidth=2.0, color=C_ACC))
+ax.plot([pv[0], mv[0]], [pv[1], mv[1]], color=C_WARN, lw=1.4, linestyle="--")
+ax.text(pv[0] + 0.10, pv[1] + 0.08, "p (provider)", fontsize=7.8, color=C_OK)
+ax.text(mv[0] + 0.10, mv[1] - 0.14, "m (member)", fontsize=7.8, color=C_ACC)
+ax.text(ccx + 0.55, ccy + 0.62, "θ", fontsize=9, color=C_WARN)
+ax.text(ccx, ccy - cr - 0.30, "angle exaggerated ×5 so it is visible", fontsize=7.0,
+        color=C_SUB, ha="center", style="italic")
+nx = x0 + 3.3
+rows = [
+    (f"pair: A1 × m{T.cov[T.j]},  d = {T.d_pair:.1f} mi", C_TXT),
+    ("p ← provider lat/lon, once at build:", C_WARN),
+    ("p = (sinφcosλ, sinφsinλ, cosφ)", C_WARN),
+    (f"p·m = {T.dot:.6f}", C_TXT),
+    (f"1 − p·m = {T.slack:.3e}  vs  {T.slack_const:.3e}", C_OK),
+    ("→ covered; haversine agrees", C_OK),
+]
+yy = y1 - 0.70
+for txt, col in rows:
+    ax.text(nx, yy, txt, fontsize=7.9, color=col)
+    yy -= 0.33
+ax.text(x0 + 0.3, y0 + 0.12, "covered ⟺ the chord slack is under the cell's constant. One dot product per pair, no trig.",
+        fontsize=7.4, color=C_SUB, style="italic")
+
+# ============ P6: score bars ============
+x0, y0, x1, y1 = panel(1, 2, "Step 6 · scores out the door — unchanged by S2")
+groups = [("wayne", T.adeq["wayne"] * 100, T.acc_cell["wayne"]),
+          ("washtenaw", T.adeq["washtenaw"] * 100, T.acc_cell["washtenaw"]),
+          ("oakland", T.adeq["oakland"] * 100, T.acc_cell["oakland"]),
+          ("network", T.net_adeq, T.net_acc)]
+bx0 = x0 + 1.55; bar_w = 4.6
+chip(x0 + 0.3, y1 - 0.68, "adequacy %", C_OK, w=1.3)
+chip(x0 + 1.75, y1 - 0.68, "access / 100", C_ACC, w=1.5)
+yy = y1 - 1.05
+for name, a, acc in groups:
+    ax.text(x0 + 0.3, yy + 0.20, name, fontsize=8.0, color=C_TXT)
+    ax.add_patch(Rectangle((bx0, yy + 0.24), bar_w * a / 100, 0.16, facecolor=C_OK, edgecolor="none"))
+    ax.add_patch(Rectangle((bx0, yy), bar_w * acc / 100, 0.16, facecolor=C_ACC, edgecolor="none"))
+    ax.text(bx0 + bar_w * a / 100 + 0.10, yy + 0.30, f"{a:.1f}", fontsize=7.4, color=C_OK)
+    ax.text(bx0 + bar_w * acc / 100 + 0.10, yy + 0.06, f"{acc:.1f}", fontsize=7.4, color=C_ACC)
+    yy -= 0.48
+
+plt.savefig(os.path.join(HERE, "s2_visual_walkthrough.png"), facecolor=fig.get_facecolor(), bbox_inches="tight")
+print("saved")
