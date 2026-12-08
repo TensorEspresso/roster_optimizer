@@ -18,10 +18,12 @@ COUNTY_POS = {"wayne": (0.16, 0.52), "washtenaw": (0.50, 0.62), "oakland": (0.84
 C_POS = (0.96, 0.06)
 S = 0.048          # inches per mile, for true-scale member and provider dots
 
-ax.text(8, 11.85, "S2 · Step by step, drawn — the toy network A · B · C", ha="center",
+ax.text(8, 11.85, "Scoring engine · step by step, drawn — the toy network A · B · C", ha="center",
         fontsize=16, fontweight="bold", color=C_TXT)
 ax.text(8, 11.52, "Three entities: A has 2 providers in wayne · B has 1 provider in washtenaw · C has 1 provider far from every county. 15 members, bucketed by county.",
         ha="center", fontsize=8.8, color=C_SUB)
+ax.text(8, 0.14, "Touchpoints: p2 → S2 canonical spec · p3 → S2 reach prune · p4 → S2 county-local masks · p5 → S2 squared-chord pair test · p6 → S1 names + S4 ramp · incremental add/remove = S3/S4, not drawn",
+        ha="center", fontsize=7.4, color=C_SUB)
 
 ROWS = [(7.05, 11.3), (3.35, 6.75), (0.35, 3.05)]
 COLS = [(0.4, 7.7), (8.3, 15.6)]
@@ -221,14 +223,18 @@ groups = [("wayne", T.adeq["wayne"] * 100, T.acc_cell["wayne"]),
 bx0 = x0 + 1.55; bar_w = 4.6
 chip(x0 + 0.3, y1 - 0.68, "adequacy %", C_OK, w=1.3)
 chip(x0 + 1.75, y1 - 0.68, "access / 100", C_ACC, w=1.5)
-yy = y1 - 1.05
+yy = y1 - 1.00
 for name, a, acc in groups:
     ax.text(x0 + 0.3, yy + 0.20, name, fontsize=8.0, color=C_TXT)
     ax.add_patch(Rectangle((bx0, yy + 0.24), bar_w * a / 100, 0.16, facecolor=C_OK, edgecolor="none"))
     ax.add_patch(Rectangle((bx0, yy), bar_w * acc / 100, 0.16, facecolor=C_ACC, edgecolor="none"))
     ax.text(bx0 + bar_w * a / 100 + 0.10, yy + 0.30, f"{a:.1f}", fontsize=7.4, color=C_OK)
     ax.text(bx0 + bar_w * acc / 100 + 0.10, yy + 0.06, f"{acc:.1f}", fontsize=7.4, color=C_ACC)
-    yy -= 0.48
+    yy -= 0.44
+ax.text(x0 + 0.3, y0 + 0.30, "adequacy(cell) = 100 × covered / total — covered = nearest specialty provider within r",
+        fontsize=7.2, color=C_OK, style="italic")
+ax.text(x0 + 0.3, y0 + 0.12, "access(cell) = 100 × mean over members of max(0, 1 − d/r) · network = mean over cells",
+        fontsize=7.2, color=C_ACC, style="italic")
 
-plt.savefig(os.path.join(HERE, "s2_visual_walkthrough.png"), facecolor=fig.get_facecolor(), bbox_inches="tight")
+plt.savefig(os.path.join(HERE, "scoring_engine_walkthrough.png"), facecolor=fig.get_facecolor(), bbox_inches="tight")
 print("saved")
