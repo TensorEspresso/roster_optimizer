@@ -228,7 +228,11 @@ yy = y1 - 0.75
 for txt, col in rows:
     ax.text(nx, yy, txt, fontsize=7.9, color=col)
     yy -= 0.16
-ax.text(x0 + 0.3, y0 + 0.06, "small angles: slack ≈ θ²/2 ≈ (d/R)²/2 and const ≈ (r/R)²/2 — the test is d² ≤ r² on the sphere: exact, one dot product per pair, no trig",
+ax.text(x0 + 0.3, y0 + 0.30, "Unit vector: a point's direction as an arrow of length 1 from the Earth's center; length 1 makes p·m exactly cos θ.",
+        fontsize=7.4, color=C_SUB, style="italic")
+ax.text(x0 + 0.3, y0 + 0.16, "Why it helps: built once per point; each pair test is 3 multiplies + 2 adds + 1 compare on cached vectors — no trig per pair.",
+        fontsize=7.4, color=C_SUB, style="italic")
+ax.text(x0 + 0.3, y0 + 0.02, "Small angles: slack ≈ θ²/2 ≈ (d/R)²/2 and const ≈ (r/R)²/2 — the test is d² ≤ r² on the sphere: exact, no trig.",
         fontsize=7.4, color=C_SUB, style="italic")
 
 # ============ P6: score bars ============
