@@ -655,6 +655,14 @@ def _entity_service(pool, members, thresholds, memberships, budget=_SERVICE_PAIR
 _ENGINE_CACHE_MAX = 3
 _engine_cache: OrderedDict = OrderedDict()
 _engine_cache_lock = threading.Lock()
+# Per-network service-row validity record: the inputs key at the last service
+# compute (the same components as the engine cache key) plus the roster it
+# covered ({name: entity_id}). An entity's service row depends only on that
+# entity's providers, the members and the radius rule — never on the rest of
+# the roster — so when the key is unchanged a rescore recomputes only the row
+# of each entity that joined and drops the rows of the entities that left.
+# Derived state: in memory, cleared on restart, serialized by app_lock.
+_service_state: dict[int, dict] = {}
 
 
 def _db_fingerprint(db_path) -> tuple | None:
@@ -833,6 +841,7 @@ def _score_network(db_path, network_id: int) -> dict:
     conn = sqlite3.connect(str(db_path))
     try:
         ids = sorted(int(r[0]) for r in mine)
+        membership_hash = _membership_hash(",".join(str(i) for i in ids))
         if added == 0:
             # nothing in the network: no score to store, so the UI keeps saying
             # "not scored - add entities" instead of showing 0.00 as if it were a result
@@ -842,20 +851,49 @@ def _score_network(db_path, network_id: int) -> dict:
                 "INSERT OR REPLACE INTO network_scores (network_id, scored_at, membership_hash, "
                 "entities, provider_rows, members, cells, adequacy, access, weighted, radius_mode, "
                 "radius_text, detail) VALUES (?, datetime('now'), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (int(network_id), _membership_hash(",".join(str(i) for i in ids)), added,
+                (int(network_id), membership_hash, added,
                  out["provider_rows"], out["members"], out["cells"], out["adequacy"], out["access"],
                  out["weighted"], radius["mode"], radius["text"], json.dumps(out)))
-        service = _entity_service(pool, members, thresholds, mine)
-        conn.execute("DELETE FROM network_entity_service WHERE network_id = ?", (int(network_id),))
-        conn.executemany(
-            "INSERT OR REPLACE INTO network_entity_service (network_id, entity_id, scope_rows, "
-            "servicing_providers, members_served, members_total, detail, scored_at, membership_hash) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'), ?)",
-            [(int(network_id), *r, _membership_hash(",".join(str(i) for i in ids)))
-             for r in service["rows"]])
+        # Service rows are per entity: recompute only what changed (see
+        # _service_state above); a full recompute runs whenever the inputs
+        # key differs from the one stored at the last compute.
+        roster_now = {str(r[1]).lower(): int(r[0]) for r in mine if r[1]}
+        prev = _service_state.get(int(network_id))
+        truncated = False
+        if fingerprint is not None and prev is not None and prev["key"] == cache_key:
+            added_names = set(roster_now) - set(prev["roster"])
+            removed_ids = [prev["roster"][n] for n in set(prev["roster"]) - set(roster_now)]
+            if removed_ids:
+                marks = ",".join("?" * len(removed_ids))
+                conn.execute(
+                    f"DELETE FROM network_entity_service WHERE network_id = ? "
+                    f"AND entity_id IN ({marks})", [int(network_id), *removed_ids])
+            subset = [r for r in mine if str(r[1]).lower() in added_names]
+            if subset:
+                service = _entity_service(pool, members, thresholds, subset)
+                truncated = bool(service["truncated"])
+                conn.executemany(
+                    "INSERT OR REPLACE INTO network_entity_service (network_id, entity_id, scope_rows, "
+                    "servicing_providers, members_served, members_total, detail, scored_at, membership_hash) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'), ?)",
+                    [(int(network_id), *r, membership_hash) for r in service["rows"]])
+            conn.execute("UPDATE network_entity_service SET membership_hash = ? WHERE network_id = ?",
+                         (membership_hash, int(network_id)))
+        else:
+            service = _entity_service(pool, members, thresholds, mine)
+            truncated = bool(service["truncated"])
+            conn.execute("DELETE FROM network_entity_service WHERE network_id = ?", (int(network_id),))
+            conn.executemany(
+                "INSERT OR REPLACE INTO network_entity_service (network_id, entity_id, scope_rows, "
+                "servicing_providers, members_served, members_total, detail, scored_at, membership_hash) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'), ?)",
+                [(int(network_id), *r, membership_hash) for r in service["rows"]])
+        _service_state[int(network_id)] = {"key": cache_key, "roster": roster_now}
         conn.commit()
-        out["service_entities"] = len(service["rows"])
-        out["service_truncated"] = bool(service["truncated"])
+        out["service_entities"] = int(conn.execute(
+            "SELECT COUNT(*) FROM network_entity_service WHERE network_id = ?",
+            (int(network_id),)).fetchone()[0])
+        out["service_truncated"] = truncated
     finally:
         conn.close()
     return out
@@ -3476,6 +3514,7 @@ class OptimizerHandler(BaseHTTPRequestHandler):
                     conn.commit()
                 finally:
                     conn.close()
+                _service_state.pop(int(net_id), None)   # its service rows are gone too
                 changed = self._rescope_to_networks("Scope now")
                 state = self.app_state
                 payload = _networks_list(db_path, state.payer_roster)
