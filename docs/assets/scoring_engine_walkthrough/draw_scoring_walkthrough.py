@@ -183,8 +183,10 @@ ax.add_patch(FancyArrowPatch((ccx, ccy), pv, arrowstyle="-|>", mutation_scale=13
 ax.add_patch(FancyArrowPatch((ccx, ccy), mv, arrowstyle="-|>", mutation_scale=13,
              linewidth=2.0, color=C_ACC))
 ax.plot([pv[0], mv[0]], [pv[1], mv[1]], color=C_WARN, lw=1.4, linestyle="--")
-ax.text(pv[0] + 0.10, pv[1] + 0.08, "p (provider)", fontsize=7.8, color=C_OK)
-ax.text(mv[0] + 0.10, mv[1] - 0.14, "m (member)", fontsize=7.8, color=C_ACC)
+ax.text(pv[0] - 0.80, pv[1] + 0.06, "p — provider A1", fontsize=7.8, color=C_OK)
+ax.text(mv[0] - 1.15, mv[1] - 0.25, f"m — member m{T.cov[T.j]}", fontsize=7.8, color=C_ACC)
+cmx, cmy = (pv[0] + mv[0]) / 2, (pv[1] + mv[1]) / 2
+ax.text(cmx + 0.10, cmy + 0.10, "chord", fontsize=7.2, color=C_WARN)
 ax.text(ccx + 0.55, ccy + 0.62, "θ", fontsize=9, color=C_WARN)
 ax.text(ccx, ccy - cr - 0.30, "angle exaggerated ×5 so it is visible", fontsize=7.0,
         color=C_SUB, ha="center", style="italic")
@@ -193,15 +195,17 @@ rows = [
     (f"pair: A1 × m{T.cov[T.j]},  d = {T.d_pair:.1f} mi", C_TXT),
     ("p ← provider lat/lon, once at build:", C_WARN),
     ("p = (sinφcosλ, sinφsinλ, cosφ)", C_WARN),
-    (f"p·m = {T.dot:.6f}", C_TXT),
-    (f"1 − p·m = {T.slack:.3e}  vs  {T.slack_const:.3e}", C_OK),
-    ("→ covered; haversine agrees", C_OK),
+    ("m ← member lat/lon, same transform", C_WARN),
+    (f"p·m = cos θ = {T.dot:.6f}", C_TXT),
+    (f"slack = 1 − p·m = {T.slack:.3e}", C_TXT),
+    (f"constant = 1 − cos(r/R) = {T.slack_const:.3e}", C_TXT),
+    ("slack ≤ constant → covered; haversine agrees", C_OK),
 ]
-yy = y1 - 0.70
+yy = y1 - 0.52
 for txt, col in rows:
     ax.text(nx, yy, txt, fontsize=7.9, color=col)
-    yy -= 0.33
-ax.text(x0 + 0.3, y0 + 0.12, "covered ⟺ the chord slack is under the cell's constant. One dot product per pair, no trig.",
+    yy -= 0.28
+ax.text(x0 + 0.3, y0 + 0.06, "d ≤ r ⟺ θ ≤ r/R ⟺ p·m ≥ cos(r/R) · chord² = 2(1 − p·m): the slack test is the same verdict with no trig at runtime",
         fontsize=7.4, color=C_SUB, style="italic")
 
 # ============ P6: score bars ============
