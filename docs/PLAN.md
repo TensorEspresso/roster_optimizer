@@ -406,8 +406,11 @@ thread/omp/mutex anywhere; `CMakeLists.txt` uses `-O3 -Wall -Wextra`, no `-march
   add/remove and a removal recompute reads cached arrays instead of haversine. Measured:
   remove_one 24.9 s -> 0.006 s (CA), 11.1 s -> 0.006 s (TX), 0.28 s -> 0.001 s (MI); stored
   2-decimal match holds on all five networks; quantization (<= 0.005 mi) left every parity gate
-  inside tolerance. Specialty scoping (member × specialty) still open — it moves every access
-  number and the numpy oracle with it.
+  inside tolerance. Specialty scoping shipped the same day: dist_for is keyed (entity, county,
+  specialty) and loops the specialty bucket; the numpy oracle distance_score caches per-(entity,
+  specialty, county) minima the same way. Access moved monotonically down (MI 13.70 → 5.14,
+  IN 26.05 → 8.79, TX 29.18 → 10.89, CA 52.01 → 25.32, FL 51.64 → 25.42); adequacy unchanged;
+  stored rows re-scored through _score_network and now match the engine on all five networks.
 - **S5 — providers by reach, not county** (§4.2 scoping rule). Land behind a flag; show the score
   move on networks 7 and 8 before it becomes the default.
 - **S6 — cache + retrigger semantics.** `engine/cache/<build_fingerprint>-<scope_hash>.bin`, mmap

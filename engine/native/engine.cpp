@@ -27,6 +27,10 @@
 //     a county: dot(provider_unit, county_centroid_unit) below cos((r+rho)/R)
 //     removes the whole member loop. The kChordBand margin keeps every mask bit
 //     identical to the unpruned gate; reach_prunes counts the skips.
+//   - S4: specialty scoping. dist_for is keyed (entity, county, specialty) and
+//     loops the specialty bucket, so m1n[member][spec] is the min over providers
+//     OF THAT SPECIALTY only — the same gate the coverage masks used since
+//     2026-12-02. Access numbers move with this change; adequacy does not.
 //   - S4: the distance cache is persistent across roster changes. Entries are
 //     uint16 hundredths of a mile, clamped at the county's largest cell
 //     radius; the prune inside dist_for is a roster-independent relevance
@@ -174,6 +178,7 @@ struct EngineImpl {
     mutable std::mutex dist_cache_mutex;
     mutable bool cache_evict = true;
     static const std::vector<uint64_t> kZeroMask;   // cells with specialty < 0
+    static const std::vector<uint16_t> kEmptyDist;  // entities without the specialty
 
     std::vector<bool> in_roster;
     std::vector<bool> aside;
@@ -424,8 +429,13 @@ struct EngineImpl {
     }
 
     // ── per-(entity, county) min distance, materialized on demand ──
-    const std::vector<uint16_t>& dist_for(int ent, int county) const {
-        const uint64_t k = key2(ent, county);
+    const std::vector<uint16_t>& dist_for(int ent, int county, int spec) const {
+        // S4 specialty scoping: the cache key and the provider range both carry
+        // the specialty, so m1n[member][spec] only ever sees providers of that
+        // specialty — the same gate the coverage masks already used.
+        if (spec < 0 || spec >= specialty_count) return kEmptyDist;
+        const uint64_t k = (uint64_t(uint32_t(ent)) << 32 | uint32_t(county))
+                           * uint64_t(specialty_count) + uint32_t(spec);
         {
             std::lock_guard<std::mutex> lk(dist_cache_mutex);
             auto it = dist_cache.find(k);
@@ -440,7 +450,9 @@ struct EngineImpl {
         const double clamp = county_clamp_mi[county];
         const uint16_t seed = uint16_t(int(clamp * DIST_MI_SCALE + 0.5));
         std::vector<uint16_t> d(size_t(to - from), seed);
-        for (int p : providers_of_entity[ent]) {
+        const size_t pso = size_t(ent) * specialty_count + spec;
+        for (size_t pi = prov_spec_off[pso]; pi < prov_spec_off[pso + 1]; ++pi) {
+            const int p = prov_spec_arena[pi];
             if (!provider_relevant(p, county)) continue;
             const double plat = provider_lat[p];
             const double plon = provider_lon[p];
@@ -546,7 +558,7 @@ struct EngineImpl {
                 const int to = county_start[county + 1];
                 for (int s : specs) {
                     for (int ent : roster_by_spec[s]) {
-                        const std::vector<uint16_t>& d = dist_for(ent, county);
+                        const std::vector<uint16_t>& d = dist_for(ent, county, s);
                         for (int i = 0; i < to - from; ++i) {
                             const int m = members_of_county[from + i];
                             const int idx = m1n_index(m, s);
@@ -610,7 +622,7 @@ struct EngineImpl {
                         m1n[m1n_index(members_of_county[i], s)] = kPlaceholderDistance;
                     }
                     for (int ent : roster_by_spec[s]) {
-                        const std::vector<uint16_t>& d = dist_for(ent, k);
+                        const std::vector<uint16_t>& d = dist_for(ent, k, s);
                         for (int i = 0; i < to - from; ++i) {
                             const int m = members_of_county[from + i];
                             const int idx = m1n_index(m, s);
@@ -696,7 +708,7 @@ struct EngineImpl {
             const int county = cell_county[c];
             const int from = county_start[county];
             const int to = county_start[county + 1];
-            const std::vector<uint16_t>& d = dist_for(extra, county);
+            const std::vector<uint16_t>& d = dist_for(extra, county, specialty);
             double capped_sum = 0.0;
             for (int i = 0; i < to - from; ++i) {
                 const int m = members_of_county[from + i];
@@ -776,6 +788,7 @@ struct EngineImpl {
 };
 
 const std::vector<uint64_t> EngineImpl::kZeroMask;
+const std::vector<uint16_t> EngineImpl::kEmptyDist;
 
 }  // namespace
 
@@ -1108,8 +1121,8 @@ void engine_add(Engine* e, int entity_idx) {
                 if (specs.empty()) continue;
                 const int from = p->county_start[county];
                 const int to = p->county_start[county + 1];
-                const std::vector<uint16_t>& d = p->dist_for(entity_idx, county);
                 for (int s : specs) {
+                    const std::vector<uint16_t>& d = p->dist_for(entity_idx, county, s);
                     for (int i = 0; i < to - from; ++i) {
                         const int m = p->members_of_county[from + i];
                         const int idx = p->m1n_index(m, s);

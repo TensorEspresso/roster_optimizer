@@ -213,8 +213,9 @@ def distance_score(members, pool, thresholds, roster):
     Semantics (mirror the native engine): per (state, county, specialty) cell
     with members and radius r (miles):
       each member contributes max(0, 1 − d/r), where d = the member's min
-      distance to any provider of a roster entity serving that specialty
-      (entity-level: the min over all providers of the entity).
+      distance to any provider OF THAT SPECIALTY of a roster entity serving
+      it (specialty-scoped, S4: the min over providers of the entity that
+      carry the cell's specialty — never over all of the entity's providers).
       cell value = 100 × mean contribution; r ≤ 0 or no eligible entity → 0.
     scalar = mean over scored cells. The radius is the normalization bound;
     there is no singleton-roster normalization.
@@ -237,18 +238,29 @@ def distance_score(members, pool, thresholds, roster):
     # dataset-wide worst case is never computed — and never needed.
     placeholder = PLACEHOLDER_DISTANCE
 
-    # dmin[entity][member] = min distance to any provider of the entity
-    dmin = np.full((len(entities), len(members)), placeholder, dtype=np.float64)
-    for e in entities:
-        g = pool[pool["entity"].str.lower() == e]
-        if g.empty:
-            continue
-        lat = g["lat"].to_numpy(dtype=np.float64)
-        lon = g["lon"].to_numpy(dtype=np.float64)
-        d = _haversine_rad(
-            member_lat[:, None], member_lon[:, None], lat[None, :], lon[None, :]
-        ) * EARTH_RADIUS_MI
-        dmin[entity_idx[e]] = d.min(axis=1)
+    # S4 specialty scoping: min distance per (entity, specialty) over the
+    # members of one county, computed lazily and cached. Mirrors the engine's
+    # dist_for(entity, county, specialty); the old entity-level matrix fed
+    # every specialty from all of an entity's providers.
+    dmin_cache: dict = {}
+
+    def dmin_es(e: str, state: str, county: str, spec: str, m_idx):
+        key = (e, state, county, spec)
+        if key in dmin_cache:
+            return dmin_cache[key]
+        g = pool[(pool["entity"].str.lower() == e)
+                 & (pool["specialty"].astype(str).str.lower() == spec)]
+        arr = None
+        if not g.empty:
+            lat = g["lat"].to_numpy(dtype=np.float64)
+            lon = g["lon"].to_numpy(dtype=np.float64)
+            d = _haversine_rad(
+                member_lat[m_idx][:, None], member_lon[m_idx][:, None],
+                lat[None, :], lon[None, :]
+            ) * EARTH_RADIUS_MI
+            arr = d.min(axis=1)
+        dmin_cache[key] = arr
+        return arr
 
     roster_entities = sorted(set(str(e).lower() for e in roster["entity"].astype(str))) if not roster.empty else []
     idx_list = [entity_idx[e] for e in roster_entities if e in entity_idx]
@@ -268,7 +280,9 @@ def distance_score(members, pool, thresholds, roster):
                     continue
                 per_member = np.full(len(m_idx), placeholder, dtype=np.float64)
                 for j in eligible:
-                    per_member = np.minimum(per_member, dmin[j][m_idx])
+                    arr = dmin_es(entities[j], str(state), str(county), spec_key, m_idx)
+                    if arr is not None:
+                        per_member = np.minimum(per_member, arr)
                 capped = np.minimum(per_member, r)
                 vals.append(100.0 * (1.0 - float(capped.mean()) / r))
 

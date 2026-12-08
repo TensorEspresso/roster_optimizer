@@ -3,9 +3,11 @@
 // Design (S2, 2026-12-08): county-local coverage masks, materialized lazily
 // per (entity, cell) into a byte-capped cache; the coverage gate is a
 // squared-chord dot product on build-time unit vectors, with an adequacy_reach
-// prune per county. Distance state is a per-(entity, county) min-distance
-// array, lazy and cached persistently: uint16 hundredths of a mile, clamped at
-// the county's largest cell radius (S4). Scoring = OR of in-roster masks per cell +
+// prune per county. Distance state is a per-(entity, county, specialty) min-
+// distance array, lazy and cached persistently: uint16 hundredths of a mile,
+// clamped at the county's largest cell radius (S4). Specialty scoping:
+// m1n[member][spec] sees only providers of that specialty.
+// Scoring = OR of in-roster masks per cell +
 // popcount (coverage) or running-min + ramp mean (distance).
 // Adequacy (S3): per-cell roster union + uint8 refcounts; score reads cached
 // counts; a candidate adds one popcount of (cand & ~union); add/remove fold
