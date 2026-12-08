@@ -1598,9 +1598,9 @@ function renderDocScoring() {
   S4 += stat(ry + 24, 'adequacy', '70.51', '99.93', '100 × mean of the four shares above');
   S4 += stat(ry + 100, 'raw access', '9.57 mi', '1.79 mi', 'mean distance to the nearest contracted provider');
   S4 += `<text x="${rx}" y="${ry + 190}" style="font-size:10.5px;font-weight:700;fill:#0b5d54">access, graded 0–100</text>`;
-  S4 += svgText(rx, ry + 210, 'the raw mile figures above are mapped between the', 'font-size:9px;fill:#5c6b6a');
-  S4 += svgText(rx, ry + 224, 'network’s own norms (engine.cpp:475–505); I did not', 'font-size:9px;fill:#5c6b6a');
-  S4 += svgText(rx, ry + 238, 'replay that normalization, so no value is shown here.', 'font-size:9px;fill:#8a5a2b');
+  S4 += svgText(rx, ry + 210, 'each cell grades the mile figures against its own', 'font-size:9px;fill:#5c6b6a');
+  S4 += svgText(rx, ry + 224, 'radius r — 100 × (1 − d/r), d capped at r; a member at', 'font-size:9px;fill:#5c6b6a');
+  S4 += svgText(rx, ry + 238, 'or beyond r contributes 0. No normalization range.', 'font-size:9px;fill:#8a5a2b');
   S4 += svgText(rx, ry + 262, 'weighted score', 'font-size:10.5px;font-weight:700;fill:#0b5d54');
   S4 += svgText(rx, ry + 284, '0.7 × adequacy + 0.3 × access', 'font-size:12px;font-weight:700;fill:#31423f');
   S4 += svgText(rx, ry + 302, 'weights stored on the network row', 'font-size:9px;fill:#5c6b6a');

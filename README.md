@@ -148,11 +148,13 @@ Binary coverage: member has access if **any** provider of matching specialty is 
 
 **Objectives** — the weighted objective is owned by the native engine: `access` (coverage), `distance` (county-scoped mean
 distance) and any column metric (`efficiency`, `effectiveness`, …). Access gets the remainder
-weight: `1.0 - distance - sum(column weights)`. The `distance` objective — per (county, specialty)
-cell: mean distance of county members to the nearest roster provider of that specialty, mean
-across scored cells, normalized across all singleton rosters (computed once at engine build),
-inverted — is enabled via `--distance-weight` on the CLI, or per network in the network editor's
-weights fields (the objective belongs to the network being scored; access takes the remainder). Column metrics are normalized
+weight: `1.0 - distance - sum(column weights)`. The `distance` objective is radius-normalized:
+per (county, specialty) cell with radius r, each member contributes `max(0, 1 − d/r)`, where d
+is the member's minimum distance to the nearest roster provider of that specialty (capped at r);
+the cell is 100 × the mean contribution, the scalar the mean across scored cells — access only
+improves inside the adequacy radius, and there is no singleton-roster normalization. It is
+enabled via `--distance-weight` on the CLI, or per network in the network editor's weights
+fields (the objective belongs to the network being scored; access takes the remainder). Column metrics are normalized
 to 0-100 using pool min/max — per-entity sums and pool min/max are build-time data; the session
 weights are set via `engine_set_objective` (O(1), no recompute). The engine maintains running
 roster metric sums incrementally on add/remove, so a candidate evaluation is a single native

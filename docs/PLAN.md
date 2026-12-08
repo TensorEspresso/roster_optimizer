@@ -201,10 +201,11 @@ add/remove round-trip green.
   `adequacy = 100 × (1/|cells|) · Σ_c covered_c / members_c`, where a member of cell
   (county, specialty) is covered if some in-roster provider of that specialty is within
   `cells.radius_mi`. Unweighted by member count (Alger's 332 members weigh what Wayne's 8,762 do).
-- **Access Score** — mean over cells of (mean over that county's members of the **minimum**
-  distance to a roster provider of that specialty), then normalized 0–100 within the network
-  against its best/worst singleton roster (closer = higher). Cross-network comparison runs only
-  through `suite_weight`.
+- **Access Score** — mean over cells of the cell access. Each cell (county, specialty) with
+  radius r grades every member as `100 × max(0, 1 − d/r)`, where d = the member's **minimum**
+  distance to a roster provider of that specialty (capped at r). Access only improves inside
+  the adequacy radius; the radius is the normalization bound — no singleton-roster normalization.
+  Cross-network comparison runs only through `suite_weight`.
 - **Weighted Score** — `w₁·adequacy + w₂·access` (both stored networks: 0.7 / 0.3). This is the
   number the Optimization Engine ascends; the component scores alone are not an objective.
   UI labels: **Adequacy**, **Access**, **Weighted**.
@@ -377,8 +378,8 @@ thread/omp/mutex anywhere; `CMakeLists.txt` uses `-O3 -Wall -Wextra`, no `-march
 - **S7 — networks as views over one build.** Not one engine per network: networks 7 and 8 differ
   180× in cells (4 vs 736), and real suites overlap geographically. Shared build + per-network view
   state (its cells' union/refcounts); the flat C ABI survives as an ad-hoc single network.
-  Consequence: normalization is per-network, so Networks-page numbers compare only through
-  `suite_weight`.
+  Consequence: access is normalized by each cell's radius, so Networks-page numbers compare only
+  through `suite_weight`.
 - **S8 — gates.** Parity vs the numpy oracle at declared tolerances (≤0.01 pt adequacy,
   ≤0.01 mi access); `tests/test_network_scale.py` on network 7 (4 cells) and network 8 (736 cells);
   warm scope switch < 1 s; SE-MI build ≤ 15 s and MI ≤ 60 s single-threaded; reach-pool flag ON
@@ -461,7 +462,7 @@ Component IDs (S#/O#/D#) supersede plan-phase numbers; code references to "Phase
    objective with extension economics → **O4** gates.
 3. **D1** builder data-quality check, **D3** refresh/dedup ops as they come due.
 4. **U1** Roster/Optimization become network-scoped in the UI; **U2** Networks page shows real
-   per-network scores (relative to each network's own normalization, S7).
+   per-network scores (each cell graded against its own radius, S7).
 
 Old phase numbers, for anything that still cites them: Phase 1 = done (§7) · Phase 2.0–2.6 →
 S1–S7 · Phase 2.7 → O1 · Phase 2.8 → S8/O4 · Phase 2.9 → S9 · Phase 3.1/3.3 → O2/U1/U2 ·

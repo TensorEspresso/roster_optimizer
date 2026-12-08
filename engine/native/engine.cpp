@@ -101,19 +101,20 @@ struct EngineImpl {
     std::vector<bool> in_roster;
     std::vector<bool> aside;
 
-    // ── distance objective state ──
-    std::vector<double> m1n;             // [member][specialty]
-    std::vector<double> cell_distance;   // [cell]
-    // Max m1n over a cell's members: the improvement threshold for that cell.
-    std::vector<double> cell_distance_max;   // [cell]
+    // ── distance objective state (radius-normalized access ramp) ──
+    // m1n[member][specialty] = min distance to any roster provider (uncapped mi).
+    std::vector<double> m1n;
+    // cell_distance[cell] = access 0–100: 100 × mean over the cell's members of
+    // max(0, 1 − min(m1n, r)/r), r = the cell radius in miles.
+    std::vector<double> cell_distance;
+    // Max capped distance over a cell's members: the pruning threshold (miles).
+    std::vector<double> cell_distance_max;
     // Per-county max of cell_distance_max over the cells it carries. Cached
     // distance arrays are per-(entity, county) and shared by every cell of the
     // county, so pruning must be valid for all of them at once.
     std::vector<double> county_threshold;    // [county]
     // Metric ball per county: centroid + radius to the farthest member.
     std::vector<double> county_centroid_lat, county_centroid_lon, county_radius;
-    double min_norm = 0.0;
-    double max_norm = 1.0;
     double max_distance = 0.0;
     int scored_cell_count = 0;
 
@@ -271,25 +272,31 @@ struct EngineImpl {
     }
 
     // ── distance objective ──
+    // Cell access = 100 × mean over members of max(0, 1 − min(m1n, r)/r),
+    // r = the cell radius in miles. The ramp is linear and the cap equals the
+    // radius, so members at or beyond the radius contribute exactly 0: access
+    // only improves inside the adequacy radius. cell_distance_max keeps the
+    // mile scale (capped) for the pruning threshold.
     void recompute_cell_distance(int c) {
         if (!cell_has_members(c)) return;
         const int county = cell_county[c];
         const int specialty = cell_specialty[c];
-        if (specialty < 0) {
-            cell_distance[c] = max_distance;
-            cell_distance_max[c] = max_distance;
+        const double r = cell_radius_rad[c] * EARTH_RADIUS_MI;
+        if (specialty < 0 || r <= 0.0) {
+            cell_distance[c] = 0.0;
+            cell_distance_max[c] = 0.0;
             return;
         }
         const int from = county_start[county];
         const int to = county_start[county + 1];
-        double sum = 0.0;
+        double capped_sum = 0.0;
         double best = 0.0;
         for (int i = from; i < to; ++i) {
-            const double v = m1n[m1n_index(members_of_county[i], specialty)];
-            sum += v;
+            const double v = std::min(m1n[m1n_index(members_of_county[i], specialty)], r);
+            capped_sum += v;
             if (v > best) best = v;
         }
-        cell_distance[c] = sum / double(to - from);
+        cell_distance[c] = 100.0 * (1.0 - capped_sum / (double(to - from) * r));
         cell_distance_max[c] = best;
     }
 
@@ -342,8 +349,9 @@ struct EngineImpl {
         refresh_county_threshold();
     }
 
+    // Mean cell access over scored cells — already 0–100, no normalization.
     double raw_distance() const {
-        if (scored_cell_count == 0) return max_distance;
+        if (scored_cell_count == 0) return 0.0;
         double sum = 0.0;
         for (int c = 0; c < cell_count; ++c) {
             if (cell_has_members(c)) sum += cell_distance[c];
@@ -351,40 +359,38 @@ struct EngineImpl {
         return sum / double(scored_cell_count);
     }
 
-    double normalize_distance(double raw) const {
-        if (max_norm <= min_norm) return 50.0;
-        double v = (max_norm - raw) / (max_norm - min_norm) * 100.0;
+    double score_distance() const {
+        double v = raw_distance();
         if (v < 0.0) v = 0.0;
         else if (v > 100.0) v = 100.0;
         return v;
     }
 
-    double score_distance() const { return normalize_distance(raw_distance()); }
-
+    // Access if `extra` were added to the roster (same radius-normalized ramp).
     double raw_distance_with(int extra) const {
-        if (scored_cell_count == 0) return max_distance;
+        if (scored_cell_count == 0) return 0.0;
         reset_dist_cache();
         double sum = 0.0;
         for (int c = 0; c < cell_count; ++c) {
             if (!cell_has_members(c)) continue;
             const int specialty = cell_specialty[c];
-            if (specialty < 0) { sum += max_distance; continue; }
-            if (entity_can_serve(extra, specialty)) {
-                const int county = cell_county[c];
-                const int from = county_start[county];
-                const int to = county_start[county + 1];
-                const std::vector<float>& d = dist_for(extra, county);
-                double cell_sum = 0.0;
-                for (int i = 0; i < to - from; ++i) {
-                    const int m = members_of_county[from + i];
-                    double current = m1n[m1n_index(m, specialty)];
-                    if (d[size_t(i)] < current) current = d[size_t(i)];
-                    cell_sum += current;
-                }
-                sum += cell_sum / double(to - from);
-            } else {
+            const double r = cell_radius_rad[c] * EARTH_RADIUS_MI;
+            if (specialty < 0 || r <= 0.0 || !entity_can_serve(extra, specialty)) {
                 sum += cell_distance[c];
+                continue;
             }
+            const int county = cell_county[c];
+            const int from = county_start[county];
+            const int to = county_start[county + 1];
+            const std::vector<float>& d = dist_for(extra, county);
+            double capped_sum = 0.0;
+            for (int i = 0; i < to - from; ++i) {
+                const int m = members_of_county[from + i];
+                double v = m1n[m1n_index(m, specialty)];
+                if (d[size_t(i)] < v) v = d[size_t(i)];
+                capped_sum += std::min(v, r);
+            }
+            sum += 100.0 * (1.0 - capped_sum / (double(to - from) * r));
         }
         return sum / double(scored_cell_count);
     }
@@ -429,8 +435,9 @@ struct EngineImpl {
         if (total_provider_count == 0) return 0.0;
 
         const double access = score_with_extra(is_candidate ? std::vector<int>{candidate_idx} : std::vector<int>{});
+        // Distance is already 0–100 (radius-normalized ramp); no normalization step.
         const double distance = is_candidate
-            ? normalize_distance(raw_distance_with(candidate_idx))
+            ? raw_distance_with(candidate_idx)
             : score_distance();
 
         const double non_access_w = distance_weight + metric_weight_sum();
@@ -676,48 +683,11 @@ Engine* engine_build(int member_count, int provider_count, int cell_count,
     }
     if (e->max_distance <= 0.0) e->max_distance = 1.0;
 
-    // Sized here rather than at the end of build(): the singleton-roster pass
-    // below already goes through dist_for, so the pruning arrays must exist.
-    // The sentinel threshold keeps pruning disabled until real cell distances
-    // are computed by recompute_distance_state().
+    // Sized here rather than at the end of build(): pruning arrays must exist
+    // before any dist_for call. The sentinel threshold keeps pruning disabled
+    // until recompute_distance_state() computes real cell distances.
     e->cell_distance_max.assign(cell_count, e->max_distance);
     e->county_threshold.assign(e->county_count, e->max_distance);
-
-    // Singleton-roster raw distance per entity -> normalization range. Computed
-    // through the same on-demand distance cache; nothing is stored per entity.
-    double singleton_min = std::numeric_limits<double>::max();
-    double singleton_max = 0.0;
-    for (int ent = 0; ent < e->entity_count; ++ent) {
-        double sum = 0.0;
-        int n = 0;
-        for (int c = 0; c < cell_count; ++c) {
-            if (!e->cell_has_members(c)) continue;
-            const int specialty = e->cell_specialty[c];
-            double d;
-            if (specialty >= 0 && e->entity_can_serve(ent, specialty)) {
-                const int county = e->cell_county[c];
-                const int from = e->county_start[county];
-                const int to = e->county_start[county + 1];
-                const std::vector<float>& dist = e->dist_for(ent, county);
-                double cell_sum = 0.0;
-                for (int i = 0; i < to - from; ++i) cell_sum += dist[size_t(i)];
-                d = cell_sum / double(to - from);
-            } else {
-                d = e->max_distance;
-            }
-            sum += d;
-            n++;
-        }
-        const double raw = (n > 0) ? (sum / double(n)) : e->max_distance;
-        singleton_min = std::min(singleton_min, raw);
-        singleton_max = std::max(singleton_max, raw);
-    }
-    e->min_norm = (singleton_min == std::numeric_limits<double>::max()) ? 0.0 : singleton_min;
-    e->max_norm = (singleton_max <= 0.0) ? 1.0 : singleton_max;
-    if (e->max_norm <= e->min_norm) {
-        e->min_norm = 0.0;
-        e->max_norm = 1.0;
-    }
 
     e->in_roster.assign(e->entity_count, false);
     e->aside.assign(e->entity_count, false);
@@ -736,7 +706,7 @@ Engine* engine_build(int member_count, int provider_count, int cell_count,
     e->distance_weight = 0.0;
 
     e->m1n.assign(size_t(e->member_count) * e->specialty_count, e->max_distance);
-    e->cell_distance.assign(cell_count, e->max_distance);
+    e->cell_distance.assign(cell_count, 0.0);
     e->recompute_distance_state();
 
     return (Engine*)e;
@@ -780,7 +750,7 @@ double engine_score_distance_candidate(Engine* e, int entity_idx) {
     if (entity_idx < 0 || entity_idx >= p->entity_count) return engine_score_distance(e);
     if (p->aside[entity_idx]) return engine_score_distance(e);
     if (p->in_roster[entity_idx]) return engine_score_distance(e);
-    return p->normalize_distance(p->raw_distance_with(entity_idx));
+    return p->raw_distance_with(entity_idx);
 }
 
 void engine_add(Engine* e, int entity_idx) {
@@ -882,13 +852,14 @@ void engine_stats(Engine* e, long long* out, int n) {
     for (int i = 0; i < n && i < 12; ++i) out[i] = v[i];
 }
 
-// Additive diagnostic: distance-objective internals, so the normalization range
-// can be checked against the numpy reference without re-deriving it.
-// out = [max_distance, min_norm, max_norm, raw_distance(current roster)]
+// Additive diagnostic: distance-objective internals. The singleton
+// normalization constants are retired — access is graded against each cell's
+// radius, so there is no normalization range to report.
+// out = [max_distance, reserved(0), reserved(0), raw access (current roster)]
 void engine_distance_stats(Engine* e, double* out, int n) {
     if (!e || !out || n <= 0) return;
     auto* p = (EngineImpl*)e;
-    double v[4] = {p->max_distance, p->min_norm, p->max_norm, p->raw_distance()};
+    double v[4] = {p->max_distance, 0.0, 0.0, p->raw_distance()};
     for (int i = 0; i < n && i < 4; ++i) out[i] = v[i];
 }
 

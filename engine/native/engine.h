@@ -63,12 +63,14 @@ double engine_score(Engine* e);
 // returns current score).
 double engine_score_candidate(Engine* e, int entity_idx);
 
-// County-scoped mean-distance objective (0–100, higher = closer/better).
-// Per cell (state, county, specialty): mean over county members of the min
-// haversine distance to any roster provider of the cell's specialty.
-// Scalar raw = mean over cells with members of per-cell means.
-// Normalized across all singleton rosters (computed once at build), inverted:
-// lower raw distance → higher score.
+// County-scoped distance access objective (0–100, higher = closer/better).
+// Per cell (state, county, specialty) with radius r: each member contributes
+// max(0, 1 − d/r), where d = the member's min haversine distance to any
+// roster provider of the cell's specialty. d is capped at r, so a member at
+// or beyond the radius contributes 0 — access only improves inside it.
+// Cell value = 100 × mean contribution; scalar = mean over cells with members.
+// The radius is the normalization bound — there is no singleton-roster
+// normalization. Unserved cells and non-positive radii contribute 0.
 double engine_score_distance(Engine* e);
 
 // Distance score if `entity_idx` were added (ignores set-aside and
@@ -99,7 +101,7 @@ double engine_score_weighted_candidate(Engine* e, int entity_idx);
 //            dist_bytes, dist_entries, dist_hits, dist_misses,
 //            eligible_pairs, entity_count, mask_cache_cap, dist_cache_cap]
 //   engine_distance_stats: distance-objective internals.
-//     out = [max_distance, min_norm, max_norm, raw_distance(current roster)]
+//     out = [max_distance, reserved(0), reserved(0), raw access (current roster)]
 void engine_stats(Engine* e, long long* out, int n);
 void engine_distance_stats(Engine* e, double* out, int n);
 
