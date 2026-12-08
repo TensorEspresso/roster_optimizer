@@ -31,19 +31,10 @@ The Optimization section is tabled (owner decision, 2026-12-02): the roster/netw
 
 A network is scored on its own terms: `/api/network_rescore` loads that network's geography, specialty scope and radius rule from the tables, builds its `NativeEngine` (or reuses a cached one), and stores the result in `network_scores` with a membership hash. The stored score is reused until the membership, the radius rule or the objective changes — the UI says which of the three moved. A small LRU keeps built engines warm so repeated rescores skip load and build — derived state keyed by database-file birthtime and a fresh county-type read, dropped on rebuild or a county-type change; the app otherwise boots with no frames loaded, and the listing pages are SQL reads answered per request.
 
-Two-phase local search with configurable strategy:
-
-1. **Phase 1 (Construct):** Greedy additions — add entities one at a time.
-2. **Phase 2 (Refine):** Fixed-roster-size swap refinement — trade poorly-placed entities for better ones.
-
-### Search Modes
-
-- **First-improvement** (default): Accept the first candidate that improves the score. Candidates are pre-ranked by estimated contribution, so the best is evaluated first. Fast, typically evaluates far fewer candidates per round.
-- **Steepest ascent** (`--search-mode steepest`): Evaluate all candidates, pick the best. Guaranteed locally optimal per round but slower.
-
-### Member Filtering
-
-Members outside the service area defined by thresholds are automatically filtered out before optimization, reducing the query scope and improving performance.
+The optimizer search (two-phase local search: greedy additions, then fixed-roster-size
+swaps) lives in `search.py` as a library. The headless CLI run that drove it is retired, and
+the web UI does not expose optimization yet (tabled, owner decision 2026-12-02). `search.py`
+stays in the package exports so the optimization UI can return as one change.
 
 ## Install
 
@@ -82,15 +73,12 @@ for the full footnote; the build is idempotent and fingerprints what it wrote in
 ### Run
 
 ```bash
-run-optimizer --quick                    # smoke test (defaults to data/roster.db)
 run-optimizer --web                      # interactive web UI → http://127.0.0.1:8765/
-run-optimizer --enable-swaps --max-rounds 50   # full run
 ```
 
 The data flag is `--db` (default `data/roster.db`). Scope is never a startup argument: the
 networks table is the only scope source — the run takes the union of the saved networks'
-geography, otherwise an empty scope. A scope estimated too expensive to build is refused
-unless `--force-scope` is passed.
+geography, otherwise an empty scope.
 
 Interactive web UI:
 
@@ -109,21 +97,8 @@ the generated dataset, and that rebuilds are idempotent.
 | Option | Description |
 |---|---|
 | `--db` | SQLite database (default: `data/roster.db`) |
-| `--force-scope` | Start even when the scope's estimated build work exceeds the budget |
-| `--search-mode` | `first-improvement` (default) or `steepest` |
-| `--min-entity-size` | Minimum providers per entity to include in pool |
-| `--max-entity-size` | Maximum providers per entity to include in pool |
-| `--max-rounds` | Max rounds per phase (default: 100) |
-| `--patience` | No-improvement rounds before stopping (default: 5) |
-| `--enable-swaps` | Enable Phase 2 swap refinement |
-| `--swap-only` | Skip Phase 1, only do swaps |
-| `--time-budget` | Time budget in seconds |
-| `--convergence` | Convergence threshold 0-1 (default: 0) |
-| `--verbosity` | 0=silent, 1=summary, 2=per-round (default: 1) |
-| `--output` | Write results to JSON file (default: stdout) |
-| `--quick` | Quick test mode (10 rounds, no swaps) |
-| `--distance-weight` | Weight for the access objective (radius-normalized graded distance; default: 0; adequacy takes the remainder). The flag keeps its historical name |
-| `--web` | Launch local web UI instead of a CLI run |
+| `--web` | Launch the local web UI (required; the headless CLI run is retired) |
+| `--web-host` | Bind host (default: `127.0.0.1`; use `0.0.0.0` for LAN/Tailscale) |
 | `--web-port` | Web UI port (default: 8765) |
 
 ## The data layer
