@@ -119,6 +119,23 @@ def test_membership_roundtrip_and_staleness(tmp_path):
         assert [e["entity_id"] for e in _network_detail(db, nid, roster)["entities"]] == [ids[0]]
 
 
+def test_membership_requires_roster_contract(tmp_path):
+    db = tmp_path / "roster.db"
+    _build(db)
+    ids = _seed_roster(db, limit=1)
+    with sqlite3.connect(str(db)) as conn:
+        outsider = conn.execute(
+            "SELECT id FROM entities WHERE id NOT IN (SELECT entity_id FROM roster) "
+            "AND id IN (SELECT DISTINCT entity_id FROM providers) LIMIT 1").fetchone()
+    assert outsider, "no uncontracted provider entity available for the gate test"
+    nid, err = _save_network(db, {"name": "Gate test", "states": ["mi"], "radius_mode": "global"})
+    assert err is None
+    ok, msg = _network_membership_edit(db, nid, str(outsider[0]), add=True)
+    assert not ok and "roster" in msg
+    ok2, msg2 = _network_membership_edit(db, nid, str(ids[0]), add=True)
+    assert ok2, msg2
+
+
 def test_network_scored_on_its_own_entities_and_stored(tmp_path):
     if not _native_available():
         pytest.skip("native engine library not built")

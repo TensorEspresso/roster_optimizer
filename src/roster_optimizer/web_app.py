@@ -508,7 +508,11 @@ def _network_detail_safe(db_path, network_id: int, payer_roster: pd.DataFrame) -
 
 
 def _network_membership_edit(db_path, network_id: int, entity: str, add: bool) -> tuple[bool, str]:
-    """Add/remove one entity to a network's own membership. Returns (ok, message)."""
+    """Add/remove one entity to a network's own membership. Returns (ok, message).
+
+    Adding requires the entity to be contracted on the payer roster first: the
+    roster is the master set, and networks pick members from it.
+    """
     conn = sqlite3.connect(str(db_path))
     try:
         net = _load_network(conn, network_id)
@@ -522,12 +526,14 @@ def _network_membership_edit(db_path, network_id: int, entity: str, add: bool) -
         if add:
             on_roster = conn.execute("SELECT 1 FROM roster WHERE entity_id = ? AND session = 'default'",
                                      (entity_id,)).fetchone()
+            if not on_roster:
+                return False, f"'{name}' is not on the payer roster — contract it first"
             ins = conn.execute("INSERT OR IGNORE INTO network_entities (network_id, entity_id) "
                                "VALUES (?, ?)", (int(network_id), entity_id)).rowcount
             conn.commit()
-            note = "" if on_roster else " (not on the payer roster)"
-            return True, (f"Added '{name}' to network {net['name']}{note}" if ins
-                          else f"'{name}' already in {net['name']}")
+            if ins:
+                return True, f"Added '{name}' to network {net['name']}"
+            return True, f"'{name}' already in {net['name']}"
         deleted = conn.execute("DELETE FROM network_entities WHERE network_id = ? AND entity_id = ?",
                               (int(network_id), entity_id)).rowcount
         conn.commit()
