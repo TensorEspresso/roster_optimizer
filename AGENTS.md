@@ -42,7 +42,11 @@ working roster, no candidate list, no set-asides, no scoring window. The only en
 small LRU of built engines (plus the scope DataFrames that built them) so repeated rescores skip
 load and build — derived state, keyed by database-file birthtime and a fresh county-type read,
 dropped when the database is rebuilt or county types change, never authoritative and never
-written back.
+written back. It may also hold a per-network record of the inputs key and roster covered by each
+network's `network_entity_service` rows so incremental rescores recompute only the rows of
+entities that joined and drop the rows of entities that left; kept rows stay byte-identical and
+their membership hash refreshes. A mismatch (rebuild, county-type change, scope/radius edit)
+falls back to a full recompute. Service rows are independent per entity, so this is exact.
 
 ## Setup
 - **Python**: 3.9+ | **Venv**: `.venv/` (pre-created)
