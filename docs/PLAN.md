@@ -448,6 +448,15 @@ thread/omp/mutex anywhere; `CMakeLists.txt` uses `-O3 -Wall -Wextra`, no `-march
   state (its cells' union/refcounts); the flat C ABI survives as an ad-hoc single network.
   Consequence: access is normalized by each cell's radius, so Networks-page numbers compare only
   through `suite_weight`.
+  **S7a DONE 2026-12-08:** the national pool is scope-independent, so one shared pickle per
+  database (`engine/cache/pool/<key>.pkl` plus a process-level cache) replaces the per-network
+  copy. Bundle metas dropped from ~80 MB to ~204 KB; a second network in the same process loads
+  its pool in 0.5 s instead of a SQL pass (net 30: 30.8 s → 25.6 s). Scores bit-identical;
+  suite 48/48; all parity gates pass.
+  **S7b remains:** per-network view state over one shared build. It needs a C++ state refactor
+  (union masks, refcounts and m1n are per-roster today) and a memory budget: per-view m1n costs
+  members × specialties × 8 bytes per network. No saved network pair shares geography today
+  (fixtures 27/7 and 28/8 would), so the payoff lands when real overlapping suites exist.
 - **S8 — gates.** Parity vs the numpy oracle at declared tolerances (≤0.01 pt adequacy,
   ≤0.01 mi access); `tests/test_network_scale.py` on network 7 (4 cells) and network 8 (736 cells);
   warm scope switch < 1 s; SE-MI build ≤ 15 s and MI ≤ 60 s single-threaded; reach-pool flag ON

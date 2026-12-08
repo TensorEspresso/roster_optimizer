@@ -242,11 +242,11 @@ class NativeEngine:
         os.replace(tmp, path)
 
     @classmethod
-    def load(cls, path, meta: dict) -> "NativeEngine":
+    def load(cls, path, meta: dict, pool: pd.DataFrame) -> "NativeEngine":
         """Rebuild the engine from a serialized buffer plus its Python meta."""
         lib = _load_lib()
         eng = cls.__new__(cls)
-        eng._prepare(meta["members"], meta["pool"], meta["thresholds"],
+        eng._prepare(meta["members"], pool, meta["thresholds"],
                      meta.get("metrics"))
         data = Path(path).read_bytes()
         eng._handle = lib.engine_deserialize(data, len(data))

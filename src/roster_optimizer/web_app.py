@@ -695,19 +695,60 @@ def _disk_key(cache_key: tuple) -> str:
     return hashlib.sha1("|".join(parts).encode()).hexdigest()[:16]
 
 
-def _load_disk_bundle(bundle: Path):
-    """Return (engine, pool, members, thresholds, radius_text), or None."""
+_POOL_CACHE: dict = {}
+
+
+def _pool_key(db_path, fingerprint) -> str:
+    return hashlib.sha1(f"{db_path}|{repr(fingerprint)}".encode()).hexdigest()[:16]
+
+
+def _pool_for(conn, db_path, fingerprint):
+    """National provider pool, shared by every scope bundle (S7a). The pool is
+    scope-independent, so one pickle per database replaces one per network."""
+    key = _pool_key(db_path, fingerprint)
+    hit = _POOL_CACHE.get(key)
+    if hit is not None:
+        return hit
+    path = _DISK_CACHE_DIR / "pool" / key
+    if path.exists():
+        try:
+            with open(path, "rb") as f:
+                pool = pickle.load(f)
+            _POOL_CACHE[key] = pool
+            return pool
+        except Exception:
+            pass
+    pool = load_pool(conn)
+    pool["entity"] = pool["entity"].astype(str).str.lower()
+    tmp = path.with_name(path.name + f".tmp{os.getpid()}")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(tmp, "wb") as f:
+            pickle.dump(pool, f)
+        os.replace(tmp, path)
+    except Exception:
+        pass
+    finally:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+    _POOL_CACHE[key] = pool
+    return pool
+
+
+def _load_disk_bundle(bundle: Path, pool):
+    """Return (engine, members, thresholds, radius_text), or None."""
     try:
         with open(bundle / "meta.pkl", "rb") as f:
             meta = pickle.load(f)
-        engine = NativeEngine.load(bundle / "engine.bin", meta)
-        return (engine, meta["pool"], meta["members"], meta["thresholds"],
-                meta["radius_text"])
+        engine = NativeEngine.load(bundle / "engine.bin", meta, pool)
+        return (engine, meta["members"], meta["thresholds"], meta["radius_text"])
     except Exception:
         return None
 
 
-def _save_disk_bundle(bundle: Path, engine, pool, members, thresholds,
+def _save_disk_bundle(bundle: Path, engine, members, thresholds,
                       radius_text) -> None:
     """Write meta.pkl + engine.bin atomically. The bundle is derived state:
     a failed write never breaks scoring and never leaves a half bundle —
@@ -721,7 +762,7 @@ def _save_disk_bundle(bundle: Path, engine, pool, members, thresholds,
         tmp.mkdir(parents=True, exist_ok=True)
         engine.save(tmp / "engine.bin")
         with open(tmp / "meta.pkl", "wb") as f:
-            pickle.dump({"members": members, "pool": pool,
+            pickle.dump({"members": members,
                          "thresholds": thresholds,
                          "metrics": engine._requested_metrics,
                          "radius_text": radius_text}, f)
@@ -827,19 +868,20 @@ def _score_network(db_path, network_id: int) -> dict:
         weighted = warm["weighted"]
     else:
         bundle = _DISK_CACHE_DIR / _disk_key(cache_key)
-        loaded = _load_disk_bundle(bundle)
+        conn = sqlite3.connect(str(db_path))
+        try:
+            pool = _pool_for(conn, db_path, fingerprint)
+            members = load_members(conn, scope)
+            thresholds = load_thresholds(conn, scope)
+        finally:
+            conn.close()
+        if specs:
+            pool = pool[pool["specialty"].isin(specs)].reset_index(drop=True)
+        loaded = _load_disk_bundle(bundle, pool)
         if loaded is not None:
-            engine, pool, members, thresholds, radius_text = loaded
+            engine, members, thresholds, radius_text = loaded
         else:
-            conn = sqlite3.connect(str(db_path))
-            try:
-                pool = load_pool(conn)
-                members = load_members(conn, scope)
-                thresholds = load_thresholds(conn, scope)
-            finally:
-                conn.close()
             if specs:
-                pool = pool[pool["specialty"].isin(specs)].reset_index(drop=True)
                 thresholds = {st: {co: {sp: r for sp, r in inner.items() if sp in specs}
                                    for co, inner in cos.items() if any(sp in specs for sp in inner)}
                               for st, cos in thresholds.items()}
@@ -865,12 +907,11 @@ def _score_network(db_path, network_id: int) -> dict:
             radius_text = radius["text"]
             if untyped_cells:
                 radius_text += f" · {untyped_cells} cells untyped — build radii kept"
-            pool["entity"] = pool["entity"].astype(str).str.lower()
             try:
                 engine = NativeEngine(members, pool, thresholds)
             except Exception as e:
                 return {"error": f"engine build failed: {e}"}
-            _save_disk_bundle(bundle, engine, pool, members, thresholds, radius_text)
+            _save_disk_bundle(bundle, engine, members, thresholds, radius_text)
         engine.set_objective(weights, access_weight)
         added = sum(1 for nm in names if engine.add(nm))
         roster = {nm for nm in names if engine.is_in_roster(nm)}

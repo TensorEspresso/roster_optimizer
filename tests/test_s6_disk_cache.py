@@ -62,13 +62,13 @@ def main() -> int:
         bundle = Path(td) / "bundle"
         bundle.mkdir()
         eng.save(bundle / "engine.bin")
-        meta = {"members": members, "pool": pool, "thresholds": thresholds,
+        meta = {"members": members, "thresholds": thresholds,
                 "metrics": eng._requested_metrics, "radius_text": "gate"}
         with open(bundle / "meta.pkl", "wb") as f:
             pickle.dump(meta, f)
 
         # A: loaded engine, same add order, identical scores.
-        eng_b = NativeEngine.load(bundle / "engine.bin", meta)
+        eng_b = NativeEngine.load(bundle / "engine.bin", meta, pool)
         for nm in picks:
             assert eng_b.add(nm)
         eng_b.set_objective({"effectiveness": 0.15}, 0.3)
@@ -79,7 +79,7 @@ def main() -> int:
               f"{base_cand} -> {got_cand}  {'OK' if ok_a else 'FAIL'}")
 
         # B: reversed add order must land on the same scores.
-        eng_c = NativeEngine.load(bundle / "engine.bin", meta)
+        eng_c = NativeEngine.load(bundle / "engine.bin", meta, pool)
         for nm in reversed(picks):
             assert eng_c.add(nm)
         eng_c.set_objective({"effectiveness": 0.15}, 0.3)
@@ -90,7 +90,7 @@ def main() -> int:
         # C: remove back to empty must match a fresh empty load.
         for nm in picks:
             eng_c.remove(nm)
-        eng_d = NativeEngine.load(bundle / "engine.bin", meta)
+        eng_d = NativeEngine.load(bundle / "engine.bin", meta, pool)
         eng_d.set_objective({"effectiveness": 0.15}, 0.3)
         ok_c = eng_c.score() == eng_d.score() and eng_c.distance_score() == eng_d.distance_score()
         print(f"C removal parity: removed {eng_c.score():.6f} fresh {eng_d.score():.6f}  "
@@ -101,7 +101,7 @@ def main() -> int:
         bad = Path(td) / "bad.bin"
         bad.write_bytes(raw[: len(raw) // 2])
         try:
-            NativeEngine.load(bad, meta)
+            NativeEngine.load(bad, meta, pool)
             ok_d = False
         except ValueError:
             ok_d = True
@@ -113,14 +113,15 @@ def main() -> int:
         corrupt.mkdir()
         shutil.copy(bundle / "meta.pkl", corrupt / "meta.pkl")
         (corrupt / "engine.bin").write_bytes(raw[: len(raw) // 2])
-        ok_e = _load_disk_bundle(corrupt) is None and _load_disk_bundle(Path(td) / "gone") is None
+        ok_e = (_load_disk_bundle(corrupt, pool) is None
+                and _load_disk_bundle(Path(td) / "gone", pool) is None)
         print(f"E loader returns None on corrupt/missing: {'OK' if ok_e else 'FAIL'}")
 
         # F: half-written bundle (engine.bin but no meta) degrades to rebuild.
         half = Path(td) / "half"
         half.mkdir()
         shutil.copy(bundle / "engine.bin", half / "engine.bin")
-        ok_f = _load_disk_bundle(half) is None
+        ok_f = _load_disk_bundle(half, pool) is None
         print(f"F half bundle returns None: {'OK' if ok_f else 'FAIL'}")
 
         # G: a failed save leaves no bundle and no temp dirs behind.
@@ -132,7 +133,7 @@ def main() -> int:
 
         nb = Path(td) / "never"
         from roster_optimizer import web_app as _wa
-        _wa._save_disk_bundle(nb, _Boom(), pool, members, thresholds, "gate")
+        _wa._save_disk_bundle(nb, _Boom(), members, thresholds, "gate")
         left = [p.name for p in Path(td).iterdir() if p.name.startswith("never")]
         ok_g = not nb.exists() and left == []
         print(f"G failed save leaves nothing behind: {'OK' if ok_g else 'FAIL'} ({left})")
