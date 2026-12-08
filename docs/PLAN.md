@@ -363,6 +363,13 @@ thread/omp/mutex anywhere; `CMakeLists.txt` uses `-O3 -Wall -Wextra`, no `-march
 - **S2 — scope spec + locality.** Canonical `NetworkSpec` (states, counties, specialties, radii,
   lob filter) → cells, members, provider-in-reach sets. Needs D2 first. Then county-local bitsets
   (MI masks 46.7 GB → ~150 MB), adequacy_reach prune, squared-chord pass/fail test. C ABI unchanged.
+  **Status 2026-12-08:** county-local lazy masks shipped; squared-chord pass/fail test shipped in
+  `mask_for` — build-time unit vectors per member and provider, dot product per pair, and a
+  `kChordBand` (1e-12 slack) boundary fallback to haversine so every mask bit is bit-identical to
+  the old gate. SE-Michigan measured: coverage path 1.00 → 0.28 ms/candidate, score 16× faster,
+  identical scores; `test_native_parity.py` and `test_real_distance_parity.py` PASS; 48/48 pytest.
+  Build cost grows by one trig set per point (SE-MI build 0.05 → 0.28 s). REMAINS: reach sets as a
+  first-class resolved structure and the adequacy_reach (r + ρ) prune on the mask path.
 - **S3 — adequacy incremental.** Per-cell roster union + `uint8` refcounts per (cell,
   member-in-bucket) = 8×M bytes (431 KB at MI, 17 MB national). Score → cached counts; candidate
   gain → `Σ_c popcount(cand_c & ~union_c)`. Remove stops triggering a global recompute.

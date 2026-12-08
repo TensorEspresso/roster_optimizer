@@ -19,6 +19,10 @@
 //     (add / remove) run on worker threads. Cells and counties hold disjoint
 //     member sets, each value is computed once, and final sums stay sequential,
 //     so scores are bit-identical to the serial code.
+//   - The coverage gate (d ≤ r inside mask_for) is now a squared-chord dot
+//     product on build-time unit vectors instead of a per-pair haversine
+//     call; pairs within kChordBand of the boundary fall back to haversine,
+//     so every mask bit is bit-identical to the old gate.
 // Scoring semantics are unchanged; the C ABI is unchanged (engine_stats() is an
 // additive diagnostic export).
 #include "engine.h"
@@ -52,6 +56,13 @@ constexpr size_t DIST_CACHE_CAP_BYTES = 320ull << 20;   // 320 MiB
 // so any larger constant would score identically.
 constexpr double kPlaceholderDistance = 20000.0;
 
+// Boundary band for the squared-chord coverage test. Away from the band the
+// dot-product decision is provably identical to the haversine decision (the
+// two agree to ~1e-16 in slack space); inside the band the engine falls back
+// to haversine, so every mask bit stays bit-identical to the old gate.
+// 1e-12 of slack is ~4e-9 mi (~6 µm) on the ground.
+constexpr double kChordBand = 1e-12;
+
 // Hardware parallelism for the independent per-cell (coverage) and per-county
 // (m1n) work loops. Falls back to 1 (serial) when the platform reports none.
 int parallel_threads() {
@@ -82,6 +93,11 @@ struct EngineImpl {
     std::vector<double> provider_lon;
     std::vector<int> provider_entity;
     std::vector<int> provider_specialty;
+    // Unit vectors for the squared-chord coverage test (S2): 3 doubles per
+    // point, (cosφ cosλ, cosφ sinλ, sinφ). Computed once at build; the
+    // coverage gate is then a dot product instead of a haversine call.
+    std::vector<double> member_unit;
+    std::vector<double> provider_unit;
 
     int cell_count = 0;
     std::vector<int> cell_county;
@@ -206,14 +222,26 @@ struct EngineImpl {
         const int from = county_start[county];
         const int to = county_start[county + 1];
         const double radius = cell_radius_rad[c];
+        // Squared-chord coverage test (S2): for unit vectors, d ≤ r ⟺
+        // 1 − p·m ≤ 1 − cos(r). Three multiplies and two adds per pair
+        // replace one haversine call. Pairs inside kChordBand of the boundary
+        // fall back to haversine so the decision stays bit-identical to the
+        // old gate.
+        const double slack_cap = 1.0 - std::cos(radius);
         const size_t ps = size_t(ent) * specialty_count + spec;
         for (size_t pi = prov_spec_off[ps]; pi < prov_spec_off[ps + 1]; ++pi) {
             const int p = prov_spec_arena[pi];
-            const double plat = provider_lat[p];
-            const double plon = provider_lon[p];
+            const double* pu = &provider_unit[size_t(p) * 3];
             for (int i = 0; i < to - from; ++i) {
                 const int m = members_of_county[from + i];
-                if (haversine_rad(member_lat[m], member_lon[m], plat, plon) <= radius) {
+                const double* mu = &member_unit[size_t(m) * 3];
+                const double slack = 1.0 - (pu[0] * mu[0] + pu[1] * mu[1] + pu[2] * mu[2]);
+                const bool covered =
+                    (slack > slack_cap - kChordBand && slack < slack_cap + kChordBand)
+                        ? haversine_rad(member_lat[m], member_lon[m],
+                                        provider_lat[p], provider_lon[p]) <= radius
+                        : slack <= slack_cap;
+                if (covered) {
                     mask[size_t(i) >> 6] |= (1ULL << (i & 63));
                 }
             }
@@ -613,6 +641,24 @@ Engine* engine_build(int member_count, int provider_count, int cell_count,
         e->provider_lon.assign(provider_lon, provider_lon + provider_count);
         e->provider_entity.assign(provider_entity, provider_entity + provider_count);
         e->provider_specialty.assign(provider_specialty, provider_specialty + provider_count);
+    }
+    e->member_unit.assign(size_t(member_count) * 3, 0.0);
+    for (int m = 0; m < member_count; ++m) {
+        const double phi = member_lat[m] * M_PI / 180.0;
+        const double lam = member_lon[m] * M_PI / 180.0;
+        const double cphi = std::cos(phi);
+        e->member_unit[size_t(m) * 3 + 0] = cphi * std::cos(lam);
+        e->member_unit[size_t(m) * 3 + 1] = cphi * std::sin(lam);
+        e->member_unit[size_t(m) * 3 + 2] = std::sin(phi);
+    }
+    e->provider_unit.assign(size_t(provider_count) * 3, 0.0);
+    for (int p = 0; p < provider_count; ++p) {
+        const double phi = provider_lat[p] * M_PI / 180.0;
+        const double lam = provider_lon[p] * M_PI / 180.0;
+        const double cphi = std::cos(phi);
+        e->provider_unit[size_t(p) * 3 + 0] = cphi * std::cos(lam);
+        e->provider_unit[size_t(p) * 3 + 1] = cphi * std::sin(lam);
+        e->provider_unit[size_t(p) * 3 + 2] = std::sin(phi);
     }
 
     e->cell_count = cell_count;
