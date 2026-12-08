@@ -498,6 +498,14 @@ Fixtures: network **7 "Test MI Comm"** (mi · washtenaw+wayne · cardiology+fami
 3,887 entities). Rename them off `Test …` when they become permanent fixtures; don't delete without
 an owner decision.
 
+**2026-12-08 — parity gates retired (user decision: keep it simple).** The pure-numpy reference
+(`scoring.py`) and the tests that compared the native engine to it (`test_native_parity.py`,
+`test_real_distance_parity.py`, `test_reach_prune_parity.py`, `test_specialty_scope.py`) are
+deleted. The native engine is now the only scoring implementation. What still guards it: the
+incremental-union gate (S3), the scale and monotonicity gates (S8), the disk-cache gates (S6),
+and the membership / roster / LOB gates — 50 tests. The historical parity numbers above stay as
+records; nothing in the current tree reproduces them.
+
 ---
 
 ## 5. Optimization Engine

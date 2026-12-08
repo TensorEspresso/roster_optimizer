@@ -21,7 +21,7 @@ Two-phase local search on the native C++ engine:
 
 - **Native C++ engine** (only path): county-local coverage bitsets materialized on demand (byte-capped cache), squared-chord coverage gate, adequacy_reach prune — a warm candidate scores in milliseconds. `engine/native/` builds `libengine.dylib` via CMake; Python talks to it through `fast_engine.py` (ctypes); `tools/bench_scoring_engine.py` times every phase per network.
 
-The native engine owns the **full weighted objective** — coverage, distance, and weighted metric columns — as a single formula in C++ (`engine_set_objective` / `engine_score_weighted` / `engine_score_weighted_candidate`). A pure-numpy reference implementation lives in `scoring.py` (`access_score` / `compute_coverage` / `weighted_score`) — it shares no code with the native engine and is used by the parity test and the demo for ground truth. Same semantics, so it is a correct oracle, not a second path.
+The native engine owns the **full weighted objective** — coverage, distance, and weighted metric columns — as a single formula in C++ (`engine_set_objective` / `engine_score_weighted` / `engine_score_weighted_candidate`). It is the only scoring implementation in the repo. A pure-numpy reference and the parity gates that compared the engine to it were retired 2026-12-08 to keep the codebase simple.
 
 ### The web UI
 
@@ -126,8 +126,7 @@ to 0-100 using pool min/max — per-entity sums and pool min/max are build-time 
 weights are set via `engine_set_objective` (O(1), no recompute). The engine maintains running
 roster metric sums incrementally on add/remove, so a candidate evaluation is a single native
 call (~0.1 ms). The `weights` table stores the build-time default (sum < 1.0); the UI keeps the
-active session weights in memory. The numpy reference (`weighted_score()` in `scoring.py`) is
-kept for parity testing only.
+active session weights in memory. The native engine is the only scoring implementation.
 
 ### Precursor — the dataset (footnote)
 
@@ -160,9 +159,7 @@ real data is sourced (it needs a format decision, not a CSV shortcut).
 |---|---|---|
 | Native C++ engine | **0.17s** | **3.8s** |
 
-A pure-numpy reference (`scoring.py`) produces the same score — see below. On the synthetic dataset the numpy reference costs ~0.06s per full-pool access evaluation vs ~0.1ms for native.
-
-Native scoring parity vs the numpy reference: **0.0005 percentage points** (see `tests/test_native_parity.py`). Native score for the same 5-entity roster matches the numpy reference to 4 decimal places.
+The native engine is the only scoring implementation. The numpy reference and its parity gates were retired 2026-12-08.
 
 Score = mean coverage % across all (county, specialty) thresholds.
 
@@ -207,7 +204,6 @@ roster_optimizer/
 │   ├── schema.py              # SQLite schema + DDL (13 tables incl. counties/networks/scores/service)
 │   ├── scope.py               # Scope derived from the networks table (no CLI geography input)
 │   ├── database.py            # SQLite loader — the canonical tuple
-│   ├── scoring.py             # numpy reference — parity oracle (not a scoring path)
 │   ├── search.py              # Two-phase local search (native engine only)
 │   ├── fast_engine.py         # ctypes bridge to the native C++ engine
 │   ├── web_app.py             # Stdlib single-page web UI (SQL-backed handlers, per-network scoring)
