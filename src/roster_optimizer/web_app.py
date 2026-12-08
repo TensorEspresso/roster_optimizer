@@ -2011,7 +2011,7 @@ function renderDocDataLayer() {
     ${svgText(46, 419, 'runs (optimize history)', T_BODY)}
     ${svgText(46, 436, 'build_info (fingerprint…)', T_BODY)}
     ${svgText(340, 430, 'v5 + v6 columns were added in place with idempotent ALTER TABLE migrations at app startup.', T_SUB)}
-    ${svgText(340, 448, 'Engine bitsets: per entity × (county, specialty) — built once, scored by OR + popcount.', T_SUB)}
+    ${svgText(340, 448, 'Engine masks: county-local, materialized on demand per (entity, cell) — scored by OR + popcount.', T_SUB)}
   </svg>`;
   const sources = `<div class="doc-fig"><h3>Sources</h3>
     <table class="payer-table"><thead><tr><th>Source</th><th>Size</th><th>Role</th></tr></thead><tbody>

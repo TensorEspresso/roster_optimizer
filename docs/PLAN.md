@@ -360,6 +360,9 @@ thread/omp/mutex anywhere; `CMakeLists.txt` uses `-O3 -Wall -Wextra`, no `-march
   `engine/bench/baseline_<date>.txt` (same discipline as `gpu/bench/`). Land the §4.3 rename in the
   same commit so new code is written in the new vocabulary. Every number below is judged against
   this baseline; the estimates here are arithmetic from pair counts, not measurement.
+  **Status 2026-12-08:** the Python bench exists: `tools/bench_scoring_engine.py` (per-network phase
+  timings + stored-score verification); baseline `engine/bench/baseline_2026-12-08.txt`. The C++
+  bench binary remains open.
 - **S2 — scope spec + locality.** Canonical `NetworkSpec` (states, counties, specialties, radii,
   lob filter) → cells, members, provider-in-reach sets. Needs D2 first. Then county-local bitsets
   (MI masks 46.7 GB → ~150 MB), adequacy_reach prune, squared-chord pass/fail test. C ABI unchanged.

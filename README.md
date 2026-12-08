@@ -11,7 +11,7 @@ This repository is the merged product of two projects:
 
 **Read `docs/PLAN.md`** — the consolidated plan: the roster model (payer-level roster → derived networks → roster-level collective optimizer with add-vs-extend economics), the Phase 1 engine prune, national-scale validation, and the NPD deferral.
 
-The app's native engine is the C++ half of that track: bitset-based delta scoring, the same one-time-precompute + delta-evaluation strategy the GPU kernel will use, proven on macOS before the Basement PC CUDA port.
+The app's native engine is the C++ half of that track: county-local coverage bitsets materialized on demand, delta evaluation per candidate, and the same distance math the GPU kernel will use, proven on macOS before the Basement PC CUDA port.
 
 **New here? Open the Documentation tab in the app** — the **Hardware Stack** sub-tab (topology + the three machines, with measured timings) and the **Data Layer** sub-tab (source pins → builder → the eight-table schema with real row counts). Run `--web` and visit `http://<host>:8765/#docs`; `/docs` redirects there. (The standalone `explainer.html` and `tools/build_explainer.py` were retired 2026-12-01 — the in-app sub-tabs are the single docs surface.)
 
@@ -19,7 +19,7 @@ The app's native engine is the C++ half of that track: bitset-based delta scorin
 
 Two-phase local search on the native C++ engine:
 
-- **Native C++ engine** (only path): precomputed per-entity coverage bitsets — scoring is a few microseconds per candidate. `engine/native/` builds `libengine.dylib` via CMake; Python talks to it through `fast_engine.py` (ctypes).
+- **Native C++ engine** (only path): county-local coverage bitsets materialized on demand (byte-capped cache), squared-chord coverage gate, adequacy_reach prune — a warm candidate scores in milliseconds. `engine/native/` builds `libengine.dylib` via CMake; Python talks to it through `fast_engine.py` (ctypes); `tools/bench_scoring_engine.py` times every phase per network.
 
 The native engine owns the **full weighted objective** — coverage, distance, and weighted metric columns — as a single formula in C++ (`engine_set_objective` / `engine_score_weighted` / `engine_score_weighted_candidate`). A pure-numpy reference implementation lives in `scoring.py` (`access_score` / `compute_coverage` / `weighted_score`) — it shares no code with the native engine and is used by the parity test and the demo for ground truth. Same semantics, so it is a correct oracle, not a second path.
 

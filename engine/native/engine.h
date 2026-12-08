@@ -1,9 +1,11 @@
 // Native scoring engine — C ABI.
 //
-// Design: one-time precomputation of per-entity, per-(county, specialty) cell
-// coverage bitsets (coverage) plus a per-entity × member min-distance matrix
-// (distance). Scoring = OR of in-roster entity bitsets per cell + popcount
-// (coverage) or OR/running-min + mean (distance).
+// Design (S2, 2026-12-08): county-local coverage masks, materialized lazily
+// per (entity, cell) into a byte-capped cache; the coverage gate is a
+// squared-chord dot product on build-time unit vectors, with an adequacy_reach
+// prune per county. Distance state is a per-(entity, county) min-distance
+// array, also lazy and cached. Scoring = OR of in-roster masks per cell +
+// popcount (coverage) or running-min + ramp mean (distance).
 // Candidate scoring = same with candidate OR'd / min'd in.
 // Set-aside entities are skipped.
 //
@@ -14,7 +16,9 @@
 //   Per-entity metric sums + pool min/max are build-time data.
 //   Running roster metric sums are maintained incrementally on add/remove.
 //
-// Distances: haversine, Earth radius 3958.8 mi (matches the Python reference).
+// Distances: coverage gate = squared chord on unit vectors (exact against
+// haversine, boundary fallback); distance objective = haversine. Earth radius
+// 3958.8 mi (matches the Python reference).
 
 #pragma once
 
