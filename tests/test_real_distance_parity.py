@@ -63,6 +63,9 @@ def main() -> int:
     prov_per_entity = int(sys.argv[2]) if len(sys.argv) > 2 else 8
 
     pool, members, thresholds, _ = load_all(DB, scope=SCOPE)
+    # S5 made load_pool national. The parity probe needs providers physically
+    # in the scope counties so distances stay non-trivial; filter rows here.
+    pool = pool[pool["county"].isin(SCOPE["counties"])]
     pool = subsample(pool, n_entities, prov_per_entity)
     print(f"scope={SCOPE}  providers={len(pool)} entities={pool['entity'].nunique()} "
           f"members={len(members)} cells={sum(len(s) for c in thresholds.values() for s in c.values())}")

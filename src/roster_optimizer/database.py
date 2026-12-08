@@ -54,17 +54,13 @@ def _scope_where(scope: dict | None):
     return "WHERE " + " AND ".join(clauses), tuple(params)
 
 
-def load_pool(conn: sqlite3.Connection, scope: dict | None = None,
-              providers_by_reach: bool = False) -> pd.DataFrame:
+def load_pool(conn: sqlite3.Connection) -> pd.DataFrame:
     """Load provider rows (canonical columns), ordered by provider id.
 
-    providers_by_reach (S5 flag): drop the geographic strip on providers.
-    Cells and members stay scoped by geography; providers are scoped by reach
-    inside the engine (build-time reach index), per the 4.2 scoping rule, so
-    out-of-county providers that can cover a member enter the pool instead of
-    being stripped upstream.
+    S5: providers are never stripped geographically. Cells and members stay
+    scoped by geography; the engine scopes providers by reach through the
+    build-time reach index (4.2 scoping rule).
     """
-    where, params = ("", ()) if providers_by_reach else _scope_where(scope)
     return pd.read_sql_query(
         """
         SELECT p.id AS id, e.name AS entity, p.specialty AS specialty, p.lat AS lat, p.lon AS lon,
@@ -72,10 +68,9 @@ def load_pool(conn: sqlite3.Connection, scope: dict | None = None,
                p.efficiency AS efficiency
         FROM providers p
         JOIN entities e ON e.id = p.entity_id
-        """ + where +
-        " ORDER BY p.id",
+        ORDER BY p.id
+        """,
         conn,
-        params=params,
     )
 
 
@@ -129,11 +124,13 @@ def load_all(db_path: str | Path, scope: dict | None = None):
     """Load everything the CLI/UI consume, mirroring data.load_all.
 
     ``scope`` optionally restricts the load to a geography (see geography.py).
-    Returns (pool, members, thresholds, initial_roster) — all scope-filtered.
+    Returns (pool, members, thresholds, initial_roster). Members and
+    thresholds are scope-filtered; pool is national (S5: providers are scoped
+    by reach inside the engine, not by geography).
     """
     conn = _connect(db_path)
     try:
-        pool = load_pool(conn, scope)
+        pool = load_pool(conn)
         members = load_members(conn, scope)
         thresholds = load_thresholds(conn, scope)
         initial_roster = load_roster(conn)
