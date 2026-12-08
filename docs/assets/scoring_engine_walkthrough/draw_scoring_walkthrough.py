@@ -22,7 +22,7 @@ ax.text(8, 11.85, "Scoring engine · step by step, drawn — the toy network A �
         fontsize=16, fontweight="bold", color=C_TXT)
 ax.text(8, 11.52, "Three entities: A has 2 providers in wayne · B has 1 provider in washtenaw · C has 1 provider far from every county. 15 members, bucketed by county.",
         ha="center", fontsize=8.8, color=C_SUB)
-ax.text(8, 0.14, "Touchpoints: p2 → S2 canonical spec · p3 → S2 reach prune · p4 → S2 county-local masks · p5 → S2 squared-chord pair test · p6 → S1 names + S4 ramp · incremental add/remove = S3/S4, not drawn",
+ax.text(8, 0.14, "Touchpoints: p2 → S2 canonical spec · p3 → S2 reach prune · p4 → S2 squared-chord pair test · p5 → S2 county-local masks · p6 → S1 names + S4 ramp · incremental add/remove = S3/S4, not drawn",
         ha="center", fontsize=7.4, color=C_SUB)
 
 ROWS = [(7.05, 11.3), (3.35, 6.75), (0.35, 3.05)]
@@ -157,7 +157,7 @@ ax.text(x0 + 0.25, y0 + 0.06, "A provider outside r + ρ of a centroid can cover
         fontsize=7.4, color=C_SUB, style="italic")
 
 # ============ P4: masks ============
-x0, y0, x1, y1 = panel(1, 1, "Step 4 · coverage masks — county-local bits")
+x0, y0, x1, y1 = panel(0, 2, "Step 5 · coverage masks — county-local bits")
 ax.text(x0 + 0.3, y1 - 0.56, "Purpose: remember which people each provider can help, as yes/no boxes.", fontsize=7.8, color=C_TXT)
 bw, bh = 0.42, 0.30
 ry = y1 - 0.95
@@ -172,16 +172,16 @@ for c, n in [("wayne", 6), ("washtenaw", 4), ("oakland", 5)]:
                 fontsize=6.6, color=C_SUB)
     ax.text(x0 + 1.75 + n * (bw + 0.06) + 0.12, ry + 0.02,
             f"{n} bits · {bin(T.masks[c]).count('1')}/{n} covered", fontsize=7.6, color=C_SUB)
-    ry -= 0.78
-ax.text(x0 + 0.3, y0 + 0.30, "Green = covered member bit. Each cell's mask is one bit per member of its own county bucket — no dead bits.",
+    ry -= 0.60
+ax.text(x0 + 0.3, y0 + 0.22, "Green = covered member bit. Each cell's mask is one bit per member of its own county bucket — no dead bits.",
         fontsize=7.4, color=C_SUB, style="italic")
-ax.text(x0 + 0.3, y0 + 0.12, "Member ids restart per county bucket: wayne m0–m5 · washtenaw m0–m3 · oakland m0–m4.",
+ax.text(x0 + 0.3, y0 + 0.06, "Member ids restart per county bucket: wayne m0–m5 · washtenaw m0–m3 · oakland m0–m4.",
         fontsize=7.4, color=C_SUB, style="italic")
 
 # ============ P5: pair geometry ============
-x0, y0, x1, y1 = panel(0, 2, "Step 5 · the pair test, drawn — p · m against the constant")
+x0, y0, x1, y1 = panel(1, 1, "Step 4 · the pair test, drawn — p · m against the constant")
 ax.text(x0 + 0.3, y1 - 0.56, "Purpose: check one provider-person pair and decide if that person is helped.", fontsize=7.8, color=C_TXT)
-ccx, ccy = x0 + 1.7, 1.45
+ccx, ccy = x0 + 1.7, (y0 + y1) / 2 - 0.35
 cr = 0.90
 ax.add_patch(Circle((ccx, ccy), cr, fill=False, edgecolor=C_EDGE, linewidth=1.3))
 ang_p, ang_m = 68, 44   # exaggerated apart so the angle is visible
@@ -198,22 +198,36 @@ cmx, cmy = (pv[0] + mv[0]) / 2, (pv[1] + mv[1]) / 2
 ax.text(cmx + 0.10, cmy + 0.10, "chord", fontsize=7.2, color=C_WARN)
 ax.text(ccx - 0.15, ccy - 0.45, "θ (exaggerated ×5)", fontsize=7.4, color=C_WARN)
 nx = x0 + 3.3
+a1 = T.PROV["A"][0]
+mn = T.members["wayne"][T.cov[T.j]]
+j = T.cov[T.j]
+pa, la = math.radians(a1[0]), math.radians(a1[1])
+ma, mla = math.radians(mn[0]), math.radians(mn[1])
+pv, mv = T.unit(*a1), T.unit(*mn)
+prods = [pv[i] * mv[i] for i in range(3)]
+dot = sum(prods)
+theta = math.acos(dot)
+d_arc = T.R * theta
 rows = [
-    (f"Take provider A1's lat, lon: {T.PROV['A'][0][0]}, {T.PROV['A'][0][1]}.", C_WARN),
-    ("Degrees → radians: multiply each by π/180.", C_WARN),
-    (f"p = (cosφ cosλ, cosφ sinλ, sinφ); m = same transform on wayne m{T.cov[T.j]}.", C_WARN),
-    ("Done once per point at build — never per pair.", C_WARN),
-    ("θ = angle between p and m; arc d = R·θ, R = 3958.8 mi.", C_TXT),
-    (f"Our pair: A1 × wayne m{T.cov[T.j]}, d = {T.d_pair:.1f} mi → θ = {math.degrees(T.d_pair / T.R):.4f}°.", C_TXT),
-    (f"Dot product of unit vectors: p·m = cos θ = {T.dot:.6f}.", C_TXT),
-    ("Covered means d ≤ r, i.e. θ ≤ r/R; cosine flips it: p·m ≥ cos(r/R).", C_OK),
-    (f"slack = 1 − p·m = {T.slack:.3e} ≤ const = 1 − cos(r/R) = {T.slack_const:.3e}", C_OK),
-    ("Slack ≤ constant → covered; haversine agrees on this pair.", C_OK),
+    (f"Take provider A1: lat {a1[0]}, lon {a1[1]}, in degrees.", C_WARN),
+    (f"To radians: φ = {a1[0]} × π/180 = {pa:.6f}; λ = {la:.6f}.", C_WARN),
+    ("Unit vector: p = (cosφ cosλ, cosφ sinλ, sinφ).", C_WARN),
+    (f"p = ({pv[0]:.6f}, {pv[1]:.6f}, {pv[2]:.6f}), stored at build.", C_TXT),
+    (f"Member wayne m{j} at ({mn[0]:.2f}, {mn[1]:.2f}): radians {ma:.6f}, {mla:.6f}.", C_WARN),
+    (f"m = ({mv[0]:.6f}, {mv[1]:.6f}, {mv[2]:.6f}), stored at build.", C_TXT),
+    (f"Dot product: {prods[0]:.6f} + {prods[1]:.6f} + {prods[2]:.6f} = {dot:.9f}.", C_TXT),
+    (f"For unit vectors p·m = cos θ, so θ = arccos({dot:.9f}).", C_TXT),
+    (f"θ = {theta:.7f} rad = {math.degrees(theta):.4f}°.", C_TXT),
+    (f"Arc d = R·θ = 3958.8 × {theta:.7f} = {d_arc:.3f} mi; haversine said {T.d_pair:.3f}.", C_TXT),
+    (f"Cover needs d ≤ r = 15 mi: {d_arc:.3f} ≤ 15 → covered.", C_OK),
+    (f"Trig-free form: slack = 1 − p·m = {1 - dot:.4e}.", C_OK),
+    (f"Per-cell constant = 1 − cos(r/R) = {T.slack_const:.4e}.", C_OK),
+    (f"{1 - dot:.4e} ≤ {T.slack_const:.4e} → covered; both tests agree.", C_OK),
 ]
-yy = y1 - 0.85
+yy = y1 - 0.75
 for txt, col in rows:
     ax.text(nx, yy, txt, fontsize=7.9, color=col)
-    yy -= 0.185
+    yy -= 0.16
 ax.text(x0 + 0.3, y0 + 0.06, "small angles: slack ≈ θ²/2 ≈ (d/R)²/2 and const ≈ (r/R)²/2 — the test is d² ≤ r² on the sphere: exact, one dot product per pair, no trig",
         fontsize=7.4, color=C_SUB, style="italic")
 
