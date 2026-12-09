@@ -55,8 +55,10 @@ def test_the_asset_carries_what_the_renderers_read():
 def test_the_page_no_longer_carries_the_blob():
     assert "const GEO = {" not in HTML
     assert '"washtenaw":{"stats"' not in HTML
-    # the win, pinned: 152,837 bytes with the literal inlined, ~121,000 without
-    assert len(HTML) < 130_000, f"page grew to {len(HTML)} bytes — a blob went back inline"
+    # the win, pinned: 152,837 bytes with the literal inlined, ~121,000 without.
+    # 2026-12-08: the six native toy SVG builders added ~19 KB (dc6d97c); the
+    # blob assertions above are the real guard, this number is the tripwire.
+    assert len(HTML) < 150_000, f"page grew to {len(HTML)} bytes — a blob went back inline"
 
 
 def test_the_client_fetches_it_and_waits_for_it():
