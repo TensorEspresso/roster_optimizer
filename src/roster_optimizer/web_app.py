@@ -37,29 +37,12 @@ from .schema import SCHEMA_VERSION, create_schema
 from .scope import derive_scope_from_networks, empty_scope
 
 
-# A Documentation figure draws two county maps from a content asset: one fixed
-# file in the repo, read once and served from memory. Its name is never taken
-# from the request, so the route cannot be pointed at anything else.
+# Docs content assets are fixed-name files in the repo, read once and served
+# from memory. Their names are never taken from the request, so a route cannot
+# be pointed at anything else.
 DOCS_ASSETS = Path(__file__).resolve().parents[2] / "docs" / "assets"
-_geo_figure: bytes | None = None
-_geo_figure_read = False
 
-
-def geo_figure_bytes() -> bytes | None:
-    """docs/assets/geo_figure.json, or None when the file is not installed."""
-    global _geo_figure, _geo_figure_read
-    if not _geo_figure_read:
-        _geo_figure_read = True
-        try:
-            _geo_figure = (DOCS_ASSETS / "geo_figure.json").read_bytes()
-        except OSError:
-            _geo_figure = None
-    return _geo_figure
-
-
-# The architecture diagram is a second fixed-name docs asset. Like the geo
-# figure, its name is never taken from the request, so the route cannot be
-# pointed at anything else.
+# The architecture diagram is served at /assets/architecture.
 _architecture_html: bytes | None = None
 _architecture_html_read = False
 
@@ -1710,247 +1693,37 @@ const T_SUB = 'font-size:11.5px;fill:#5c6b6a';
 const T_BODY = 'font-size:11.5px;fill:#31423f';
 const T_LBL = 'font-size:10.5px;fill:#0e7a6f;font-weight:600';
 
-// The two county maps in the Scoring Engine figures draw from a content asset,
-// not app state: docs/assets/geo_figure.json (member/provider coordinates for one
-// Wayne and one Washtenaw cardiology cell). It is fetched once, on first need.
-let GEO = null;
-let geoLoading = false;
-function loadGeoFigure() {
-  if (GEO || geoLoading) return;
-  geoLoading = true;
-  fetch('/assets/geo-figure.json').then(r => {
-    if (!r.ok) throw new Error('HTTP ' + r.status);
-    return r.json();
-  }).then(d => { GEO = d; geoLoading = false; renderDocs(); })
-    .catch(() => { geoLoading = false; });
-}
-  const N7 = {"network":{"id":7,"name":"Test MI Comm","state":"mi","counties":["washtenaw","wayne"],"specialties":["cardiology","family_medicine"],"lob":["commercial"],"radius_mode":"global","radius":15.0},"one":{"cells":[{"county":"washtenaw","spec":"cardiology","r":15.0,"r_dataset":30.0,"rho":22.7,"reach":37.7,"members":1469,"reach_providers":105,"covering":101,"covered_members":1465,"frac":0.9973,"in_county_providers":138,"entities_covering":1},{"county":"washtenaw","spec":"family_medicine","r":15.0,"r_dataset":15.0,"rho":22.7,"reach":37.7,"members":1469,"reach_providers":54,"covering":51,"covered_members":1465,"frac":0.9973,"in_county_providers":282,"entities_covering":1},{"county":"wayne","spec":"cardiology","r":15.0,"r_dataset":45.0,"rho":21.6,"reach":36.6,"members":8762,"reach_providers":104,"covering":104,"covered_members":4431,"frac":0.5057,"in_county_providers":371,"entities_covering":1},{"county":"wayne","spec":"family_medicine","r":15.0,"r_dataset":30.0,"rho":21.6,"reach":36.6,"members":8762,"reach_providers":53,"covering":52,"covered_members":2804,"frac":0.32,"in_county_providers":964,"entities_covering":1}],"adequacy":70.51,"access_mi":9.57},"universe":{"cells":[{"county":"washtenaw","spec":"cardiology","r":15.0,"r_dataset":30.0,"rho":22.7,"reach":37.7,"members":1469,"reach_providers":605,"covering":358,"covered_members":1465,"frac":0.9973,"in_county_providers":138,"entities_covering":127},{"county":"washtenaw","spec":"family_medicine","r":15.0,"r_dataset":15.0,"rho":22.7,"reach":37.7,"members":1469,"reach_providers":1423,"covering":878,"covered_members":1469,"frac":1.0,"in_county_providers":282,"entities_covering":363},{"county":"wayne","spec":"cardiology","r":15.0,"r_dataset":45.0,"rho":21.6,"reach":36.6,"members":8762,"reach_providers":718,"covering":709,"covered_members":8762,"frac":1.0,"in_county_providers":371,"entities_covering":235},{"county":"wayne","spec":"family_medicine","r":15.0,"r_dataset":30.0,"rho":21.6,"reach":36.6,"members":8762,"reach_providers":1630,"covering":1551,"covered_members":8762,"frac":1.0,"in_county_providers":964,"entities_covering":625}],"adequacy":99.93,"access_mi":1.79,"entities":817,"provider_rows":3165},"stored":{"adequacy":67.35,"access":88.8,"weighted":73.78,"scored_at":"2026-12-02 01:56:21","hash":"3895a2d047f5","entities":1,"provider_rows":1755,"radius_text":"15 mi \u2014 every cell","weights":{"adequacy":0.7,"distance":0.3,"columns":{}}},"members_net":[{"id":2092,"name":"REGENTS OF THE UNIVERSITY OF MICHIGAN (Organization-1003878539)","rows":139,"specs":2}],"rows_by_spec":[{"specialty":"internal_medicine","rows":376},{"specialty":"pediatrics","rows":251},{"specialty":"neurology","rows":100},{"specialty":"cardiology","rows":89},{"specialty":"obstetrics_gynecology","rows":70},{"specialty":"family_medicine","rows":50},{"specialty":"orthopedics","rows":28},{"specialty":"psychiatry","rows":5}]};
 
 function renderDocScoring() {
-  if (!GEO) {
-    loadGeoFigure();
-    return '<div class="soon"><h2>Loading figure data…</h2><p>The county maps in these '
-      + 'figures draw from <code>/assets/geo-figure.json</code>. This tab repaints when it '
-      + 'arrives.</p></div>';
-  }
   // =============================================================== STEP 0 · the journey
-  const nodes = [
-    ['network', 'Test MI Comm', '2 counties · 2 specialties · r 15'],
-    ['cells', '4 cells', 'county × specialty'],
-    ['people', '20,462 visits', '10,231 members × 2 specialties'],
-    ['reach', '3,165 providers', '718 reach one Wayne cell'],
-    ['score', '70.5 → 99.9', 'same cells, different roster'],
-    ['hardware', '48.2M → 23.6M', 'pair tests, no trig'],
-  ];
-  let J = '';
-  nodes.forEach(([k, big, sub], i) => {
-    const x = 40 + i * 152;
-    J += svgCard(x, 54, 138, 92, i === 4 ? '#0e7a6f' : '#c3d2ce');
-    J += `<rect x="${x}" y="54" width="138" height="4" rx="2" fill="${['#8fa3a0', '#0e7a6f', '#0e7a6f', '#0e7a6f', '#b45309', '#31423f'][i]}"/>`;
-    J += svgText(x + 10, 76, `STEP ${i + 1} · ${k.toUpperCase()}`, 'font-size:8.5px;font-weight:700;fill:#0e7a6f;letter-spacing:0.06em');
-    J += svgText(x + 10, 100, big, 'font-size:14px;font-weight:700;fill:#0b5d54');
-    J += svgText(x + 10, 128, sub, 'font-size:9px;fill:#5c6b6a');
-    if (i < 5) J += svgArrow(x + 141, 100, x + 188, 100);
-  });
-  J += svgText(40, 178, 'One real network (fixture snapshot, 2026-12-01) from data/roster_real.db, followed all the way down to the cores that run it.', T_SUB);
-  const f0 = `<svg viewBox="0 0 960 196" role="img" aria-label="journey">${SVG_DEFS}${J}</svg>`;
-
-  // =============================================================== STEP 1 · network → cells
-  const net = N7.network;
-  let S1 = svgText(40, 40, 'THE NETWORK DEFINES THE CELLS — AND THE RADIUS', 'font-size:10.5px;font-weight:700;fill:#0e7a6f;letter-spacing:0.08em');
-  S1 += svgCard(40, 62, 300, 292);
-  S1 += svgText(56, 86, net.name, 'font-size:13px;font-weight:700;fill:#0b5d54');
-  const sc = N7.stored, mem = N7.members_net, shortName = n => n.split(' (')[0];
-  const specRows = N7.rows_by_spec.filter(r => net.specialties.includes(r.specialty))
-    .map(r => r.specialty + ' ' + r.rows).join(' · ');
-  const w = sc.weights;
-  const defRows = [
-    ['state', net.state, 'k'], ['counties', net.counties.join(', '), 'k'],
-    ['specialties', net.specialties.join(', '), 'k'], ['LOB', net.lob.join(', '), 'k'],
-    ['network radius', net.radius + ' mi — every cell', 'hot'],
-    ['', 'one radius, set on the network row; it replaces the per-cell build radii.', 'g'],
-    ['', 'exactly one radius rule is ever in force — never both', 'g'],
-    ['in this network', mem.length + ' contracted entity', 'hot'],
-    ['', mem.map(m => shortName(m.name)).join(', '), 'g'],
-    ['providers within scope', mem.reduce((a, m) => a + m.rows, 0).toLocaleString(), 'k'],
-    ['', "inside the geography + specialties: " + specRows, 'g'],
-    ['stored score', sc.adequacy + ' adequacy · ' + sc.access + ' access', 'k'],
-    ['', 'weighted ' + sc.weighted + ' at ' + w.adequacy + ' / ' + w.distance +
-     ' · scored on demand from the network page', 'g'],
-    ['', 'scored ' + sc.scored_at.slice(0, 16) + ' · hash ' + sc.hash, 'g'],
-  ];
-  defRows.forEach(([k, v, kind], i) => {
-    const y = 106 + i * 16;
-    if (kind === 'g') { S1 += svgText(64, y, v, 'font-size:8.5px;fill:#8fa3a0'); return; }
-    S1 += svgText(56, y, k, 'font-size:9.5px;fill:#8fa3a0');
-    S1 += svgText(164, y, v, kind === 'hot' ? 'font-size:9.5px;font-weight:700;fill:#b45309'
-      : kind === 'amb' ? 'font-size:9.5px;font-weight:700;fill:#5c6b6a' : 'font-size:9.5px;fill:#31423f');
-  });
-  S1 += svgArrow(344, 170, 366, 170);
-  const tile = (key, x, y, w) => {
-    const g = GEO[key], st = g.stats;
-    const hh = g.hh, hw = g.hw, h = w * hh / hw;
-    const PX = lon => x + (lon - (g.c[0] - hw)) / (2 * hw) * w, PY = lat => y + ((g.c[1] + hh) - lat) / (2 * hh) * h;
-    let o = `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="8" fill="#f6f9f8" stroke="#d3e0dd" stroke-width="1.1"/>`;
-    for (const p of g.members) o += `<circle cx="${PX(p[0]).toFixed(1)}" cy="${PY(p[1]).toFixed(1)}" r="1.5" fill="#7d918e"/>`;
-    o += svgText(x + 10, y + 18, st.county, 'font-size:11px;font-weight:700;fill:#0b5d54');
-    o += svgText(x + 10, y + h - 10, st.members.toLocaleString() + ' members', 'font-size:9.5px;fill:#5c6b6a');
-    return { svg: o, h };
-  };
-  const tW = tile('wayne', 372, 62, 218), tA = tile('washtenaw', 610, 62, 218);
-  S1 += tW.svg + tA.svg;
-  S1 += svgText(372, 62 + tW.h + 18, 'each county is scored once per specialty — members are shared, cells are not', 'font-size:9.5px;fill:#5c6b6a');
-  S1 += svgText(40, 368, 'the universe — 817 entities / 3,165 providers that COULD be contracted — is the search space,', 'font-size:9.5px;fill:#5c6b6a');
-  S1 += svgText(40, 382, 'not this network. steps 2 to 4 sweep it; the score above belongs to the contracted entities only.', 'font-size:9.5px;fill:#5c6b6a');
-  const chips = [['wayne', 'cardiology', '8,762'], ['wayne', 'family medicine', '8,762'],
-                 ['washtenaw', 'cardiology', '1,469'], ['washtenaw', 'family medicine', '1,469']];
-  S1 += svgText(40, 404, 'the four cells this network will score', 'font-size:10.5px;font-weight:700;fill:#0b5d54');
-  chips.forEach(([cty, spec, nmem], i) => {
-    const x = 40 + i * 224;
-    S1 += svgCard(x, 416, 214, 76, '#c3d2ce');
-    S1 += `<rect x="${x}" y="416" width="214" height="4" rx="2" fill="#0e7a6f"/>`;
-    S1 += svgText(x + 12, 440, `${cty} × ${spec}`, 'font-size:10.5px;font-weight:700;fill:#0b5d54');
-    S1 += svgText(x + 12, 458, nmem + ' members', 'font-size:9.5px;fill:#31423f');
-    S1 += svgText(x + 12, 476, 'scored at the network radius: 15 mi', 'font-size:9px;fill:#8a5a2b');
-    if (i < 3) S1 += svgArrow(x + 216, 454, x + 222, 454);
-  });
-  S1 += svgText(40, 534, '2 counties × 2 specialties = 4 cells · 20,462 member-visits. Network 8 is the same machinery at 736 cells and 41,059 visits — cell count is the cost driver.', T_BODY);
-  const f1 = `<svg viewBox="0 0 960 552" role="img" aria-label="network to cells">${SVG_DEFS}${S1}</svg>`;
-
-  // =============================================================== STEP 2 · inside a cell
-  const geoPanel = (g, x, y, w) => {
-    const st = g.stats, c = g.c, hw = g.hw, hh = g.hh, h = w * hh / hw;
-    const PX = lon => x + (lon - (c[0] - hw)) / (2 * hw) * w;
-    const PY = lat => y + ((c[1] + hh) - lat) / (2 * hh) * h;
-    const kdeg = h / (2 * hh), rp = (st.r / 69.0) * kdeg, rpr = (st.reach / 69.0) * kdeg;
-    const cx = PX(c[0]), cy = PY(c[1]);
-    let o = `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="8" fill="#fbfcfb" stroke="#d3e0dd" stroke-width="1.2"/>`;
-    o += `<circle cx="${cx}" cy="${cy}" r="${rpr.toFixed(1)}" fill="none" stroke="#8fa3a0" stroke-width="1.3" stroke-dasharray="6 5"/>`;
-    o += `<circle cx="${cx}" cy="${cy}" r="${rp.toFixed(1)}" fill="rgba(14,122,111,0.07)" stroke="#0e7a6f" stroke-width="1.6"/>`;
-    for (const p of g.members) o += `<circle cx="${PX(p[0]).toFixed(1)}" cy="${PY(p[1]).toFixed(1)}" r="1.1" fill="#9aa7a5"/>`;
-    for (const p of g.noncov) o += `<circle cx="${PX(p[0]).toFixed(1)}" cy="${PY(p[1]).toFixed(1)}" r="2.6" fill="#fff" stroke="#8fa3a0" stroke-width="1.2"/>`;
-    for (const p of g.covState) o += `<circle cx="${PX(p[0]).toFixed(1)}" cy="${PY(p[1]).toFixed(1)}" r="2.8" fill="#fff" stroke="#b45309" stroke-width="1.6"/>`;
-    for (const p of g.covOut) o += `<circle cx="${PX(p[0]).toFixed(1)}" cy="${PY(p[1]).toFixed(1)}" r="2.8" fill="#fff" stroke="#0e7a6f" stroke-width="1.6"/>`;
-    for (const p of g.covIn) o += `<circle cx="${PX(p[0]).toFixed(1)}" cy="${PY(p[1]).toFixed(1)}" r="2.6" fill="#0e7a6f"/>`;
-    for (const p of g.roster) o += `<rect x="${(PX(p[0]) - 3).toFixed(1)}" y="${(PY(p[1]) - 3).toFixed(1)}" width="6" height="6" rx="1" fill="#16243d" stroke="#ffffff" stroke-width="1"/>`;
-    const sb = 5 / 69.0 * kdeg;
-    o += `<line x1="${x + 14}" y1="${y + h - 16}" x2="${(x + 14 + sb).toFixed(1)}" y2="${y + h - 16}" stroke="#31423f" stroke-width="1.6"/>`;
-    o += svgText(x + 14, y + h - 22, '5 mi', 'font-size:9px;fill:#31423f');
-    o += svgText(cx - 30, cy - rp - 12, 'r 15 · adequacy test', 'font-size:9.5px;font-weight:700;fill:#0b5d54;stroke:#ffffff;stroke-width:4;paint-order:stroke');
-    o += svgText(cx + rpr - 116, cy - rpr + 13, `r+ρ ${st.reach} · sweep`, 'font-size:9.5px;font-weight:700;fill:#5c6b6a;stroke:#ffffff;stroke-width:4;paint-order:stroke');
-    return { svg: o, h };
-  };
-  const pW = geoPanel(GEO.wayne, 40, 76, 430), pA = geoPanel(GEO.washtenaw, 500, 76, 420);
-  let S2 = svgText(40, 40, 'INSIDE ONE CELL — MEMBERS, PROVIDERS, AND THE RADIUS THAT DECIDES', 'font-size:10.5px;font-weight:700;fill:#0e7a6f;letter-spacing:0.08em');
-  S2 += svgText(40, 62, 'scoring runs on the network: cell → its members → providers that service the cell · one sweep feeds both scores · the r test decides coverage', T_SUB);
-  S2 += pW.svg + pA.svg;
-  const base2 = 76 + Math.max(pW.h, pA.h);
-  const stW = GEO.wayne.stats, stA = GEO.washtenaw.stats;
-  const cap = (x, lines) => lines.map(([t, style, dy], i) => svgText(x, base2 + 20 + i * dy, t, style)).join('');
-  S2 += cap(40, [['wayne × cardiology — pool = the network universe', T_TITLE, 19],
-                 [`sweep r+ρ ${stW.reach} mi → ${stW.reach_providers} candidates → ${stW.covering} pass the r 15 test`, T_BODY, 18],
-                 ['adequacy reads the pass/fail bit → 8,762 / 8,762 members covered', 'font-size:11.5px;font-weight:700;fill:#0b5d54', 17],
-                 ['access reads the nearest distance → mean 1.49 mi, furthest member 6.3 mi', 'font-size:11.5px;font-weight:700;fill:#0b5d54', 16],
-                 ['371 in Wayne · 338 in other counties · 56 entities reach Wayne from outside only', 'font-size:11px;fill:#8a5a2b', 16],
-                 ['squares = one-entity roster: 104 providers → 4,431 / 8,762, mean 13.93 mi', 'font-size:11px;fill:#b45309', 16],
-                 ['the cell is the network’s; coverage depends on which entities you contract', T_SUB, 16]]);
-  S2 += cap(500, [['washtenaw × cardiology — pool = the network universe', T_TITLE, 19],
-                  [`sweep r+ρ ${stA.reach} mi → ${stA.reach_providers} candidates → ${stA.covering} pass the r 15 test`, T_BODY, 18],
-                  ['adequacy → 1,465 / 1,469 members covered', 'font-size:11.5px;font-weight:700;fill:#0b5d54', 17],
-                  ['access → mean 3.32 mi; 4 members at 16.6 mi, nobody inside 15', 'font-size:11.5px;font-weight:700;fill:#0b5d54', 16],
-                  [`138 filed in Washtenaw · 220 in other counties`, 'font-size:11px;fill:#8a5a2b', 16],
-                  ['squares = one-entity roster: 105 providers → 1,465 / 1,469, mean 4.28 mi', 'font-size:11px;fill:#b45309', 16],
-                  ['same members, same radius — only the contracted entities differ', T_SUB, 16]]);
-  const leg2 = (x, y, kind, label) => {
-    const g = { in: '<circle cx="8" cy="-3" r="2.6" fill="#0e7a6f"/>', out: '<circle cx="8" cy="-3" r="2.8" fill="#fff" stroke="#0e7a6f" stroke-width="1.6"/>',
-      state: '<circle cx="8" cy="-3" r="2.8" fill="#fff" stroke="#b45309" stroke-width="1.6"/>', mem: '<circle cx="8" cy="-3" r="1.1" fill="#9aa7a5"/>',
-      ros: '<rect cx="8" x="4" y="-7" width="8" height="8" rx="1.5" fill="#16243d" stroke="#ffffff" stroke-width="1"/>',
-      hol: '<circle cx="8" cy="-3" r="2.6" fill="#fff" stroke="#8fa3a0" stroke-width="1.2"/>' }[kind];
-    return `<g transform="translate(${x},${y})">${g}${svgText(18, 0, label, 'font-size:10px;fill:#31423f')}</g>`;
-  };
-  const ly = base2 + 132;
-  const f2 = `<svg viewBox="0 0 960 ${Math.round(ly + 14)}" role="img" aria-label="cell geography">${SVG_DEFS}${S2}
-    ${leg2(40, ly, 'in', 'covers, in county')}${leg2(190, ly, 'out', 'covers, other county')}
-    ${leg2(340, ly, 'hol', 'in sweep, does not cover')}${leg2(500, ly, 'mem', 'QHP member')}
-    ${leg2(596, ly, 'ros', 'provider of a contracted entity (roster)')}${leg2(830, ly, 'state', 'other state (0 at r 15)')}</svg>`;
-
-  // =============================================================== STEP 3 · what "covered" means
-  const rnd = (seed => () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff))(7);
-  const NB = 30, SQ = 27, x3 = 40, y3 = 106;
-  const rc = [], mA = [], mB = [], un = [];
-  for (let i = 0; i < NB; i++) { const a = rnd() % 4 === 0 ? 1 : 0, b = rnd() % 3 === 0 ? 1 : 0, c = rnd() % 5 === 0 ? 1 : 0; mA.push(a); mB.push(b); un.push(c); rc.push(a + b + c); }
-  let S3 = svgText(40, 40, 'HOW A CELL REMEMBERS COVERAGE — BITS AND REFERENCE COUNTS', 'font-size:10.5px;font-weight:700;fill:#0e7a6f;letter-spacing:0.08em');
-  S3 += svgText(40, 62, 'wayne × cardiology holds 8,762 members = 137 uint64 words; the roster keeps one bit per member, not one row per provider', T_SUB);
-  S3 += svgText(40, 78, 'a 30-member slice, one row per table:', 'font-size:10.5px;fill:#5c6b6a');
-  const row3 = (y, vals, title, colors) => {
-    let o = svgText(x3, y - 8, title, 'font-size:10px;font-weight:700;fill:#0b5d54');
-    vals.forEach((v, i) => {
-      const xx = x3 + i * SQ;
-      o += `<rect x="${xx}" y="${y}" width="23" height="23" rx="3" fill="${colors[i]}" stroke="#c3d2ce" stroke-width="0.9"/>`;
-      const dark = ['#0e7a6f', '#3ba396', '#8cc7bf', '#d97706'].indexOf(colors[i]) >= 0;
-      if (v !== null) o += svgText(xx + 7, y + 16, String(v), `font-size:10px;font-weight:700;fill:${dark ? '#ffffff' : '#0b5d54'}`);
+  const toyJourney = () => {
+    const nodes = [
+      ['network', 'Toy network', '3 counties · 1 specialty · r 15'],
+      ['cells', '3 cells', 'county × specialty'],
+      ['people', '15 members', '6 + 4 + 5 bucketed by county'],
+      ['reach', '3 providers', 'A 2 · B 1 · C 1'],
+      ['score', '66.7 / 53.5', 'adequacy / access'],
+      ['hardware', 'POPCNT', '64 bits per instruction'],
+    ];
+    let J = '';
+    nodes.forEach(([k, big, sub], i) => {
+      const x = 40 + i * 152;
+      J += svgCard(x, 54, 138, 92, i === 4 ? '#0e7a6f' : '#c3d2ce');
+      J += `<rect x="${x}" y="54" width="138" height="4" rx="2" fill="${['#8fa3a0', '#0e7a6f', '#0e7a6f', '#0e7a6f', '#b45309', '#31423f'][i]}"/>`;
+      J += svgText(x + 10, 76, `STEP ${i + 1} · ${k.toUpperCase()}`, 'font-size:8.5px;font-weight:700;fill:#0e7a6f;letter-spacing:0.06em');
+      J += svgText(x + 10, 100, big, 'font-size:13px;font-weight:700;fill:#0b5d54');
+      J += svgText(x + 10, 128, sub, 'font-size:8.5px;fill:#5c6b6a');
+      if (i < 5) J += svgArrow(x + 141, 100, x + 188, 100);
     });
-    return o;
+    J += svgText(40, 178, 'The toy example used throughout this tab: three entities, three counties, 15 members — followed all the way down to the cores that run it.', T_SUB);
+    return `<svg viewBox="0 0 960 196" role="img" aria-label="journey">${SVG_DEFS}${J}</svg>`;
   };
-  S3 += row3(y3, rc, 'refcount — how many contracted entities reach this member', rc.map(v => (v === 0 ? '#ffffff' : v === 1 ? '#cfe6e2' : v === 2 ? '#8cc7bf' : '#3ba396')));
-  S3 += row3(y3 + 58, un, 'union bitset of the roster', un.map(v => v ? '#0e7a6f' : '#ffffff'));
-  S3 += row3(y3 + 116, mA, 'candidate entity A — its own coverage mask, built once', mA.map(v => v ? '#0e7a6f' : '#ffffff'));
-  S3 += row3(y3 + 174, mB, 'candidate entity B — its own coverage mask, built once', mB.map(v => v ? '#0e7a6f' : '#ffffff'));
-  const gain = mA.map((v, i) => v && !un[i] ? 1 : 0);
-  S3 += row3(y3 + 232, gain, 'A AND NOT union — the only thing a candidate can change', gain.map(v => v ? '#d97706' : '#f1f5f4'));
-  S3 += svgText(x3, y3 + 290, `adequacy counts covered members per cell → cached integer, read in O(1)`, T_BODY);
-  S3 += svgText(x3, y3 + 308, `candidate gain = popcount(mask AND NOT union) → ${gain.reduce((a, b) => a + b, 0)} new members here, and POPCNT does 64 at a time`, 'font-size:11.5px;font-weight:700;fill:#0b5d54');
-  S3 += svgText(x3, y3 + 326, 'add: OR the mask and refcount++ · remove: refcount--, clear the bit only at 0 — nothing is recomputed', T_SUB);
-  const f3 = `<svg viewBox="0 0 960 ${y3 + 344}" role="img" aria-label="bitset">${SVG_DEFS}${S3}</svg>`;
-
-  // =============================================================== STEP 4 · the score
-  const one = N7.one.cells, uni2 = N7.universe.cells;
-  let S4 = svgText(40, 40, 'THE SCORE IS TWO MEANS OVER THE SAME FOUR CELLS', 'font-size:10.5px;font-weight:700;fill:#0e7a6f;letter-spacing:0.08em');
-  S4 += svgText(40, 62, 'same network, same radius, two rosters — this is the gap the optimizer walks', T_SUB);
-  const y4 = 100, bw = 300;
-  S4 += svgText(210, y4 - 10, 'share of the cell’s members covered', 'font-size:9.5px;fill:#8fa3a0');
-  one.forEach((c, i) => {
-    const y = y4 + i * 56;
-    S4 += svgText(40, y + 12, `${c.county} × ${c.spec === 'family_medicine' ? 'family med' : 'cardiology'}`, 'font-size:10.5px;font-weight:700;fill:#0b5d54');
-    S4 += `<rect x="210" y="${y}" width="${(c.frac * bw).toFixed(1)}" height="13" rx="3" fill="#b45309"/>`;
-    S4 += svgText(210 + c.frac * bw + 6, y + 11, `${(c.frac * 100).toFixed(2)}%  ·  ${c.covered_members.toLocaleString()}/${c.members.toLocaleString()}`, 'font-size:9.5px;font-weight:700;fill:#8a5a2b');
-    const u = uni2[i];
-    S4 += `<rect x="210" y="${y + 17}" width="${(u.frac * bw).toFixed(1)}" height="13" rx="3" fill="#0e7a6f"/>`;
-    S4 += svgText(210 + u.frac * bw + 6, y + 28, `${(u.frac * 100).toFixed(2)}%  ·  ${u.covered_members.toLocaleString()}/${u.members.toLocaleString()}`, 'font-size:9.5px;font-weight:700;fill:#0b5d54');
-    S4 += `<line x1="${210 + bw}" y1="${y - 6}" x2="${210 + bw}" y2="${y + 34}" stroke="#eef2f1" stroke-width="1"/>`;
-  });
-  S4 += svgText(210, y4 + 4 * 56 + 6, 'amber = roster of one entity (Regents of Michigan: 139 providers within scope)', 'font-size:9.5px;fill:#8a5a2b');
-  S4 += svgText(210, y4 + 4 * 56 + 22, 'teal  = roster of all 817 universe entities — the ceiling the search climbs toward', 'font-size:9.5px;fill:#0b5d54');
-  const rx = 690, ry = 96;
-  const stat = (y, label, v1, v2, note) => {
-    let o = svgText(rx, y, label, 'font-size:10.5px;font-weight:700;fill:#0b5d54');
-    o += svgText(rx, y + 22, v1, 'font-size:19px;font-weight:700;fill:#b45309');
-    o += svgText(rx + 96, y + 22, v2, 'font-size:19px;font-weight:700;fill:#0e7a6f');
-    o += svgText(rx, y + 40, note, 'font-size:9px;fill:#5c6b6a');
-    return o;
-  };
-  S4 += svgCard(rx - 18, ry - 24, 268, 344, '#c3d2ce');
-  S4 += svgText(rx, ry - 4, net.name + ', scored', 'font-size:10.5px;font-weight:700;fill:#0e7a6f;letter-spacing:0.06em');
-  S4 += stat(ry + 24, 'adequacy', '70.51', '99.93', '100 × mean of the four shares above');
-  S4 += stat(ry + 100, 'raw access', '9.57 mi', '1.79 mi', 'mean distance to the nearest contracted provider');
-  S4 += `<text x="${rx}" y="${ry + 190}" style="font-size:10.5px;font-weight:700;fill:#0b5d54">access, graded 0–100</text>`;
-  S4 += svgText(rx, ry + 210, 'each cell grades the mile figures against its own', 'font-size:9px;fill:#5c6b6a');
-  S4 += svgText(rx, ry + 224, 'radius r — 100 × (1 − d/r), d capped at r; a member at', 'font-size:9px;fill:#5c6b6a');
-  S4 += svgText(rx, ry + 238, 'or beyond r contributes 0. No normalization range.', 'font-size:9px;fill:#8a5a2b');
-  S4 += svgText(rx, ry + 262, 'weighted score', 'font-size:10.5px;font-weight:700;fill:#0b5d54');
-  S4 += svgText(rx, ry + 284, '0.7 × adequacy + 0.3 × access', 'font-size:12px;font-weight:700;fill:#31423f');
-  S4 += svgText(rx, ry + 302, 'weights stored on the network row', 'font-size:9px;fill:#5c6b6a');
-
-  const cl4 = ['Washtenaw is nearly covered by one entity because it is that entity’s home county; Wayne is not.',
-               'The only way Wayne moves is a provider set that actually reaches Wayne members —',
-               'which is what the reach sweep enumerates, and what the union bitset prices at one instruction per 64 members.'];
-  cl4.forEach((s, i) => S4 += svgText(40, y4 + 4 * 56 + 52 + i * 18, s, 'font-size:11.5px;fill:#31423f'));
-  const f4 = `<svg viewBox="0 0 960 ${y4 + 4 * 56 + 104}" role="img" aria-label="score">${SVG_DEFS}${S4}</svg>`;
+  const f0 = toyJourney();
 
   // =============================================================== STEP 5 · cost
   const LMIN = Math.log10(1e5), LMAX = Math.log10(1e13), BW5 = 520, x5 = 232;
   const lb5 = v => Math.max(4, ((Math.log10(v) - LMIN) / (LMAX - LMIN)) * BW5);
-  const scopes = [[net.name + ' · 4 cells', 48210000, 23552308, '2.05×'],
+  const scopes = [['small scope' + ' · 4 cells', 48210000, 23552308, '2.05×'],
                   ['SE-Michigan · 24 cells', 296808270, 207354444, '1.43×'],
                   ['Michigan · 664 cells', 1965123500, 417796491, '4.70×'],
                   ['national · 25,136 cells', 2381769251160, 24387738430, '97.7×']];
@@ -1971,9 +1744,9 @@ function renderDocScoring() {
     S5 += `<text x="936" y="${y + 24}" text-anchor="end" style="font-size:13px;font-weight:700;fill:#0b5d54">${ratio}</text>`;
   });
   S5 += svgText(x5, y5 + 196, 'amber = the pre-optimization analysis (haversine, trig per pair) · teal = the shipped engine (squared-chord gate, trig-free pair test)', T_SUB);
-  S5 += svgText(40, y5 + 222, net.name + ' update: the max_distance sweep is removed — the build seeds thresholds with a fixed 20,000 mi placeholder, not a dataset-wide scan.', T_BODY);
+  S5 += svgText(40, y5 + 222, 'small scope' + ' update: the max_distance sweep is removed — the build seeds thresholds with a fixed 20,000 mi placeholder, not a dataset-wide scan.', T_BODY);
   S5 += svgText(40, y5 + 240, 'the ramp caps every distance at the cell radius, so the placeholder never enters a decision; the bars above date from the pre-removal analysis.', T_BODY);
-  const hot = [[net.name, 0.13e6], ['SE-Michigan', 1.64e6], ['Michigan', 4.73e6], ['national', 187e6]];
+  const hot = [['small scope', 0.13e6], ['SE-Michigan', 1.64e6], ['Michigan', 4.73e6], ['national', 187e6]];
   const y6 = y5 + 276;
   S5 += svgText(40, y6 - 12, 'hot state after the build, planned layout (bytes)', 'font-size:10.5px;font-weight:700;fill:#0b5d54');
   const bar6 = (y, name, v, col) => {
@@ -1983,7 +1756,7 @@ function renderDocScoring() {
     return o;
   };
   hot.forEach(([n, v], i) => S5 += bar6(y6 + i * 26, n, v, i === 0 ? '#3ba396' : '#0e7a6f'));
-  S5 += svgText(x5, y6 + 118, net.name + '’s whole working set is 0.13 MB — it lives in one core’s L2.', 'font-size:11.5px;font-weight:700;fill:#0b5d54');
+  S5 += svgText(x5, y6 + 118, 'small scope' + '’s whole working set is 0.13 MB — it lives in one core’s L2.', 'font-size:11.5px;font-weight:700;fill:#0b5d54');
   S5 += svgText(x5, y6 + 136, 'Michigan needs the shared L3; its working set is the mask cache plus the reach index. The pre-S4 Michigan tables were 4.50 GB and lived in RAM.', 'font-size:11.5px;font-weight:700;fill:#0b5d54');
   const f5 = `<svg viewBox="0 0 960 ${y6 + 152}" role="img" aria-label="cost">${SVG_DEFS}${S5}</svg>`;
 
@@ -1992,7 +1765,7 @@ function renderDocScoring() {
   const lm = Math.log10(1e4), lx = Math.log10(1e10), LW6 = 230, ebx = 190;
   const lbw = v => ((Math.log10(v) - lm) / (lx - lm)) * LW6;
   const rows6 = [['L1d  32 KB / core', 32768, '#cfe6e2'], ['L2  256 KB / core', 262144, '#8cc7bf'],
-                 ['L3  9 MB shared', 9437184, '#5fb3a8'], [net.name + ' hot state', 0.13e6, '#0e7a6f'],
+                 ['L3  9 MB shared', 9437184, '#5fb3a8'], ['small scope' + ' hot state', 0.13e6, '#0e7a6f'],
                  ['Michigan hot state (planned layout)', 4.73e6, '#0e7a6f'], ['pre-S4 Michigan tables (historical)', 4.50e9, '#b45309']];
   S6 += svgText(40, 96, 'the hierarchy, to scale (log bytes)', 'font-size:10.5px;font-weight:700;fill:#0b5d54');
   [[9437184, 'L3 ceiling', '#0e7a6f'], [262144, 'L2', '#5c6b6a']].forEach(([v, lab, col]) => {
@@ -2009,7 +1782,7 @@ function renderDocScoring() {
     S6 += near ? `<text x="${(ebx + lbw(v) - 8).toFixed(1)}" y="${y + 10}" text-anchor="end" style="font-size:9px;font-weight:700;fill:#ffffff">${txt}</text>`
                : svgText(ebx + lbw(v) + 6, y + 11, txt, `font-size:9px;font-weight:700;fill:${col === '#b45309' ? '#8a5a2b' : '#0b5d54'}`);
   });
-  S6 += svgText(40, 300, net.name + ' fits in one core’s L2;', 'font-size:10px;font-weight:700;fill:#0b5d54');
+  S6 += svgText(40, 300, 'small scope' + ' fits in one core’s L2;', 'font-size:10px;font-weight:700;fill:#0b5d54');
   S6 += svgText(40, 315, 'Michigan fits in the shared L3;', 'font-size:10px;font-weight:700;fill:#0b5d54');
   S6 += svgText(40, 330, 'the pre-S4 Michigan tables were 477× past L3 and re-read RAM per candidate', 'font-size:10px;font-weight:700;fill:#8a5a2b');
   const sx = 480, sy = 118;
@@ -2201,7 +1974,7 @@ function renderDocScoring() {
   };
   const TOYS = { 1: toySvg1, 2: toySvg2, 3: toySvg3, 4: toySvg4, 5: toySvg5, 6: toySvg6 };
   const toy = (n, cap) => TOYS[n]() + `<div class="doc-note">Toy example · ${cap}</div>`;
-  const provNote = `<div class="doc-note">The figures on this tab are a fixture snapshot: network 7 "Test MI Comm" (two Michigan counties, two specialties), scored 2026-12-01. The blank slate of 2026-12-08 removed that row from the database; the snapshot keeps the page stable. The map panels plot the real member and provider positions from the same snapshot. Your own networks score live on the Networks page.</div>`;
+  const provNote = `<div class="doc-note">Every figure on this tab uses one example: the toy network — three entities, three counties, 15 members — drawn with the same formulas the engine runs. Part B timing and bit-width figures are measured on real scopes (SE-Michigan, Michigan, national); each number says which scope it belongs to.</div>`;
 
   // ---- new figure: storage and freshness (step 5) ----
   let S7 = svgText(40, 40, 'HOW THE SCORE IS STORED — AND HOW FRESHNESS IS CHECKED', 'font-size:10.5px;font-weight:700;fill:#0e7a6f;letter-spacing:0.08em');
@@ -2221,13 +1994,13 @@ function renderDocScoring() {
     + box('Step 0 · The journey, end to end', 'See the whole path a network takes before it has a score.',
           'A network starts as one row in the database. It becomes cells. Cells hold members. Members reach providers. Two means over those cells become the score. The cores below the score run the loops. Six stops, one direction.', f0)
     + box('Step 1 · The network becomes data', 'Show how one network row turns into the three tables the engine reads.',
-          'The app reads the network row, then reads SQLite once: the provider pool inside the geography and specialties, the members inside the cells, and the radius table. The radius rule lives on the row. Exactly one radius rule is in force. Nothing else is held in memory.', f1 + toy(1, 'the world as saved — who A, B, C are') + toy(2, 'row → canonical spec → hash'))
+          'The app reads the network row, then reads SQLite once: the provider pool inside the geography and specialties, the members inside the cells, and the radius table. The radius rule lives on the row. Exactly one radius rule is in force. Nothing else is held in memory.', toy(1, 'the world as saved — who A, B, C are') + toy(2, 'row → canonical spec → hash'))
     + box('Step 2 · Inside one cell', 'Show who is in scope for one cell, and the sweep that finds them.',
-          'One cell is one county times one specialty. Its members live inside it. The engine sweeps a wider radius, r plus rho, to find every provider that could reach the cell. Providers inside the sweep are candidates. Providers inside the radius r are the ones that can cover.', f2 + toy(3, 'reach prune — rings r and r + ρ') + toy(4, 'the pair test — p · m against the constant'))
+          'One cell is one county times one specialty. Its members live inside it. The engine sweeps a wider radius, r plus rho, to find every provider that could reach the cell. Providers inside the sweep are candidates. Providers inside the radius r are the ones that can cover.', toy(3, 'reach prune — rings r and r + ρ') + toy(4, 'the pair test — p · m against the constant'))
     + box('Step 3 · What covered means', 'Show the data structure that remembers coverage without storing rows.',
-          'The cell keeps one bit per member, not one row per provider. Each contracted entity keeps its own coverage mask, built once. The union mask is the OR of all member masks. A candidate changes the union only where its mask is set and the union is not. That gain is one popcount per 64 members. Add ORs the mask and raises a reference count. Remove lowers the count and clears the bit at zero. Nothing is recomputed.', f3 + toy(5, 'coverage masks — county-local bits'))
+          'The cell keeps one bit per member, not one row per provider. Each contracted entity keeps its own coverage mask, built once. The union mask is the OR of all member masks. A candidate changes the union only where its mask is set and the union is not. That gain is one popcount per 64 members. Add ORs the mask and raises a reference count. Remove lowers the count and clears the bit at zero. Nothing is recomputed.', toy(5, 'coverage masks — county-local bits'))
     + box('Step 4 · How the score is calculated', 'Show the two means and the one weighted number.',
-          'Adequacy is the mean share of covered members across the cells. Access grades each member against its own cell radius: a member at distance d contributes 100 × (1 − d / r), capped at zero beyond r. The cell value is 100 × the mean contribution. The scalar is the mean over scored cells. The weighted score is the network weights times the two means. The weights live on the network row.', f4 + toy(6, 'scores out the door — unchanged by S2'))
+          'Adequacy is the mean share of covered members across the cells. Access grades each member against its own cell radius: a member at distance d contributes 100 × (1 − d / r), capped at zero beyond r. The cell value is 100 × the mean contribution. The scalar is the mean over scored cells. The weighted score is the network weights times the two means. The weights live on the network row.', toy(6, 'scores out the door — unchanged by S2'))
     + box('Step 5 · How the score is stored', 'Show where the score lives and how the app knows it is fresh.',
           'The rescore writes one row per network: adequacy, access, weighted, cell count, member count, entity count, and the detail JSON behind the report. The row also carries a membership hash. The app compares the hash to the current membership on every read. A mismatch marks the row stale and the network page offers a rescore. Derived counts per entity are written in the same pass.', f7)
     + provNote;
@@ -3221,7 +2994,6 @@ document.getElementById('net-save').addEventListener('click', async () => {
 
 refresh();
 fetchNetworks();
-loadGeoFigure();
 </script>
 </body>
 </html>
@@ -3674,19 +3446,6 @@ class OptimizerHandler(BaseHTTPRequestHandler):
             self.send_header("Location", "/#docs")
             self.send_header("Content-Length", "0")
             self.end_headers()
-            return
-        if path == "/assets/geo-figure.json":
-            data = geo_figure_bytes()
-            if data is None:
-                self._send_json(404, {"error": "docs asset not installed",
-                                      "path": "docs/assets/geo_figure.json"})
-                return
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(data)))
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.wfile.write(data)
             return
         if path == "/assets/architecture":
             data = architecture_html_bytes()
