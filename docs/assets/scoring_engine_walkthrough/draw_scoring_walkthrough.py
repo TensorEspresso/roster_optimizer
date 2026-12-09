@@ -22,7 +22,7 @@ ax.text(8, 11.85, "Scoring engine · step by step, drawn — the toy network A �
         fontsize=16, fontweight="bold", color=C_TXT)
 ax.text(8, 11.52, "Three entities: A has 2 providers in wayne · B has 1 provider in washtenaw · C has 1 provider far from every county. 15 members, bucketed by county.",
         ha="center", fontsize=8.8, color=C_SUB)
-ax.text(8, 0.14, "Touchpoints: p2 → S2 canonical spec · p3 → S2 reach prune · p4 → S2 squared-chord pair test · p5 → S2 county-local masks · p6 → S1 names + S4 ramp · incremental add/remove = S3/S4, not drawn",
+ax.text(8, 0.14, "Touchpoints: toy2 → canonical spec · toy3 → reach prune · toy4 → squared-chord pair test · toy5 → county-local masks · toy6 → names + ramp · incremental add/remove = S3/S4, not drawn",
         ha="center", fontsize=7.4, color=C_SUB)
 
 ROWS = [(7.05, 11.3), (3.35, 6.75), (0.35, 3.05)]
@@ -86,7 +86,7 @@ def chip(x, y, text, col, w=None):
     return w
 
 # ============ P1: the world ============
-x0, y0, x1, y1 = panel(0, 0, "Step 1 · the world as saved — who A, B, C are")
+x0, y0, x1, y1 = panel(0, 0, "Toy 1 · the world as saved — who A, B, C are")
 ax.text(x0 + 0.3, y1 - 0.56, "Purpose: show who is in this network and where everyone lives.", fontsize=7.8, color=C_TXT)
 mx0, my0, mw, mh = map_area(x0, y0, x1, y1, 0.95)
 for c in T.CENT: county_blob(mx0, my0, mw, mh, c); members_dots(mx0, my0, mw, mh, c)
@@ -108,7 +108,7 @@ ax.text(x0 + 0.25, y0 + 0.16, "Blue dots = 15 members, bucketed by county (wayne
         fontsize=7.4, color=C_SUB, style="italic")
 
 # ============ P2: spec card ============
-x0, y0, x1, y1 = panel(1, 0, "Step 2 · row → canonical spec → hash")
+x0, y0, x1, y1 = panel(1, 0, "Toy 2 · row → canonical spec → hash")
 ax.text(x0 + 0.3, y1 - 0.56, "Purpose: read the saved settings into one agreed description of the network.", fontsize=7.8, color=C_TXT)
 def card(cy, title, lines, col):
     ax.add_patch(FancyBboxPatch((x0 + 0.3, cy - 1.15), x1 - x0 - 0.6, 1.15,
@@ -129,7 +129,7 @@ ax.text(x0 + 0.3, y0 + 0.20, "scope.network_scope_spec → scope_hash (scope.py)
         fontsize=7.4, color=C_SUB, style="italic")
 
 # ============ P3: reach map ============
-x0, y0, x1, y1 = panel(0, 1, "Step 3 · reach prune — rings r and r + ρ around each centroid")
+x0, y0, x1, y1 = panel(0, 1, "Toy 3 · reach prune — rings r and r + ρ around each centroid")
 ax.text(x0 + 0.3, y1 - 0.56, "Purpose: skip providers that are too far to help anyone in a county.", fontsize=7.8, color=C_TXT)
 mx0, my0, mw, mh = map_area(x0, y0, x1, y1, 0.95)
 for c in T.CENT:
@@ -157,7 +157,7 @@ ax.text(x0 + 0.25, y0 + 0.06, "A provider outside r + ρ of a centroid can cover
         fontsize=7.4, color=C_SUB, style="italic")
 
 # ============ P4: masks ============
-x0, y0, x1, y1 = panel(0, 2, "Step 5 · coverage masks — county-local bits")
+x0, y0, x1, y1 = panel(0, 2, "Toy 5 · coverage masks — county-local bits")
 ax.text(x0 + 0.3, y1 - 0.56, "Purpose: remember which people each provider can help, as yes/no boxes.", fontsize=7.8, color=C_TXT)
 bw, bh = 0.42, 0.30
 ry = y1 - 0.95
@@ -179,7 +179,7 @@ ax.text(x0 + 0.3, y0 + 0.06, "Member ids restart per county bucket: wayne m0–m
         fontsize=7.4, color=C_SUB, style="italic")
 
 # ============ P5: pair geometry ============
-x0, y0, x1, y1 = panel(1, 1, "Step 4 · the pair test, drawn — p · m against the constant")
+x0, y0, x1, y1 = panel(1, 1, "Toy 4 · the pair test, drawn — p · m against the constant")
 ax.text(x0 + 0.3, y1 - 0.56, "Purpose: check one provider-person pair and decide if that person is helped.", fontsize=7.8, color=C_TXT)
 ccx, ccy = x0 + 1.7, (y0 + y1) / 2 - 0.35
 cr = 0.90
@@ -236,7 +236,7 @@ ax.text(x0 + 0.3, y0 + 0.02, "Small angles: slack ≈ θ²/2 ≈ (d/R)²/2 and c
         fontsize=7.4, color=C_SUB, style="italic")
 
 # ============ P6: score bars ============
-x0, y0, x1, y1 = panel(1, 2, "Step 6 · scores out the door — unchanged by S2")
+x0, y0, x1, y1 = panel(1, 2, "Toy 6 · scores out the door — unchanged by S2")
 ax.text(x0 + 0.3, y1 - 0.56, "Purpose: turn the yes/no boxes into the numbers the app shows.", fontsize=7.8, color=C_TXT)
 groups = [("wayne", T.adeq["wayne"] * 100, T.acc_cell["wayne"]),
           ("washtenaw", T.adeq["washtenaw"] * 100, T.acc_cell["washtenaw"]),
@@ -260,3 +260,23 @@ ax.text(x0 + 0.3, y0 + 0.01, "access(cell) = 100 × mean over members of max(0, 
 
 plt.savefig(os.path.join(HERE, "scoring_engine_walkthrough.png"), facecolor=fig.get_facecolor(), bbox_inches="tight")
 print("saved")
+# ---- per-panel PNGs for the docs page (cropped from the exact-geometry buffer) ----
+import io
+from PIL import Image as PILImage
+buf = io.BytesIO()
+fig.savefig(buf, format="png", dpi=fig.dpi)
+im = PILImage.open(buf)
+W, H = im.size
+RECTS = {"toy1": (0, 0), "toy2": (1, 0), "toy3": (0, 1), "toy4": (1, 1), "toy5": (0, 2), "toy6": (1, 2)}
+panels_dir = os.path.join(HERE, "panels")
+os.makedirs(panels_dir, exist_ok=True)
+for key, (col, row) in RECTS.items():
+    x0, x1 = COLS[col]
+    y0, y1 = ROWS[row]
+    pad = 0.12
+    px0 = int((x0 - pad) / 16.0 * W)
+    px1 = int((x1 + pad) / 16.0 * W)
+    py0 = int((1.0 - (y1 + pad) / 12.2) * H)
+    py1 = int((1.0 - (y0 - pad) / 12.2) * H)
+    im.crop((px0, py0, px1, py1)).save(os.path.join(panels_dir, key + ".png"))
+print("panels saved:", sorted(os.listdir(panels_dir)))

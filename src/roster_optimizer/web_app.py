@@ -41,6 +41,7 @@ from .scope import derive_scope_from_networks, empty_scope
 # file in the repo, read once and served from memory. Its name is never taken
 # from the request, so the route cannot be pointed at anything else.
 DOCS_ASSETS = Path(__file__).resolve().parents[2] / "docs" / "assets"
+WALKTHROUGH_PANELS = frozenset(f"toy{i}.png" for i in range(1, 7))
 _geo_figure: bytes | None = None
 _geo_figure_read = False
 
@@ -1235,6 +1236,7 @@ HTML = """<!DOCTYPE html>
   .doc-fig h3 { margin: 0 0 8px; font-size: 12px; color: #0b5d54;
                 text-transform: uppercase; letter-spacing: 0.06em; }
   .doc-fig svg { width: 100%; height: auto; display: block; }
+  .doc-fig img { width: 100%; height: auto; display: block; margin-top: 8px; border-radius: 8px; }
   .hw-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 12px; }
   .hw-card { border: 1px solid #dfe7e5; border-radius: 10px; padding: 12px 14px; background: #fff; }
   .hw-card h4 { margin: 0 0 2px; font-size: 14px; }
@@ -2047,6 +2049,8 @@ function renderDocScoring() {
     `<div class="doc-note"><b>Purpose.</b> ${purpose}</div>` +
     (prose ? `<p class="doc-prose">${prose}</p>` : '') + (svg || '') + `</div>`;
   const part = (label) => `<div class="doc-part">${label}</div>`;
+  const toy = (n, cap) => `<img src="/assets/walkthrough/toy${n}.png" alt="${cap}" loading="lazy">` +
+    `<div class="doc-note">Toy example · ${cap}</div>`;
   const provNote = `<div class="doc-note">The figures on this tab are a fixture snapshot: network 7 "Test MI Comm" (two Michigan counties, two specialties), scored 2026-12-01. The blank slate of 2026-12-08 removed that row from the database; the snapshot keeps the page stable. The map panels plot the real member and provider positions from the same snapshot. Your own networks score live on the Networks page.</div>`;
 
   // ---- new figure: storage and freshness (step 5) ----
@@ -2067,13 +2071,13 @@ function renderDocScoring() {
     + box('Step 0 · The journey, end to end', 'See the whole path a network takes before it has a score.',
           'A network starts as one row in the database. It becomes cells. Cells hold members. Members reach providers. Two means over those cells become the score. The cores below the score run the loops. Six stops, one direction.', f0)
     + box('Step 1 · The network becomes data', 'Show how one network row turns into the three tables the engine reads.',
-          'The app reads the network row, then reads SQLite once: the provider pool inside the geography and specialties, the members inside the cells, and the radius table. The radius rule lives on the row. Exactly one radius rule is in force. Nothing else is held in memory.', f1)
+          'The app reads the network row, then reads SQLite once: the provider pool inside the geography and specialties, the members inside the cells, and the radius table. The radius rule lives on the row. Exactly one radius rule is in force. Nothing else is held in memory.', f1 + toy(1, 'the world as saved — who A, B, C are') + toy(2, 'row → canonical spec → hash'))
     + box('Step 2 · Inside one cell', 'Show who is in scope for one cell, and the sweep that finds them.',
-          'One cell is one county times one specialty. Its members live inside it. The engine sweeps a wider radius, r plus rho, to find every provider that could reach the cell. Providers inside the sweep are candidates. Providers inside the radius r are the ones that can cover.', f2)
+          'One cell is one county times one specialty. Its members live inside it. The engine sweeps a wider radius, r plus rho, to find every provider that could reach the cell. Providers inside the sweep are candidates. Providers inside the radius r are the ones that can cover.', f2 + toy(3, 'reach prune — rings r and r + ρ') + toy(4, 'the pair test — p · m against the constant'))
     + box('Step 3 · What covered means', 'Show the data structure that remembers coverage without storing rows.',
-          'The cell keeps one bit per member, not one row per provider. Each contracted entity keeps its own coverage mask, built once. The union mask is the OR of all member masks. A candidate changes the union only where its mask is set and the union is not. That gain is one popcount per 64 members. Add ORs the mask and raises a reference count. Remove lowers the count and clears the bit at zero. Nothing is recomputed.', f3)
+          'The cell keeps one bit per member, not one row per provider. Each contracted entity keeps its own coverage mask, built once. The union mask is the OR of all member masks. A candidate changes the union only where its mask is set and the union is not. That gain is one popcount per 64 members. Add ORs the mask and raises a reference count. Remove lowers the count and clears the bit at zero. Nothing is recomputed.', f3 + toy(5, 'coverage masks — county-local bits'))
     + box('Step 4 · How the score is calculated', 'Show the two means and the one weighted number.',
-          'Adequacy is the mean share of covered members across the cells. Access grades each member against its own cell radius: a member at distance d contributes 100 × (1 − d / r), capped at zero beyond r. The cell value is 100 × the mean contribution. The scalar is the mean over scored cells. The weighted score is the network weights times the two means. The weights live on the network row.', f4)
+          'Adequacy is the mean share of covered members across the cells. Access grades each member against its own cell radius: a member at distance d contributes 100 × (1 − d / r), capped at zero beyond r. The cell value is 100 × the mean contribution. The scalar is the mean over scored cells. The weighted score is the network weights times the two means. The weights live on the network row.', f4 + toy(6, 'scores out the door — unchanged by S2'))
     + box('Step 5 · How the score is stored', 'Show where the score lives and how the app knows it is fresh.',
           'The rescore writes one row per network: adequacy, access, weighted, cell count, member count, entity count, and the detail JSON behind the report. The row also carries a membership hash. The app compares the hash to the current membership on every read. A mismatch marks the row stale and the network page offers a rescore. Derived counts per entity are written in the same pass.', f7)
     + provNote;
@@ -3541,6 +3545,24 @@ class OptimizerHandler(BaseHTTPRequestHandler):
                                       "path": "docs/assets/architecture_diagram.html"})
                 return
             self._send_html(200, data.decode("utf-8"))
+            return
+        if path.startswith("/assets/walkthrough/"):
+            name = path[len("/assets/walkthrough/"):]
+            if name not in WALKTHROUGH_PANELS:
+                self._send_json(404, {"error": "unknown walkthrough panel"})
+                return
+            fpath = DOCS_ASSETS / "scoring_engine_walkthrough" / "panels" / name
+            if not fpath.exists():
+                self._send_json(404, {"error": "walkthrough panel not installed",
+                                      "path": str(fpath)})
+                return
+            data = fpath.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
             return
         if path == "/api/state":
             with self.lock:
