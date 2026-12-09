@@ -1,24 +1,21 @@
-"""Gate: the six toy-example panels exist, the page references them, and the
-asset route serves only known panels."""
+"""Gate: the toy examples live in native page style, not as pasted images.
+
+The six toy figures are inline SVG builders (toySvg1..toySvg6) in the scoring
+renderer. The PNG pipeline (panels directory, /assets/walkthrough route) is gone.
+"""
 from pathlib import Path
 
-import roster_optimizer.web_app as wa
-
 ROOT = Path(__file__).resolve().parents[1]
-PANELS = ROOT / "docs" / "assets" / "scoring_engine_walkthrough" / "panels"
+SRC = (ROOT / "src" / "roster_optimizer" / "web_app.py").read_text()
 
 
-def test_panels_exist():
-    for i in range(1, 7):
-        f = PANELS / f"toy{i}.png"
-        assert f.exists() and f.stat().st_size > 10_000, f
+def test_toy_figures_are_native_builders():
+    for n in range(1, 7):
+        assert f"toySvg{n}" in SRC, f"missing toySvg{n}"
 
 
-def test_page_references_panels():
-    src = (ROOT / "src" / "roster_optimizer" / "web_app.py").read_text()
-    assert "/assets/walkthrough/toy${n}.png" in src
-    assert "WALKTHROUGH_PANELS" in src
-
-
-def test_route_set_matches_files():
-    assert wa.WALKTHROUGH_PANELS == frozenset(f"toy{i}.png" for i in range(1, 7))
+def test_png_pipeline_is_gone():
+    assert "/assets/walkthrough/" not in SRC
+    assert "WALKTHROUGH_PANELS" not in SRC
+    panels = ROOT / "docs" / "assets" / "scoring_engine_walkthrough" / "panels"
+    assert not panels.exists()

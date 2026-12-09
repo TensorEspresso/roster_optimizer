@@ -260,23 +260,3 @@ ax.text(x0 + 0.3, y0 + 0.01, "access(cell) = 100 × mean over members of max(0, 
 
 plt.savefig(os.path.join(HERE, "scoring_engine_walkthrough.png"), facecolor=fig.get_facecolor(), bbox_inches="tight")
 print("saved")
-# ---- per-panel PNGs for the docs page (cropped from the exact-geometry buffer) ----
-import io
-from PIL import Image as PILImage
-buf = io.BytesIO()
-fig.savefig(buf, format="png", dpi=fig.dpi)
-im = PILImage.open(buf)
-W, H = im.size
-RECTS = {"toy1": (0, 0), "toy2": (1, 0), "toy3": (0, 1), "toy4": (1, 1), "toy5": (0, 2), "toy6": (1, 2)}
-panels_dir = os.path.join(HERE, "panels")
-os.makedirs(panels_dir, exist_ok=True)
-for key, (col, row) in RECTS.items():
-    x0, x1 = COLS[col]
-    y0, y1 = ROWS[row]
-    pad = 0.12
-    px0 = int((x0 - pad) / 16.0 * W)
-    px1 = int((x1 + pad) / 16.0 * W)
-    py0 = int((1.0 - (y1 + pad) / 12.2) * H)
-    py1 = int((1.0 - (y0 - pad) / 12.2) * H)
-    im.crop((px0, py0, px1, py1)).save(os.path.join(panels_dir, key + ".png"))
-print("panels saved:", sorted(os.listdir(panels_dir)))

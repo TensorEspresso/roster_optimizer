@@ -41,7 +41,6 @@ from .scope import derive_scope_from_networks, empty_scope
 # file in the repo, read once and served from memory. Its name is never taken
 # from the request, so the route cannot be pointed at anything else.
 DOCS_ASSETS = Path(__file__).resolve().parents[2] / "docs" / "assets"
-WALKTHROUGH_PANELS = frozenset(f"toy{i}.png" for i in range(1, 7))
 _geo_figure: bytes | None = None
 _geo_figure_read = False
 
@@ -1236,7 +1235,6 @@ HTML = """<!DOCTYPE html>
   .doc-fig h3 { margin: 0 0 8px; font-size: 12px; color: #0b5d54;
                 text-transform: uppercase; letter-spacing: 0.06em; }
   .doc-fig svg { width: 100%; height: auto; display: block; }
-  .doc-fig img { width: 100%; height: auto; display: block; margin-top: 8px; border-radius: 8px; }
   .hw-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 12px; }
   .hw-card { border: 1px solid #dfe7e5; border-radius: 10px; padding: 12px 14px; background: #fff; }
   .hw-card h4 { margin: 0 0 2px; font-size: 14px; }
@@ -2049,8 +2047,160 @@ function renderDocScoring() {
     `<div class="doc-note"><b>Purpose.</b> ${purpose}</div>` +
     (prose ? `<p class="doc-prose">${prose}</p>` : '') + (svg || '') + `</div>`;
   const part = (label) => `<div class="doc-part">${label}</div>`;
-  const toy = (n, cap) => `<img src="/assets/walkthrough/toy${n}.png" alt="${cap}" loading="lazy">` +
-    `<div class="doc-note">Toy example · ${cap}</div>`;
+  // ---- toy-example figures, native page style (same palette and cards as every other figure) ----
+  const TC = { a: '#0e7a6f', b: '#b45309', c: '#8fa3a0', mem: '#7d918e', blob: '#f6f9f8', edge: '#d3e0dd',
+               EYE: 'font-size:10.5px;font-weight:700;fill:#0e7a6f;letter-spacing:0.08em' };
+  const toySvg1 = () => {
+    const K = 4;  // px per mile
+    const cosw = Math.cos(42.35 * Math.PI / 180);
+    const cent = { wayne: [210, 150, 42.35, cosw], washtenaw: [520, 160, 42.28, Math.cos(42.28 * Math.PI / 180)],
+                   oakland: [780, 120, 42.95, Math.cos(42.95 * Math.PI / 180)] };
+    const MEM = { wayne: [[-.04,.03],[.02,-.05],[-.06,-.02],[.05,.04],[-.01,.06],[.06,-.06]],
+                  washtenaw: [[-.03,.04],[.02,-.03],[-.04,-.04],[.04,.02]],
+                  oakland: [[-.04,.02],[.03,-.03],[-.02,.04],[.04,.04],[-.04,-.04]] };
+    let s = svgText(40, 34, 'WHO IS IN THIS NETWORK — THREE ENTITIES, THREE COUNTY BUCKETS', TC.EYE);
+    s += svgText(40, 52, 'A has 2 providers in wayne · B has 1 in washtenaw · C has 1 far from every county · 15 members, bucketed by county', T_SUB);
+    for (const [c, [cx, cy, , cw]] of Object.entries(cent)) {
+      s += `<ellipse cx="${cx}" cy="${cy}" rx="95" ry="68" fill="${TC.blob}" stroke="${TC.edge}" stroke-width="1.2"/>`;
+      s += svgText(cx, cy - 76, c, 'font-size:10px;font-weight:700;fill:#0b5d54;text-anchor:middle');
+      s += `<path d="M${cx} ${cy - 6} l2 4 4 1 -3 3 1 4 -4 -2 -4 2 1 -4 -3 -3 4 -1 z" fill="${TC.mem}"/>`;
+      for (const [la, lo] of MEM[c]) {
+        const dx = lo * 69 * cw * K, dy = -(la - cent[c][2]) * 69 * K;
+        s += `<circle cx="${(cx + dx).toFixed(1)}" cy="${(cy + dy).toFixed(1)}" r="2.4" fill="${TC.mem}"/>`;
+      }
+    }
+    const prov = { A: { pts: [[232, 132], [196, 168]], col: TC.a },
+                   B: { pts: [[520, 160]], col: TC.b },
+                   C: { pts: [[905, 62]], col: TC.c } };
+    for (const [name, { pts, col }] of Object.entries(prov)) {
+      pts.forEach(([x, y], i) => {
+        s += `<circle cx="${x}" cy="${y}" r="5.5" fill="${col}" stroke="#ffffff" stroke-width="1.2"/>`;
+        if (i === 0) s += svgText(x + 9, y - 6, name, 'font-size:10px;font-weight:700;fill:' + col);
+      });
+    }
+    s += `<line x1="897" y1="54" x2="913" y2="70" stroke="#31423f" stroke-width="2"/>`;
+    s += `<line x1="897" y1="70" x2="913" y2="54" stroke="#31423f" stroke-width="2"/>`;
+    s += svgText(905, 88, '62 mi out', 'font-size:9px;fill:#5c6b6a;text-anchor:middle');
+    const chips = [['A · 2 providers · in wayne', TC.a], ['B · 1 provider · in washtenaw', TC.b], ['C · 1 provider · far out', TC.c]];
+    chips.forEach(([txt, col], i) => {
+      const x = 40 + i * 300, w = 0.10 + 0.062 * 0 + 240;
+      s += `<rect x="${x}" y="248" width="272" height="24" rx="6" fill="#ffffff" stroke="${col}" stroke-width="1.3"/>`;
+      s += svgText(x + 12, 264, txt, 'font-size:9.5px;font-weight:700;fill:' + col);
+    });
+    s += svgText(40, 292, 'Grey dots = 15 members, bucketed by county (wayne 6 · washtenaw 4 · oakland 5). Star = county centroid.', T_SUB);
+    return `<svg viewBox="0 0 960 300" role="img" aria-label="toy world">${SVG_DEFS}${s}</svg>`;
+  };
+  const toySvg2 = () => {
+    let s = svgText(40, 34, 'ROW → CANONICAL SPEC → HASH', TC.EYE);
+    s += svgCard(40, 50, 880, 78);
+    s += svgText(56, 72, 'networks row (as stored)', 'font-size:10px;font-weight:700;fill:#b45309');
+    s += svgText(56, 94, 'states ["mi"] · counties ["wayne","washtenaw","oakland"] · specialties ["cardiology"]', 'font-size:9.5px;fill:#31423f;font-family:ui-monospace,Menlo,monospace');
+    s += svgText(56, 112, 'radius_mode global · radius_mi 15.0 · radii {}', 'font-size:9.5px;fill:#31423f;font-family:ui-monospace,Menlo,monospace');
+    s += svgArrow(480, 132, 480, 158);
+    s += svgCard(40, 162, 880, 78, '#0e7a6f');
+    s += svgText(56, 184, 'NetworkSpec → hash 423bfa8a9fd5221a', 'font-size:10px;font-weight:700;fill:#0e7a6f');
+    s += svgText(56, 206, 'states {mi} · counties {oakland, wayne, washtenaw} · specialties {cardiology}', 'font-size:9.5px;fill:#31423f;font-family:ui-monospace,Menlo,monospace');
+    s += svgText(56, 224, 'radius_mi 15.0 · radii {} — one spelling, authoritative', 'font-size:9.5px;fill:#31423f;font-family:ui-monospace,Menlo,monospace');
+    s += svgText(40, 258, 'scope.network_scope_spec → scope_hash (scope.py). D2 made one spelling authoritative.', T_SUB);
+    return `<svg viewBox="0 0 960 268" role="img" aria-label="toy spec card">${SVG_DEFS}${s}</svg>`;
+  };
+  const toySvg3 = () => {
+    const K = 4;
+    const cent = { wayne: [230, 170, 5.2], washtenaw: [540, 180, 3.4], oakland: [790, 140, 3.4] };
+    let s = svgText(40, 34, 'REACH PRUNE — RINGS r AND r + ρ AROUND EACH CENTROID', TC.EYE);
+    s += svgText(40, 52, 'A provider outside r + ρ of a centroid can cover no member there — the triangle inequality makes the discard exact', T_SUB);
+    for (const [c, [cx, cy, rho]] of Object.entries(cent)) {
+      s += `<circle cx="${cx}" cy="${cy}" r="${(rho * K).toFixed(1)}" fill="none" stroke="${TC.a}" stroke-width="1.4"/>`;
+      s += `<circle cx="${cx}" cy="${cy}" r="${(15 * K)}" fill="rgba(14,122,111,0.05)" stroke="${TC.a}" stroke-width="1.6"/>`;
+      s += `<circle cx="${cx}" cy="${cy}" r="${((15 + rho) * K).toFixed(1)}" fill="none" stroke="${TC.b}" stroke-width="1.2" stroke-dasharray="6 5"/>`;
+      s += `<path d="M${cx} ${cy - 6} l2 4 4 1 -3 3 1 4 -4 -2 -4 2 1 -4 -3 -3 4 -1 z" fill="${TC.mem}"/>`;
+      s += svgText(cx, cy - 15 * K - 12, c, 'font-size:10px;font-weight:700;fill:#0b5d54;text-anchor:middle');
+    }
+    s += svgText(230 + 15 * K + 6, 170 - 6, 'r = 15 mi', 'font-size:9px;font-weight:700;fill:#0e7a6f');
+    s += svgText(230 + (15 + 5.2) * K + 6, 170 + 14, 'r + ρ ≈ 20.2 mi', 'font-size:9px;font-weight:700;fill:#b45309');
+    s += `<circle cx="252" cy="152" r="5.5" fill="${TC.a}" stroke="#fff" stroke-width="1.2"/>`;
+    s += `<circle cx="212" cy="188" r="5.5" fill="${TC.a}" stroke="#fff" stroke-width="1.2"/>`;
+    s += `<circle cx="540" cy="180" r="5.5" fill="${TC.b}" stroke="#fff" stroke-width="1.2"/>`;
+    s += `<circle cx="905" cy="70" r="5.5" fill="${TC.c}" stroke="#fff" stroke-width="1.2"/>`;
+    s += `<line x1="897" y1="62" x2="913" y2="78" stroke="#31423f" stroke-width="2"/>`;
+    s += `<line x1="897" y1="78" x2="913" y2="62" stroke="#31423f" stroke-width="2"/>`;
+    s += svgText(905, 96, 'C · 62 mi', 'font-size:9px;fill:#5c6b6a;text-anchor:middle');
+    const chips = [['A → {wayne}', TC.a], ['B → {washtenaw}', TC.b], ['C → { } · 62 mi > 15 + ρ', TC.c]];
+    chips.forEach(([txt, col], i) => {
+      const x = 40 + i * 300;
+      s += `<rect x="${x}" y="286" width="272" height="24" rx="6" fill="#ffffff" stroke="${col}" stroke-width="1.3"/>`;
+      s += svgText(x + 12, 302, txt, 'font-size:9.5px;font-weight:700;fill:' + col);
+    });
+    s += svgText(40, 330, 'ρ = radius to the farthest member of the county bucket (metric ball), set once per county at build.', T_SUB);
+    return `<svg viewBox="0 0 960 340" role="img" aria-label="toy reach prune">${SVG_DEFS}${s}</svg>`;
+  };
+  const toySvg4 = () => {
+    let s = svgText(40, 34, 'THE PAIR TEST, DRAWN — p · m AGAINST THE CONSTANT', TC.EYE);
+    s += svgCard(40, 50, 300, 300);
+    s += `<circle cx="190" cy="205" r="95" fill="none" stroke="${TC.edge}" stroke-width="1.3"/>`;
+    s += svgArrow(190, 205, 237, 123);
+    s += svgArrow(190, 205, 263, 144);
+    s += `<line x1="237" y1="123" x2="263" y2="144" stroke="${TC.b}" stroke-width="1.4" stroke-dasharray="5 4"/>`;
+    s += svgText(243, 112, 'p — provider A1', 'font-size:9.5px;font-weight:700;fill:#0e7a6f');
+    s += svgText(268, 152, 'm — farthest covered member', 'font-size:9.5px;font-weight:700;fill:#b45309');
+    s += svgText(168, 232, 'θ (exaggerated ×5)', 'font-size:9px;fill:#5c6b6a');
+    s += svgText(150, 258, 'chord', 'font-size:9px;fill:#b45309');
+    const rows = [
+      ['Unit vector p (A1) = (0.088232, −0.733402, 0.674045) — stored at build.', '#31423f'],
+      ['Unit vector m = (0.088615, −0.734422, 0.672883) — stored at build.', '#31423f'],
+      ['Dot product p·m = 0.999999 → θ = arccos(0.999999).', '#31423f'],
+      ['Arc d = R·θ = 6.30 mi; haversine agreed to 0.00 mi.', '#31423f'],
+      ['Cover test d ≤ r: 6.30 ≤ 15 → covered.', '#0e7a6f'],
+      ['Trig-free form: slack = 1 − p·m = 1.267e-06.', '#0e7a6f'],
+      ['Per-cell constant = 1 − cos(r/R) = 7.178e-06.', '#0e7a6f'],
+      ['1.267e-06 ≤ 7.178e-06 → covered; both tests agree.', '#0e7a6f'],
+    ];
+    rows.forEach(([txt, col], i) => s += svgText(380, 78 + i * 26, txt, 'font-size:9.5px;fill:' + col));
+    s += svgText(380, 300, 'Unit vector: a point’s direction as an arrow of length 1 from the Earth’s center; length 1 makes p·m exactly cos θ.', T_SUB);
+    s += svgText(380, 318, 'Built once per point; each pair test is 3 multiplies + 2 adds + 1 compare on cached vectors — no trig per pair.', T_SUB);
+    s += svgText(380, 336, 'Small angles: slack ≈ θ²/2 ≈ (d/R)²/2 and const ≈ (r/R)²/2 — the test is d² ≤ r² on the sphere: exact, no trig.', T_SUB);
+    return `<svg viewBox="0 0 960 350" role="img" aria-label="toy pair test">${SVG_DEFS}${s}</svg>`;
+  };
+  const toySvg5 = () => {
+    let s = svgText(40, 34, 'COVERAGE MASKS — COUNTY-LOCAL BITS', TC.EYE);
+    const rows = [['wayne', '111111'], ['washtenaw', '001111'], ['oakland', '000000']];
+    rows.forEach(([c, bits], r) => {
+      const y = 70 + r * 62;
+      s += svgText(40, y + 14, c, 'font-size:10px;font-weight:700;fill:#0b5d54');
+      for (let i = 0; i < bits.length; i++) {
+        const on = bits[i] === '1';
+        s += `<rect x="${130 + i * 30}" y="${y}" width="24" height="18" rx="3" fill="${on ? TC.a : '#f1f5f4'}" stroke="${on ? TC.a : TC.edge}" stroke-width="1.1"/>`;
+        s += svgText(136 + i * 30, y + 30, 'm' + i, 'font-size:8px;fill:#5c6b6a');
+      }
+      const n = bits.split('').filter(b => b === '1').length;
+      s += svgText(130 + bits.length * 30 + 16, y + 14, `${bits.length} bits · ${n}/${bits.length} covered`, 'font-size:9.5px;fill:#5c6b6a');
+    });
+    s += svgText(40, 262, 'Green = covered member bit. Each cell’s mask is one bit per member of its own county bucket — no dead bits.', T_SUB);
+    s += svgText(40, 278, 'Member ids restart per county bucket: wayne m0–m5 · washtenaw m0–m3 · oakland m0–m4.', T_SUB);
+    return `<svg viewBox="0 0 960 288" role="img" aria-label="toy masks">${SVG_DEFS}${s}</svg>`;
+  };
+  const toySvg6 = () => {
+    let s = svgText(40, 34, 'SCORES OUT THE DOOR — ADEQUACY AND ACCESS PER CELL', TC.EYE);
+    s += `<rect x="40" y="48" width="120" height="22" rx="6" fill="#ffffff" stroke="${TC.a}" stroke-width="1.3"/>`;
+    s += svgText(52, 63, 'adequacy %', 'font-size:9px;font-weight:700;fill:#0e7a6f');
+    s += `<rect x="170" y="48" width="130" height="22" rx="6" fill="#ffffff" stroke="#8cc7bf" stroke-width="1.3"/>`;
+    s += svgText(182, 63, 'access / 100', 'font-size:9px;font-weight:700;fill:#5fb3a8');
+    const rows = [['wayne', 100.0, 84.8], ['washtenaw', 100.0, 75.7], ['oakland', 0.0, 0.0], ['network', 66.7, 53.5]];
+    rows.forEach(([name, a, acc], i) => {
+      const y = 92 + i * 38;
+      const bold = name === 'network';
+      s += svgText(40, y + 12, name, 'font-size:10px;font-weight:' + (bold ? '700' : '400') + ';fill:#0b5d54');
+      s += `<rect x="200" y="${y}" width="${(420 * a / 100).toFixed(1)}" height="11" rx="3" fill="${TC.a}"/>`;
+      s += svgText(200 + 420 * a / 100 + 8, y + 10, a.toFixed(1), 'font-size:9px;font-weight:700;fill:#0e7a6f');
+      s += `<rect x="200" y="${y + 15}" width="${(420 * acc / 100).toFixed(1)}" height="11" rx="3" fill="#8cc7bf"/>`;
+      s += svgText(200 + 420 * acc / 100 + 8, y + 25, acc.toFixed(1), 'font-size:9px;font-weight:700;fill:#5fb3a8');
+    });
+    s += svgText(40, 252, 'adequacy(cell) = 100 × covered / total — covered = nearest specialty provider within r', 'font-size:9px;fill:#0e7a6f');
+    s += svgText(40, 268, 'access(cell) = 100 × mean over members of max(0, 1 − d/r) · network = mean over cells', 'font-size:9px;fill:#5fb3a8');
+    return `<svg viewBox="0 0 960 278" role="img" aria-label="toy scores">${SVG_DEFS}${s}</svg>`;
+  };
+  const TOYS = { 1: toySvg1, 2: toySvg2, 3: toySvg3, 4: toySvg4, 5: toySvg5, 6: toySvg6 };
+  const toy = (n, cap) => TOYS[n]() + `<div class="doc-note">Toy example · ${cap}</div>`;
   const provNote = `<div class="doc-note">The figures on this tab are a fixture snapshot: network 7 "Test MI Comm" (two Michigan counties, two specialties), scored 2026-12-01. The blank slate of 2026-12-08 removed that row from the database; the snapshot keeps the page stable. The map panels plot the real member and provider positions from the same snapshot. Your own networks score live on the Networks page.</div>`;
 
   // ---- new figure: storage and freshness (step 5) ----
@@ -3545,24 +3695,6 @@ class OptimizerHandler(BaseHTTPRequestHandler):
                                       "path": "docs/assets/architecture_diagram.html"})
                 return
             self._send_html(200, data.decode("utf-8"))
-            return
-        if path.startswith("/assets/walkthrough/"):
-            name = path[len("/assets/walkthrough/"):]
-            if name not in WALKTHROUGH_PANELS:
-                self._send_json(404, {"error": "unknown walkthrough panel"})
-                return
-            fpath = DOCS_ASSETS / "scoring_engine_walkthrough" / "panels" / name
-            if not fpath.exists():
-                self._send_json(404, {"error": "walkthrough panel not installed",
-                                      "path": str(fpath)})
-                return
-            data = fpath.read_bytes()
-            self.send_response(200)
-            self.send_header("Content-Type", "image/png")
-            self.send_header("Content-Length", str(len(data)))
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.wfile.write(data)
             return
         if path == "/api/state":
             with self.lock:
