@@ -1826,19 +1826,20 @@ function renderDocScoring() {
   const toySvg1 = () => {
     const K = 4;  // px per mile
     const cosw = Math.cos(42.35 * Math.PI / 180);
-    const cent = { wayne: [210, 150, 42.35, cosw], washtenaw: [520, 160, 42.28, Math.cos(42.28 * Math.PI / 180)],
-                   oakland: [780, 120, 42.95, Math.cos(42.95 * Math.PI / 180)] };
-    const MEM = { wayne: [[-.04,.03],[.02,-.05],[-.06,-.02],[.05,.04],[-.01,.06],[.06,-.06]],
-                  washtenaw: [[-.03,.04],[.02,-.03],[-.04,-.04],[.04,.02]],
-                  oakland: [[-.04,.02],[.03,-.03],[-.02,.04],[.04,.04],[-.04,-.04]] };
+    const cent = { wayne: [210, 150, 42.35, -83.10, cosw],
+                   washtenaw: [520, 160, 42.28, -83.74, Math.cos(42.28 * Math.PI / 180)],
+                   oakland: [780, 120, 42.95, -83.30, Math.cos(42.95 * Math.PI / 180)] };
+    const MEM = { wayne: [[42.39, -83.07], [42.30, -83.15], [42.30, -83.05], [42.40, -83.10], [42.25, -83.20], [42.45, -83.00]],
+                  washtenaw: [[42.32, -83.70], [42.25, -83.78], [42.30, -83.65], [42.35, -83.80]],
+                  oakland: [[42.99, -83.25], [42.90, -83.35], [42.92, -83.38], [43.00, -83.20], [42.85, -83.45]] };
     let s = svgText(40, 34, 'WHO IS IN THIS NETWORK — THREE ENTITIES, THREE COUNTY BUCKETS', TC.EYE);
     s += svgText(40, 52, 'A has 2 providers in wayne · B has 1 in washtenaw · C has 1 far from every county · 15 members, bucketed by county', T_SUB);
-    for (const [c, [cx, cy, , cw]] of Object.entries(cent)) {
+    for (const [c, [cx, cy]] of Object.entries(cent)) {
       s += `<ellipse cx="${cx}" cy="${cy}" rx="95" ry="68" fill="${TC.blob}" stroke="${TC.edge}" stroke-width="1.2"/>`;
       s += svgText(cx, cy - 76, c, 'font-size:10px;font-weight:700;fill:#0b5d54;text-anchor:middle');
       s += `<path d="M${cx} ${cy - 6} l2 4 4 1 -3 3 1 4 -4 -2 -4 2 1 -4 -3 -3 4 -1 z" fill="${TC.mem}"/>`;
       for (const [la, lo] of MEM[c]) {
-        const dx = lo * 69 * cw * K, dy = -(la - cent[c][2]) * 69 * K;
+        const dx = (lo - cent[c][3]) * 69 * cent[c][4] * K, dy = -(la - cent[c][2]) * 69 * K;
         s += `<circle cx="${(cx + dx).toFixed(1)}" cy="${(cy + dy).toFixed(1)}" r="2.4" fill="${TC.mem}"/>`;
       }
     }
