@@ -13,7 +13,7 @@ This repository is the merged product of two projects:
 
 The app's native engine is its own C++ bitset engine — county-local coverage masks materialized on demand, delta evaluation per candidate. It tackles the same pairwise-distance problem the GPU track benchmarks, but the two are separate pillars (`docs/PLAN.md` §8).
 
-**New here? Open the Documentation tab in the app** — the **Hardware Stack** sub-tab (topology + the three machines, with measured timings) and the **Data Layer** sub-tab (source pins → builder → the thirteen-table schema with real row counts). Run `--web` and visit `http://<host>:8765/#docs`; `/docs` redirects there. (The standalone `explainer.html` and `tools/build_explainer.py` were retired 2026-12-01 — the in-app sub-tabs are the single docs surface.)
+**New here? Open the Documentation tab in the app** — the **Hardware Stack** sub-tab (topology + the three machines, with measured timings), the **Data Layer** sub-tab (source pins → builder → the thirteen-table schema with real row counts), and the **Engine Tour** sub-tab — the interactive tour of the native C++ engine from `docs/learning/`, embedded live. Run `--web` and visit `http://<host>:8765/#docs`; `/docs` redirects there, and `/#docs/tour` opens the Engine Tour directly. (The standalone `explainer.html` and `tools/build_explainer.py` were retired 2026-12-01 — the in-app sub-tabs are the single docs surface.)
 
 ## Approach
 
@@ -25,7 +25,7 @@ The native engine owns the **full weighted objective** — coverage, distance, a
 
 ### The web UI
 
-The web UI (`--web`) is a single page with five sidebar sections. **Roster** (default) is the payer-level master: every contracted entity with its line-of-business (LOB) tags, provider counts, specialties and counties, plus a roll-up (entities · providers · counties · specialties · LOBs), an inline LOB pill editor, and Remove per row. **Networks** holds the network definitions: state → county cascade, specialty chips, the radius rule (one global radius, or editable radii per county type — urban / suburban / rural), the per-network objective, saved membership, and the stored score with its staleness flags. **Healthcare Universe** is every entity in the database — national, un-filtered, searchable and paged — with an **Add** button per row that contracts the entity to the payer roster (tags it `commercial` when it carries no LOB). **Optimization** is under construction: the entry carries a `soon` badge, the view says so, and no endpoint behind it is open. **Documentation** holds the Scoring Engine / Hardware Stack / Data Layer explainers.
+The web UI (`--web`) is a single page with five sidebar sections. **Roster** (default) is the payer-level master: every contracted entity with its line-of-business (LOB) tags, provider counts, specialties and counties, plus a roll-up (entities · providers · counties · specialties · LOBs), an inline LOB pill editor, and Remove per row. **Networks** holds the network definitions: state → county cascade, specialty chips, the radius rule (one global radius, or editable radii per county type — urban / suburban / rural), the per-network objective, saved membership, and the stored score with its staleness flags. **Healthcare Universe** is every entity in the database — national, un-filtered, searchable and paged — with an **Add** button per row that contracts the entity to the payer roster (tags it `commercial` when it carries no LOB). **Optimization** is under construction: the entry carries a `soon` badge, the view says so, and no endpoint behind it is open. **Documentation** holds the Scoring Engine / Hardware Stack / Data Layer explainers and the interactive **Engine Tour** (the `docs/learning/` tour, embedded from `/assets/engine-tour`).
 
 The Optimization section is tabled (owner decision, 2026-12-02): the roster/network/universe data layer comes first. Its view, its client wiring and the in-process scoring engine it drove are removed; they return as one change from commit `dab823e` (`git show dab823e:src/roster_optimizer/web_app.py`). What was taken out is listed in that commit, and nothing in the working app depends on it.
 
@@ -231,7 +231,7 @@ roster_optimizer/
 ├── data/                      # the dataset — lives in SQLite only
 │   ├── thresholds_se_mi.json  # legacy real-market radius reference (unwired)
 │   └── roster_real.db        # gitignored build artifact — the SQLite store (production); roster.db is the precursor build
-├── docs/                      # PLAN.md — the plan; HISTORY.md — the decision log; UX_PLAN / ASSESSMENT / AUDIT / network_report — records; assets/ — in-app doc assets
+├── docs/                      # PLAN.md — the plan; HISTORY.md — the decision log; UX_PLAN / ASSESSMENT / AUDIT / network_report — records; assets/ — in-app doc assets; learning/ — the engine learning plan + interactive tour (served in-app at /#docs/tour)
 ├── scripts/
 │   ├── reset_app_state.py     # Dev helper: clone the DB, reset roster/network tables
 │   └── serve_lan.sh           # Serve the web UI over LAN/Tailscale (0.0.0.0:8797; launchd/cron keepalive)
@@ -241,7 +241,7 @@ roster_optimizer/
 │   ├── build_real_database.py # National builder: CMS NPD + QHP → data/roster_real.db
 │   ├── import_county_types.py # Populates counties (urban/suburban/rural from QHP countyclass)
 │   └── bench_scoring_engine.py # Engine phase-timing bench (writes the engine/bench baselines)
-└── tests/                     # 16 files, 50 tests — schema, roster/LOB, network scope/service/staleness, engine gates, markup/terminology
+└── tests/                     # 16 files, 55 tests — schema, roster/LOB, network scope/service/staleness, engine gates, markup/terminology
 ```
 
 ## Development
@@ -249,7 +249,7 @@ roster_optimizer/
 ```bash
 ruff check .                   # Lint (use --fix --unsafe-fixes) — clean as of 2026-12-09
 mypy src/roster_optimizer     # Type check (disallow_untyped_defs = false) — clean as of 2026-12-09
-python -m pytest tests/       # 50 tests — schema, roster/LOB, network scope/service/staleness, engine gates, markup
+python -m pytest tests/       # 55 tests — schema, roster/LOB, network scope/service/staleness, engine gates, markup
 ```
 
 ## License

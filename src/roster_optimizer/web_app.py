@@ -57,6 +57,26 @@ def architecture_html_bytes() -> bytes | None:
     return _architecture_html
 
 
+# The engine learning tour is served at /assets/engine-tour. Same fixed-name,
+# read-once contract as the architecture diagram; it lives beside the learning
+# plan in docs/learning/ rather than in docs/assets/.
+LEARNING_DOCS = Path(__file__).resolve().parents[2] / "docs" / "learning"
+_engine_tour_html: bytes | None = None
+_engine_tour_html_read = False
+
+
+def engine_tour_html_bytes() -> bytes | None:
+    """docs/learning/engine_tour.html, or None when the file is not installed."""
+    global _engine_tour_html, _engine_tour_html_read
+    if not _engine_tour_html_read:
+        _engine_tour_html_read = True
+        try:
+            _engine_tour_html = (LEARNING_DOCS / "engine_tour.html").read_bytes()
+        except OSError:
+            _engine_tour_html = None
+    return _engine_tour_html
+
+
 def _parse_network_row(row) -> dict:
     net = {
         "id": row[0], "name": row[1], "state": row[2],
@@ -1730,8 +1750,9 @@ const DOC_TABS = [
   { id: 'hardware',  label: 'Hardware Stack',  render: renderDocHardware },
   { id: 'datalayer', label: 'Data Layer',      render: renderDocDataLayer },
   { id: 'scoring',   label: 'Scoring Engine',  render: renderDocScoring },
+  { id: 'tour',      label: 'Engine Tour',     render: renderDocTour },
 ];
-// Still the default selection even though it now sits last in the strip.
+// Still the default selection even though the Engine Tour now sits after it.
 let docTab = 'scoring';
 
 function renderDocs() {
@@ -2153,9 +2174,24 @@ function renderDocScoring() {
 
   const partC = part('Part C · What guards correctness')
     + box('The gates that remain', 'Show what still watches the engine after the reference retirement.',
-          'The S3 gate folds an entity in and out and requires the same score as a from-scratch roster. The S8 gates score networks 27 and 28 and require monotonic reach. The S6 gates round-trip the disk bundle and reject corrupt files. The membership, roster and LOB gates guard the contract rules. The suite holds 50 tests. The numpy reference and its parity gates were retired 2026-12-08; the native engine is the only scoring implementation.', null);
+          'The S3 gate folds an entity in and out and requires the same score as a from-scratch roster. The S8 gates score networks 27 and 28 and require monotonic reach. The S6 gates round-trip the disk bundle and reject corrupt files. The membership, roster and LOB gates guard the contract rules. The suite holds 55 tests. The numpy reference and its parity gates were retired 2026-12-08; the native engine is the only scoring implementation.', null);
 
   return partA + partB + partC;
+}
+
+function renderDocTour() {
+  return `<div class="panel">
+    <div class="panel-title">Engine Tour · interactive</div>
+    <p style="margin:0 0 10px;font-size:13px;color:#31423f;line-height:1.55">
+      The compiled engine explained for Python people — the bitset mental model with a live
+      toy simulator, the ctypes bridge, a guided read of <code>engine.cpp</code>, the S1–S9
+      design history with measurements, and a hands-on lab. Source of truth:
+      <code>docs/learning/engine_tour.html</code> (the learning plan sits beside it).
+      <a href="/assets/engine-tour" target="_blank" rel="noopener">Open in a new tab</a>.
+    </p>
+    <iframe src="/assets/engine-tour" title="Engine Tour" loading="lazy"
+            style="width:100%;height:78vh;min-height:520px;border:1px solid #dfe7e5;border-radius:10px;background:#fff"></iframe>
+  </div>`;
 }
 function renderDocHardware() {
   const cardS = (x, y, w, h, stroke) =>
@@ -3580,6 +3616,14 @@ class OptimizerHandler(BaseHTTPRequestHandler):
             if data is None:
                 self._send_json(404, {"error": "docs asset not installed",
                                       "path": "docs/assets/architecture_diagram.html"})
+                return
+            self._send_html(200, data.decode("utf-8"))
+            return
+        if path == "/assets/engine-tour":
+            data = engine_tour_html_bytes()
+            if data is None:
+                self._send_json(404, {"error": "docs asset not installed",
+                                      "path": "docs/learning/engine_tour.html"})
                 return
             self._send_html(200, data.decode("utf-8"))
             return

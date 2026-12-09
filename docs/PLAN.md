@@ -325,7 +325,7 @@ don't delete saved networks without an owner decision.
 reference (`scoring.py`) and the tests that compared the native engine to it are deleted; the
 native engine is the only scoring implementation. What guards it now: the S3 union gate, the S6
 disk-cache gates, the S8 scale/monotonicity budgets, and the roster / LOB / terminology / markup
-gates — 50 tests (`pytest tests/`). Historical parity numbers live in `docs/HISTORY.md`.
+gates — 53 tests (`pytest tests/`). Historical parity numbers live in `docs/HISTORY.md`.
 
 *Scope note:* **scope comes from networks** — the networks table is the only scope source (the
 geography picker was dropped 2026-12-02; an ad-hoc geography is a saved network). The `networks`

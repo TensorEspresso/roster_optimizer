@@ -7,7 +7,7 @@ all five sections (Roster, Networks, Optimization, Healthcare Universe, Document
 Scoring Engine rework **S1–S9** (2026-12-08 — locality, incremental adequacy/access, providers by
 reach, disk cache, shared pool, gates, threading; S7b deferred, the C++ bench binary open; the
 numpy parity reference retired 2026-12-08 — the native engine is the only scoring implementation,
-suite 50). **Next:** Optimization Engine items **O1–O4** (search mechanics → network-scoped
+suite 55). **Next:** Optimization Engine items **O1–O4** (search mechanics → network-scoped
 search → collective objective with extension economics; O2 needs the deferred S7b or an owner
 call to defer overlapping-network support, O3 needs the entity-identity decision), data-layer
 **D1/D3** as due, then documentation. Evidence for the data sources:
@@ -35,8 +35,10 @@ the database, national and un-filtered, searchable and paged, with an **Add** bu
 **Optimization** = under construction: the sidebar entry carries a `soon` badge, the view says
 so, and it has no open endpoints — its view, wiring and the in-process engine it drove
 live at commit `dab823e`: `git show dab823e:src/roster_optimizer/web_app.py`.
-**Documentation** = Scoring Engine / Hardware Stack / Data Layer tabs; the county-map figure
-data is an asset (`docs/assets/geo_figure.json` → `/assets/geo-figure.json`). No LOBs by
+**Documentation** = Scoring Engine / Hardware Stack / Data Layer / Engine Tour tabs; the
+Engine Tour embeds `docs/learning/engine_tour.html` (the learning tour, beside
+`docs/learning/LEARNING_PLAN.md`) at `/assets/engine-tour`, deep-linked `/#docs/tour`; the
+county-map figure data is an asset (`docs/assets/geo_figure.json` → `/assets/geo-figure.json`). No LOBs by
 design on the Universe page. Nothing is held in memory as a second copy of the tables: no
 working roster, no candidate list, no set-asides, no scoring window. The only engine user is
 `_score_network`, which builds one per network from SQL and stores the result. It may hold a
@@ -66,7 +68,7 @@ falls back to a full recompute. Service rows are independent per entity, so this
 - **Build the real (national) database — the data layer**: `python tools/build_real_database.py` — streaming NPD + QHP ingest → `data/roster_real.db` (`--db`, `--sources data/sources`, `--qhp-db`, `--limit` for a partial build, `--keep-staging`). Source archives are SHA256-pinned in `data/sources/`; that set's fingerprint is written to `build_info`. National build ≈ 15 min / 242 MB.
 - **Build the dev database (precursor — footnote)**: `python tools/build_database.py` — generates the synthetic dataset in memory and writes `data/roster.db` (`--output`, `--layout se_michigan|national`, `--seed`/`--entities`/`--members` to vary, `--roster` to seed the roster table — which is the
 roster the app serves — `--lobs`/`--weights` to seed LOBs or override the stored objective). This is a dev convenience, not part of the project — the data layer is the schema, not the generator.
-- **Tests**: `python -m pytest tests/` — 50 tests (schema, roster/LOB round-trips, network scope/service/staleness, S3 union + S6 disk-cache gates, S8 scale budgets, markup/terminology). `tests/test_network_scale.py` is a manual script (not collected; re-point its network ids before running — PLAN §4.5)
+- **Tests**: `python -m pytest tests/` — 55 tests (schema, roster/LOB round-trips, network scope/service/staleness, county-type radius modes, S3 union + S6 disk-cache gates, S8 scale budgets, markup/terminology, docs-page tripwires incl. the Engine Tour tab). `tests/test_network_scale.py` is a manual script (not collected; re-point its network ids before running — PLAN §4.5)
 - **Lint**: `ruff check .` (selects: E F W I N UP B SIM; use `--fix --unsafe-fixes`)
 - **Type check**: `mypy src/roster_optimizer` (note: `disallow_untyped_defs = false`)
 
