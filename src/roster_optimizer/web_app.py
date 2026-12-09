@@ -1752,7 +1752,7 @@ function renderDocScoring() {
     J += svgText(x + 10, 128, sub, 'font-size:9px;fill:#5c6b6a');
     if (i < 5) J += svgArrow(x + 141, 100, x + 188, 100);
   });
-  J += svgText(40, 178, 'One real network from data/roster_real.db, followed all the way down to the cores that run it.', T_SUB);
+  J += svgText(40, 178, 'One real network (fixture snapshot, 2026-12-01) from data/roster_real.db, followed all the way down to the cores that run it.', T_SUB);
   const f0 = `<svg viewBox="0 0 960 196" role="img" aria-label="journey">${SVG_DEFS}${J}</svg>`;
 
   // =============================================================== STEP 1 · network → cells
@@ -2047,7 +2047,7 @@ function renderDocScoring() {
     `<div class="doc-note"><b>Purpose.</b> ${purpose}</div>` +
     (prose ? `<p class="doc-prose">${prose}</p>` : '') + (svg || '') + `</div>`;
   const part = (label) => `<div class="doc-part">${label}</div>`;
-  const provNote = `<div class="doc-note">Every coordinate, count and score on this page was computed from <code>data/roster_real.db</code> on 2026-12-01: the map panels plot real member and provider positions, and the four cells and their radii are this network's own row.</div>`;
+  const provNote = `<div class="doc-note">The figures on this tab are a fixture snapshot: network 7 "Test MI Comm" (two Michigan counties, two specialties), scored 2026-12-01. The blank slate of 2026-12-08 removed that row from the database; the snapshot keeps the page stable. The map panels plot the real member and provider positions from the same snapshot. Your own networks score live on the Networks page.</div>`;
 
   // ---- new figure: storage and freshness (step 5) ----
   let S7 = svgText(40, 40, 'HOW THE SCORE IS STORED — AND HOW FRESHNESS IS CHECKED', 'font-size:10.5px;font-weight:700;fill:#0e7a6f;letter-spacing:0.08em');
@@ -2147,18 +2147,18 @@ function renderDocHardware() {
     ${rule(290, 546, 206)}
     ${svgText(290, 228, 'web app (stdlib http server)', T_BODY)}
     ${svgText(290, 246, 'native C++ engine via ctypes', T_BODY)}
-    ${svgText(290, 264, 'roster_real.db · SQLite · 242 MB', T_BODY)}
+    ${svgText(290, 264, 'roster_real.db · SQLite · 243 MB', T_BODY)}
     ${rule(290, 546, 278)}
     ${svgText(290, 300, 'build → load → score → search', T_LBL)}
-    ${svgText(290, 320, 'measured 2026-11-30 · SE-Michigan scope:', T_SUB)}
-    ${svgText(290, 337, 'ready ~100 s · preview 4.2 s · state 0.6 s', T_SUB)}
+    ${svgText(290, 320, 'measured 2026-12-08 · SE-Michigan:', T_SUB)}
+    ${svgText(290, 337, 'build 2.99 s · Michigan 3.31 s · warm 0.01–0.02 s', T_SUB)}
     ${cardS(660, 20, 272, 176)}
     ${svgText(678, 44, 'MODEL INFERENCE · ASSISTANT', T_EYE)}
     ${svgText(678, 66, 'Windows · Ryzen 7 9800X3D', T_TITLE)}
     ${svgText(678, 88, 'RTX 5090 32 GB · 64 GB DDR5-6000', T_BODY)}
     ${rule(678, 914, 102)}
-    ${svgText(678, 124, 'Engine — Strata 0.1.70 (GPU)', T_BODY)}
-    ${svgText(678, 142, 'Model — Qwen 3.8 Flash Next · IQ3_S', T_BODY)}
+    ${svgText(678, 124, 'Engine — Strata 0.2.29 · Control 0.1.77', T_BODY)}
+    ${svgText(678, 142, 'Model — qwen4-35b-a3b-gsq-rco-iq3_s · IQ3_S', T_BODY)}
     ${svgText(678, 160, '256K ctx · int8 KV · dflash2 · vision', T_SUB)}
     ${svgText(678, 178, 'model resident in VRAM', T_SUB)}
     ${cardS(660, 240, 272, 166)}
@@ -2175,7 +2175,7 @@ function renderDocHardware() {
     ${svgText(580, 78, 'model API', T_LBL)}
     <path d="M470,352 C545,392 600,388 660,368" fill="none" stroke="#0e7a6f" stroke-width="1.5" stroke-dasharray="5 4" marker-end="url(#docArrow)"/>
     ${svgText(470, 410, 'git + ssh → builds', T_LBL)}
-    ${svgText(24, 424, 'as of 2026-12-01 · roster_real.db built 2026-11-30 · fingerprint 970c6aa1…', T_SUB)}
+    ${svgText(24, 424, 'as of 2026-12-08 · roster_real.db built 2026-11-30 · fingerprint 970c6aa1…', T_SUB)}
   </svg>`;
   const note = `<div class="doc-note">The optimizer itself is CPU bitset scoring (native C++ via ctypes) — the two Windows boxes are the R&amp;D track for the next engine generation, not a runtime dependency of this app.</div>`;
   return fig('System topology — where everything runs', svg) + note;

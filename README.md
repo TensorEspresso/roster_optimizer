@@ -6,7 +6,7 @@ Given a pool of candidate contracting entities, a member population, and distanc
 
 This repository is the merged product of two projects:
 
-- **The application** — Python CLI + local web UI that interactively builds a provider roster (`src/roster_optimizer/` + `engine/native/`).
+- **The application** — local web UI that interactively builds a provider roster (`src/roster_optimizer/` + `engine/native/`).
 - **The GPU provider access engine R&D track** — a three-node design (MacBook host + RTX 5090 model inference + RTX 4080 Super worker) that benchmarks naive CPU vs. PyTorch vs. custom CUDA access scoring (`gpu/` + `engine/phase1/`).
 
 **Read `docs/PLAN.md`** — the consolidated plan: the roster model (payer-level roster → derived networks → roster-level collective optimizer with add-vs-extend economics), the Phase 1 engine prune, national-scale validation, and the NPD deferral.
@@ -45,7 +45,7 @@ pip install -e ".[dev]"
 
 Requires Python 3.9+. Venv (`.venv/`) is pre-configured in the repo.
 
-Build the native C++ engine (required — CLI and web UI both run on it):
+Build the native C++ engine (required — the web UI runs on it):
 
 ```bash
 cd engine/native
@@ -57,8 +57,9 @@ On Windows the same steps work with `cmake -B build -G "Visual Studio 17 2022" -
 
 ## Usage
 
-**The data layer is the database schema.** The CLI, the web UI and the engine consume `data/roster.db` —
-one store, thirteen tables — through `database.load_*` and the schema in `schema.py`. No data files, no CSVs, no
+**The data layer is the database schema.** The web UI and the engine consume one SQLite store —
+`data/roster_real.db` in production (`--db` overrides; the parser default `data/roster.db` is the precursor
+build) — thirteen tables — through `database.load_*` and the schema in `schema.py`. No data files, no CSVs, no
 JSON, no ingestion step in the runtime path.
 
 ### Build the dev database (precursor)
@@ -76,7 +77,7 @@ for the full footnote; the build is idempotent and fingerprints what it wrote in
 run-optimizer --web                      # interactive web UI → http://127.0.0.1:8765/
 ```
 
-The data flag is `--db` (default `data/roster.db`). Scope is never a startup argument: the
+The data flag is `--db` (default `data/roster.db`; production runs pass `--db data/roster_real.db`). Scope is never a startup argument: the
 networks table is the only scope source — the run takes the union of the saved networks'
 geography, otherwise an empty scope.
 
@@ -121,7 +122,7 @@ from the table at load time.
 
 Binary coverage (adequacy): member is covered if **any** provider of matching specialty is within the distance threshold.
 
-**Objectives** — the weighted objective is owned by the native engine: `adequacy` (coverage), `access` (the radius-normalized graded distance — the engine and the `--distance-weight` flag still call it *distance*) and any column metric (`efficiency`, `effectiveness`, …). Adequacy gets the remainder weight: `1.0 - access - sum(column weights)`. The `access` objective is radius-normalized: per (county, specialty) cell with radius r, each member contributes `max(0, 1 − d/r)`, where d is the member's minimum distance to the nearest roster provider of that specialty (capped at r); the cell is 100 × the mean contribution, the scalar the mean across scored cells — access only improves inside the adequacy radius, and there is no singleton-roster normalization. It is enabled via `--distance-weight` on the CLI (the flag keeps its historical name; it sets the access weight), or per network in the network editor's weights fields (the objective belongs to the network being scored; adequacy takes the remainder). Column metrics are normalized
+**Objectives** — the weighted objective is owned by the native engine: `adequacy` (coverage), `access` (the radius-normalized graded distance — the engine and the `--distance-weight` flag still call it *distance*) and any column metric (`efficiency`, `effectiveness`, …). Adequacy gets the remainder weight: `1.0 - access - sum(column weights)`. The `access` objective is radius-normalized: per (county, specialty) cell with radius r, each member contributes `max(0, 1 − d/r)`, where d is the member's minimum distance to the nearest roster provider of that specialty (capped at r); the cell is 100 × the mean contribution, the scalar the mean across scored cells — access only improves inside the adequacy radius, and there is no singleton-roster normalization. It is set per network in the network editor's weights fields; the objective belongs to the network being scored and adequacy takes the remainder. The engine field and state key still carry the historical name *distance*. Column metrics are normalized
 to 0-100 using pool min/max — per-entity sums and pool min/max are build-time data; the session
 weights are set via `engine_set_objective` (O(1), no recompute). The engine maintains running
 roster metric sums incrementally on add/remove, so a candidate evaluation is a single native
@@ -223,7 +224,7 @@ roster_optimizer/
 │   └── docs/                  # Architecture diagrams (mental-model, single-vs-distributed, what-it-looks-like)
 ├── data/                      # the dataset — lives in SQLite only
 │   ├── thresholds_se_mi.json  # legacy real-market radius reference (unwired)
-│   └── roster.db             # gitignored build artifact — the SQLite store, rebuilt from the precursor
+│   └── roster_real.db        # gitignored build artifact — the SQLite store (production); roster.db is the precursor build
 ├── docs/                      # PLAN.md — consolidated plan (roster model + national scale); AUDIT.md / network_report.md — historical records
 ├── notebooks/                 # Dev notebooks (dev.ipynb, test_optimizer.ipynb)
 ├── scripts/
