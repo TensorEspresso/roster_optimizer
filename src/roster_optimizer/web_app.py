@@ -13,29 +13,27 @@ sitting between the app and the tables.
 
 from __future__ import annotations
 
-from collections import OrderedDict
-
 import contextlib
 import hashlib
 import json
 import os
 import pickle
 import shutil
+import sqlite3
 import threading
 import time
-import sqlite3
-from pathlib import Path
+from collections import OrderedDict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 import pandas as pd
 
+from .database import _scope_where, load_members, load_pool, load_thresholds
+from .database import load_payer_roster as _load_payer_roster
 from .fast_engine import NativeEngine
-from .database import (load_members, load_payer_roster as _load_payer_roster,
-                       load_pool, load_thresholds, _scope_where)
 from .schema import SCHEMA_VERSION, create_schema
 from .scope import derive_scope_from_networks, empty_scope
-
 
 # Docs content assets are fixed-name files in the repo, read once and served
 # from memory. Their names are never taken from the request, so a route cannot
@@ -207,7 +205,7 @@ def _networks_list(db_path, payer_roster: pd.DataFrame) -> dict:
     return {"networks": nets}
 
 
-def _net_rec(out: dict, eid: int) -> dict:
+def _net_rec(out: dict[int, dict], eid: int) -> dict:
     return out.setdefault(eid, {"in_networks": [], "scope_networks": []})
 
 
@@ -322,7 +320,7 @@ def _objective_same(a: dict | None, b: dict | None) -> bool:
             return False
         if any(abs(oa[k] - ob[k]) > 1e-9 for k in oa):
             return False
-        return abs(a["access_weight"] - b["access_weight"]) <= 1e-9
+        return bool(abs(a["access_weight"] - b["access_weight"]) <= 1e-9)
     except (KeyError, AttributeError, TypeError):
         return False
 
@@ -797,10 +795,8 @@ def _pool_for(conn, db_path, fingerprint):
     except Exception:
         pass
     finally:
-        try:
+        with contextlib.suppress(OSError):
             tmp.unlink(missing_ok=True)
-        except OSError:
-            pass
     _POOL_CACHE[key] = pool
     return pool
 
@@ -1549,7 +1545,7 @@ HTML = """<!DOCTYPE html>
   </div><!-- /view[optimization] -->
 
   <div class="view" data-view="universe">
-    
+
     <div class="strip" id="universe-strip"></div>
     <div class="payer-roster" id="universe-panel" style="margin-bottom:0">
       <h2 class="panel-title">Healthcare Universe <span class="muted" id="universe-count"></span>
@@ -3406,11 +3402,11 @@ class OptimizerHandler(BaseHTTPRequestHandler):
 
     @property
     def app_state(self) -> _State:
-        return self.server.app_state  # type: ignore[attr-defined]
+        return self.server.app_state  # type: ignore[attr-defined,no-any-return]
 
     @property
     def lock(self) -> threading.Lock:
-        return self.server.app_lock  # type: ignore[attr-defined]
+        return self.server.app_lock  # type: ignore[attr-defined,no-any-return]
 
     def _send_json(self, status: int, payload: dict):
         body = json.dumps(payload).encode()
@@ -3436,7 +3432,7 @@ class OptimizerHandler(BaseHTTPRequestHandler):
             return {}
         raw = self.rfile.read(length)
         try:
-            return json.loads(raw)
+            return json.loads(raw)  # type: ignore[no-any-return]
         except json.JSONDecodeError:
             return {}
 

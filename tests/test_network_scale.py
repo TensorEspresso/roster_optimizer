@@ -85,9 +85,7 @@ def main() -> int:
               f"{'OK' if good else 'FAIL'}")
 
     # 4. reach pool only adds coverage.
-    t0 = time.time()
     pool_n, members_n, thresholds_n, _ = load_all(DB, scope=SE_MI)
-    load_n = time.time() - t0
     pool_c = pool_n[pool_n["county"].isin(SE_MI["counties"])].reset_index(drop=True)
     from roster_optimizer.fast_engine import NativeEngine
     eng_n = NativeEngine(members_n, pool_n, thresholds_n)

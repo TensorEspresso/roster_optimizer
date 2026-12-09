@@ -21,9 +21,11 @@ REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "src"))
 sys.path.insert(0, str(REPO / "tools"))
 
-from roster_optimizer.database import load_all as load_all_db, load_weights_from, load_payer_roster  # noqa: E402
-from roster_optimizer.schema import SCHEMA_VERSION, TABLES  # noqa: E402
 from synthetic_data import generate  # noqa: E402
+
+from roster_optimizer.database import load_all as load_all_db  # noqa: E402
+from roster_optimizer.database import load_payer_roster, load_weights_from  # noqa: E402
+from roster_optimizer.schema import SCHEMA_VERSION, TABLES  # noqa: E402
 
 
 def _build(db_path: Path, extra_args: list[str] | None = None):

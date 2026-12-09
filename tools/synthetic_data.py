@@ -118,10 +118,7 @@ def generate(seed: int = 42, n_entities: int = 150, n_members: int = 1000,
     """
     rng = random.Random(seed)
 
-    if layout == "national":
-        county_by_state = _national_layout(rng, None)
-    else:
-        county_by_state = _se_michigan_layout(rng, None)
+    county_by_state = _national_layout(rng, None) if layout == "national" else _se_michigan_layout(rng, None)
 
     # Flatten to (state, county, lat, lon) entries
     all_counties = [(state, name, lat, lon) for state, lst in county_by_state.items() for (name, lat, lon) in lst]
@@ -129,7 +126,7 @@ def generate(seed: int = 42, n_entities: int = 150, n_members: int = 1000,
 
     # Per-county population-like weight (lognormal-ish, clipped)
     county_weight = {}
-    for state, name, _, _ in all_counties:
+    for _state, name, _, _ in all_counties:
         w = 1.0 + max(0.0, rng.gauss(0.0, 0.9))
         county_weight[name] = w
     total_weight = sum(county_weight.values())
@@ -146,7 +143,6 @@ def generate(seed: int = 42, n_entities: int = 150, n_members: int = 1000,
     # -- entities + providers -----------------------------------------
     providers = []
     # Allocate each entity to a county proportional to the county weight
-    entity_county_pool = [name for name in flat_names for _ in range(1)]
     for i in range(n_entities):
         county = rng.choices(flat_names, weights=[county_weight[n] for n in flat_names], k=1)[0]
         state = next(s for s, lst in county_by_state.items() if any(n == county for n, _, _ in lst))

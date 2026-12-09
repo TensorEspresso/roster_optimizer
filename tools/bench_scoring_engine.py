@@ -24,8 +24,6 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
 from roster_optimizer.database import load_members, load_pool, load_thresholds  # noqa: E402
-
-
 from roster_optimizer.fast_engine import NativeEngine  # noqa: E402
 
 
@@ -153,7 +151,7 @@ def bench(db_path: Path, network_id: int, deltas: int) -> dict:
         engine.remove(cands[0])
     t["remove_one"] = time.perf_counter() - t0
     t0 = time.perf_counter()
-    warm_score = engine.score()
+    engine.score()
     t["warm_score"] = time.perf_counter() - t0
 
     stats = engine.cache_stats()

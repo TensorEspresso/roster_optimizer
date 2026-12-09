@@ -31,12 +31,13 @@ REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "src"))
 sys.path.insert(0, str(REPO / "tools"))
 
+from synthetic_data import generate  # noqa: E402
+
 from roster_optimizer.schema import (  # noqa: E402
     SCHEMA_VERSION,
     create_schema,
     drop_schema,
 )
-from synthetic_data import generate  # noqa: E402
 
 
 def _fingerprint(data: dict) -> str:
@@ -70,7 +71,7 @@ def _parse_weights(raw: str | None, seed_weights: dict) -> dict:
     try:
         parsed = json.loads(raw)
     except json.JSONDecodeError as e:
-        raise SystemExit(f"Weights must be a JSON object, got: {e}")
+        raise SystemExit(f"Weights must be a JSON object, got: {e}") from e
     if not isinstance(parsed, dict):
         raise SystemExit(f"Weights must be a JSON object, got {type(parsed).__name__}")
     for key, val in parsed.items():

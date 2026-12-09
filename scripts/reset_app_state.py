@@ -61,10 +61,10 @@ def main() -> int:
         con.commit()
         print("after :", counts(con))
         print("build_info keys:", sorted(r[0] for r in con.execute("SELECT key FROM build_info")))
-        print("source data intact: providers=%d entities=%d members=%d" % (
-            con.execute("SELECT COUNT(*) FROM providers").fetchone()[0],
-            con.execute("SELECT COUNT(*) FROM entities").fetchone()[0],
-            con.execute("SELECT COUNT(*) FROM members").fetchone()[0]))
+        n_prov = con.execute("SELECT COUNT(*) FROM providers").fetchone()[0]
+        n_ent = con.execute("SELECT COUNT(*) FROM entities").fetchone()[0]
+        n_mem = con.execute("SELECT COUNT(*) FROM members").fetchone()[0]
+        print(f"source data intact: providers={n_prov} entities={n_ent} members={n_mem}")
     finally:
         con.close()
     return 0

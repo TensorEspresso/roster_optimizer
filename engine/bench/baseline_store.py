@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
 from roster_optimizer.database import load_all
 from roster_optimizer.fast_engine import NativeEngine
+
 # Bench presets: the app derives its scope from the networks table; the bench
 # keeps fixed geographies so stored baselines stay comparable.
 SCOPE_PRESETS = {

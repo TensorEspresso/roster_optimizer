@@ -19,14 +19,14 @@ from pathlib import Path
 
 import pandas as pd
 
-from roster_optimizer.fast_engine import NativeEngine
 from roster_optimizer import (
-    RosterOptimizer,
     OptimizerConfig,
+    RosterOptimizer,
     compute_coverage,
     load_all,
     load_weights_from,
 )
+from roster_optimizer.fast_engine import NativeEngine
 
 COVERAGE_THRESHOLD = 90.0  # Minimum coverage % to count as "covered"
 

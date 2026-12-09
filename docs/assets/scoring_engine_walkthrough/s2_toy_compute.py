@@ -1,17 +1,22 @@
-import sys, math, json
+import json
+import math
+import sys
+
 sys.path.insert(0, "/Users/andy/projects/roster_optimizer/src")
 from roster_optimizer.scope import network_scope_spec, scope_hash
 
 R = 3958.8
 def hav_mi(a, b):
-    la1, lo1 = a; la2, lo2 = b
+    la1, lo1 = a
+    la2, lo2 = b
     p1, p2 = math.radians(la1), math.radians(la2)
-    dphi = math.radians(la2 - la1); dl = math.radians(lo2 - lo1)
+    dphi = math.radians(la2 - la1)
+    dl = math.radians(lo2 - lo1)
     s = math.sin(dphi/2)**2 + math.cos(p1)*math.cos(p2)*math.sin(dl/2)**2
     return 2*R*math.asin(math.sqrt(max(0.0, s)))
 def unit(lat, lon):
-    p, l = math.radians(lat), math.radians(lon)
-    return (math.cos(p)*math.cos(l), math.cos(p)*math.sin(l), math.sin(p))
+    p, lam = math.radians(lat), math.radians(lon)
+    return (math.cos(p)*math.cos(lam), math.cos(p)*math.sin(lam), math.sin(p))
 
 CENT = {"wayne": (42.35, -83.10), "washtenaw": (42.28, -83.74), "oakland": (42.95, -83.30)}
 MEM = {
@@ -29,7 +34,7 @@ prov_reach = {name: [{c: hav_mi(pp, CENT[c]) <= R_MI + rho[c] for c in CENT} for
 masks = {}
 for c in CENT:
     bits = 0
-    for name, ps in PROV.items():
+    for ps in PROV.values():
         for pp in ps:
             for i, m in enumerate(members[c]):
                 if hav_mi(m, pp) <= R_MI:

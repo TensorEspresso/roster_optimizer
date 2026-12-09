@@ -1,11 +1,15 @@
-import sys, os, math
+import math
+import os
+import sys
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-import s2_toy_compute as T
 import matplotlib
+import s2_toy_compute as T
+
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-from matplotlib.patches import FancyBboxPatch, FancyArrowPatch, Circle, Ellipse, Rectangle, Wedge
+from matplotlib.patches import Circle, Ellipse, FancyArrowPatch, FancyBboxPatch, Rectangle
 
 fig = plt.figure(figsize=(16, 12.2), dpi=150)
 fig.patch.set_facecolor("#0f1420")
