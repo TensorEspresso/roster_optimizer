@@ -9,11 +9,11 @@ This repository is the merged product of two projects:
 - **The application** — local web UI that interactively builds a provider roster (`src/roster_optimizer/` + `engine/native/`).
 - **The GPU provider access engine R&D track** — a three-node design (MacBook host + RTX 5090 model inference + RTX 4080 Super worker) that benchmarks naive CPU vs. PyTorch vs. custom CUDA access scoring (`gpu/` + `engine/phase1/`).
 
-**Read `docs/PLAN.md`** — the consolidated plan: the roster model (payer-level roster → derived networks → roster-level collective optimizer with add-vs-extend economics), the Phase 1 engine prune, national-scale validation, and the NPD deferral.
+**Read `docs/PLAN.md`** — the plan: the roster model (payer-level roster → derived networks → roster-level collective optimizer with add-vs-extend economics), the Scoring Engine record (S1–S9 shipped 2026-12-08) and the remaining Optimization Engine work (O1–O4). The chronological decision log lives in `docs/HISTORY.md`.
 
-The app's native engine is the C++ half of that track: county-local coverage bitsets materialized on demand, delta evaluation per candidate, and the same distance math the GPU kernel will use, proven on macOS before the Basement PC CUDA port.
+The app's native engine is its own C++ bitset engine — county-local coverage masks materialized on demand, delta evaluation per candidate. It tackles the same pairwise-distance problem the GPU track benchmarks, but the two are separate pillars (`docs/PLAN.md` §8).
 
-**New here? Open the Documentation tab in the app** — the **Hardware Stack** sub-tab (topology + the three machines, with measured timings) and the **Data Layer** sub-tab (source pins → builder → the eight-table schema with real row counts). Run `--web` and visit `http://<host>:8765/#docs`; `/docs` redirects there. (The standalone `explainer.html` and `tools/build_explainer.py` were retired 2026-12-01 — the in-app sub-tabs are the single docs surface.)
+**New here? Open the Documentation tab in the app** — the **Hardware Stack** sub-tab (topology + the three machines, with measured timings) and the **Data Layer** sub-tab (source pins → builder → the thirteen-table schema with real row counts). Run `--web` and visit `http://<host>:8765/#docs`; `/docs` redirects there. (The standalone `explainer.html` and `tools/build_explainer.py` were retired 2026-12-01 — the in-app sub-tabs are the single docs surface.)
 
 ## Approach
 
@@ -122,12 +122,15 @@ from the table at load time.
 
 Binary coverage (adequacy): member is covered if **any** provider of matching specialty is within the distance threshold.
 
-**Objectives** — the weighted objective is owned by the native engine: `adequacy` (coverage), `access` (the radius-normalized graded distance — the engine and the `--distance-weight` flag still call it *distance*) and any column metric (`efficiency`, `effectiveness`, …). Adequacy gets the remainder weight: `1.0 - access - sum(column weights)`. The `access` objective is radius-normalized: per (county, specialty) cell with radius r, each member contributes `max(0, 1 − d/r)`, where d is the member's minimum distance to the nearest roster provider of that specialty (capped at r); the cell is 100 × the mean contribution, the scalar the mean across scored cells — access only improves inside the adequacy radius, and there is no singleton-roster normalization. It is set per network in the network editor's weights fields; the objective belongs to the network being scored and adequacy takes the remainder. The engine field and state key still carry the historical name *distance*. Column metrics are normalized
+**Objectives** — the weighted objective is owned by the native engine: `adequacy` (coverage), `access` (the radius-normalized graded distance — the engine still calls it *distance*) and any column metric (`efficiency`, `effectiveness`, …). Adequacy gets the remainder weight: `1.0 - access - sum(column weights)`. The `access` objective is radius-normalized: per (county, specialty) cell with radius r, each member contributes `max(0, 1 − d/r)`, where d is the member's minimum distance to the nearest roster provider of that specialty (capped at r); the cell is 100 × the mean contribution, the scalar the mean across scored cells — access only improves inside the adequacy radius, and there is no singleton-roster normalization. It is set per network in the network editor's weights fields; the objective belongs to the network being scored and adequacy takes the remainder. The engine field and state key still carry the historical name *distance*. Column metrics are normalized
 to 0-100 using pool min/max — per-entity sums and pool min/max are build-time data; the session
 weights are set via `engine_set_objective` (O(1), no recompute). The engine maintains running
 roster metric sums incrementally on add/remove, so a candidate evaluation is a single native
-call (~0.1 ms). The `weights` table stores the build-time default (sum < 1.0); the UI keeps the
-active session weights in memory. The native engine is the only scoring implementation.
+call — 1.5–4.5 ms end-to-end through the Python bridge on the five real-data networks
+(`engine/bench/baseline_2026-12-08.txt`); the warm OR+popcount core is sub-millisecond. The
+`weights` table stores the build-time default (sum < 1.0); each network carries its own objective
+in `networks.weights` (column-metric keys + `access`), applied when that network is scored. The
+native engine is the only scoring implementation.
 
 ### Precursor — the dataset (footnote)
 
@@ -140,7 +143,7 @@ the schema is. Swapping in real data means replacing the generator and rebuildin
 
 The build is idempotent (drop + recreate) and fingerprints what it wrote into `build_info`. Vary the dataset
 with `--seed` (default 42) / `--entities` / `--members`; override the default objective weights with `--weights`
-(e.g. `--weights '{"efficiency": 0.3, "effectiveness": 0.2}'`) or set the distance weight with `--distance-weight 0.3`;
+(e.g. `--weights '{"efficiency": 0.3, "effectiveness": 0.2}'`);
 seed the roster table with `--roster` (e.g.
 `--roster entity_000_macomb_family_practice,entity_001_oakland_family_practice`) and tag LOBs with `--lobs` (e.g.
 `--lobs entity_000_macomb_family_practice:commercial,entity_001_oakland_family_practice:commercial|medicare`).
@@ -155,6 +158,8 @@ real data is sourced (it needs a format decision, not a CSV shortcut).
 ## Performance
 
 ### Synthetic market (1,488 providers, 150 entities, 1000 members, 33 thresholds — SE-Michigan layout)
+
+Measured before the S1–S9 engine rework (2026-12-08); kept as the reference scale comparison. Current real-data numbers live in `engine/bench/baseline_2026-12-08.txt`.
 
 | Scoring path | Phase 1 | Phase 1+2 (swaps) |
 |---|---|---|
@@ -175,13 +180,13 @@ These rows were measured in the BallTree era (real MI data, not in this repo). T
 
 ## Weighted Objectives
 
-Combine access with provider metrics via the `weights` table (the schema's one table for this — see The data layer).
-The stored values are the objective; `access` is implicit — `1.0 - sum(weights)`. Column metrics are normalized to
-0-100 using pool min/max, then combined as a weighted sum. Override the default stored weights via the precursor's
+Combine the graded access score with provider metrics via the `weights` table (the schema's one table for this — see The data layer).
+Column metrics are normalized to 0-100 using pool min/max, then combined as a weighted sum. **Adequacy is
+implicit — it takes the remainder: `1.0 − access − sum(column weights)`.** Override the default stored weights via the precursor's
 build flag (e.g. `python tools/build_database.py --weights '{"efficiency": 0.3, "effectiveness": 0.2}'`) —
-that flag is a dev convenience, not a runtime input.
+that flag is a dev convenience, not a runtime input. Each network carries its own objective in `networks.weights`, applied when that network is scored.
 
-The objective becomes: `0.4 * access + 0.3 * distance + 0.15 * efficiency + 0.15 * effectiveness` (access gets the remaining weight).
+The objective becomes: `0.4 · adequacy + 0.3 · access + 0.15 · efficiency + 0.15 · effectiveness` (adequacy takes the remaining weight; the engine's internal names still say *access* for the remainder and *distance* for the graded term).
 
 Available columns depend on your pool data — typically `effectiveness` and `efficiency` (1-5 scale).
 
@@ -212,8 +217,9 @@ roster_optimizer/
 ├── engine/                    # All native C++ code
 │   ├── native/                # App scoring engine (C ABI) — libengine
 │   │   ├── engine.h           # C ABI: engine_build / engine_score / engine_add / ...
-│   │   ├── engine.cpp         # Haversine per-cell bitset precompute + OR/popcount scoring
+│   │   ├── engine.cpp         # County-local bitset masks + OR/popcount scoring (1,531 lines)
 │   │   └── CMakeLists.txt     # SHARED lib, C++17, -O3
+│   ├── bench/                 # Performance baselines (baseline_2026-12-08.txt; baseline_store.py)
 │   └── phase1/                # Phase 1 ground-truth CPU reference (GPU track)
 │       ├── cpu_reference.cpp  # Pairwise-distance harness: synthetic gen + heuristic rules
 │       └── CMakeLists.txt     # provider_access executable
@@ -225,24 +231,25 @@ roster_optimizer/
 ├── data/                      # the dataset — lives in SQLite only
 │   ├── thresholds_se_mi.json  # legacy real-market radius reference (unwired)
 │   └── roster_real.db        # gitignored build artifact — the SQLite store (production); roster.db is the precursor build
-├── docs/                      # PLAN.md — consolidated plan (roster model + national scale); AUDIT.md / network_report.md — historical records
-├── notebooks/                 # Dev notebooks (dev.ipynb, test_optimizer.ipynb)
+├── docs/                      # PLAN.md — the plan; HISTORY.md — the decision log; UX_PLAN / ASSESSMENT / AUDIT / network_report — records; assets/ — in-app doc assets
 ├── scripts/
-│   └── demo.py                # Demo script
+│   ├── reset_app_state.py     # Dev helper: clone the DB, reset roster/network tables
+│   └── serve_lan.sh           # Serve the web UI over LAN/Tailscale (0.0.0.0:8797; launchd/cron keepalive)
 ├── tools/
 │   ├── synthetic_data.py     # Precursor: seeded in-memory synthetic dataset generator (dev only)
 │   ├── build_database.py     # Precursor: builds data/roster.db from the generator (drop + recreate)
-│   └── build_real_database.py # National builder: CMS NPD + QHP → data/roster_real.db
-└── tests/
-    ├── test_native_parity.py  # Native vs numpy reference parity (0.0005 pt diff)
-    └── test_database.py       # SQLite storage layer: build, dataset match, idempotence, roster round-trip
+│   ├── build_real_database.py # National builder: CMS NPD + QHP → data/roster_real.db
+│   ├── import_county_types.py # Populates counties (urban/suburban/rural from QHP countyclass)
+│   └── bench_scoring_engine.py # Engine phase-timing bench (writes the engine/bench baselines)
+└── tests/                     # 16 files, 50 tests — schema, roster/LOB, network scope/service/staleness, engine gates, markup/terminology
 ```
 
 ## Development
 
 ```bash
-ruff check .                   # Lint (use --fix --unsafe-fixes)
-mypy src/roster_optimizer     # Type check (disallow_untyped_defs = false)
+ruff check .                   # Lint (use --fix --unsafe-fixes) — clean as of 2026-12-09
+mypy src/roster_optimizer     # Type check (disallow_untyped_defs = false) — clean as of 2026-12-09
+python -m pytest tests/       # 50 tests — schema, roster/LOB, network scope/service/staleness, engine gates, markup
 ```
 
 ## License

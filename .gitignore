@@ -28,6 +28,9 @@ logs/
 # Linting
 .ruff_cache/
 
+# Test
+.pytest_cache/
+
 # Large datasets (too big for git)
 data/mi_market_data.csv
 data/MedicareSampleCensus2023Q4.csv

@@ -1,5 +1,10 @@
 # UX plan — tidying the four working sections
 
+> **DONE — shipped 2026-12-02.** Every item landed; §8 is the shipped record with measured
+> results. The mock files this plan references (`docs/mock_*.html`) were added 2026-12-02
+> (`be7037e`) and removed the same day (`7ea4f93`) — the real page superseded them. The test
+> suite this plan grew up beside ("30 passed" then) is 50 now. Read as a record, not a plan.
+
 Audited 2026-12-02 from real renders (chrome-headless-shell on the live server at
 `:8797`, one screenshot + DOM dump per view), not from memory. Documentation is
 out of scope by request. Mocks live next to this file: `docs/mock_{roster,networks,

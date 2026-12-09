@@ -4,6 +4,14 @@
 except for two structural gaps (provider coordinates and entity grouping) that have proven workarounds.
 Michigan is the natural first scope. All numbers below were measured today, not estimated.
 
+> **Evidence document — kept as a record.** The measurements below (2026-11-30) remain the basis
+> of the data layer; counts have moved slightly since (national entities: 264,731 — the builder
+> re-ran), and it was written against the then-eight-table schema (the schema is now thirteen
+> tables, `SCHEMA_VERSION = 10`). Both structural gaps it named were worked around: provider
+> coordinates via the ZIP-centroid fallback with a `location_confidence` flag, and entity grouping
+> via the org-NPI/solo tail + mirror families. Superseded plan editions it references are retired;
+> full text in git.
+
 ---
 
 ## 1. The two sources (verified live 2026-11-30)

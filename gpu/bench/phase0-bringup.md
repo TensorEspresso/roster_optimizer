@@ -6,7 +6,7 @@ run the acceptance test from this MacBook.
 
 ## Phase A — Power & identity
 - [ ] Power settings → Sleep/Hibernate = **Never** (this box should not suspend mid-run)
-- [ ] Tailscale install → in the system-tray Preferences submenu, check **Run unattended** (the current Tailscale label for running as a system service; auto-starts at boot) → sign in → confirm `100.x.y.z` shows up
+- [ ] Tailscale install → the Win32 tailscale service (Automatic) starts at boot and the VPN comes up with it — no login required; there is no "Run as a system service" checkbox (the tray's **Run unattended** is headless mode, a different thing) → sign in → confirm `100.x.y.z` shows up
 - [ ] Record the Tailscale IP from this box: run `tailscale ip` in PowerShell
 
 ## Phase B — Remote access (OpenSSH)
