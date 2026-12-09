@@ -1,0 +1,1306 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The Native Scoring Engine — an interactive tour</title>
+<style>
+  /* Theme vars (--foreground, --muted-foreground, --accent, --border, --card)
+     are injected by the host frame; nothing here sets page background or font.
+     Every var() carries a fallback matching the app's light palette, so the
+     file also renders standalone — the app serves it at /assets/engine-tour. */
+  .shell { max-width: 960px; width: 100%; max-height: 1160px; display: flex; flex-direction: column; }
+  .shell header { padding: 14px 2px 10px; border-bottom: 1px solid var(--border, #c3d2ce); }
+  .shell h1 { font-size: 22px; margin: 0 0 4px; }
+  .sub { color: var(--muted-foreground, #5c6b6a); font-size: 13px; margin: 0; }
+  .tabs { display: flex; flex-wrap: wrap; gap: 4px; padding: 8px 0; border-bottom: 1px solid var(--border, #c3d2ce); }
+  .tabs button {
+    border: 1px solid var(--border, #c3d2ce); background: transparent; color: var(--muted-foreground, #5c6b6a);
+    border-radius: 999px; padding: 5px 12px; font-size: 12.5px; cursor: pointer; font-family: inherit;
+  }
+  .tabs button.active { color: inherit; border-color: var(--accent, #0e7a6f); background: color-mix(in srgb, var(--accent, #0e7a6f) 12%, transparent); }
+  main { overflow-y: auto; flex: 1; min-height: 0; padding: 4px 2px 20px; }
+  section[hidden] { display: none; }
+  .shell footer { border-top: 1px solid var(--border, #c3d2ce); padding: 10px 2px 12px; display: flex; flex-wrap: wrap; gap: 8px; }
+  .shell footer button {
+    border: 1px solid var(--accent, #0e7a6f); background: color-mix(in srgb, var(--accent, #0e7a6f) 10%, transparent);
+    color: inherit; border-radius: 8px; padding: 7px 12px; font-size: 12.5px; cursor: pointer; font-family: inherit;
+  }
+  h2 { font-size: 19px; margin: 20px 0 8px; }
+  h2:first-child { margin-top: 8px; }
+  h3 { font-size: 14.5px; margin: 14px 0 6px; }
+  p, li { font-size: 13.5px; line-height: 1.55; }
+  ul, ol { padding-left: 20px; margin: 6px 0; }
+  .k { color: var(--muted-foreground, #5c6b6a); }
+  .lref { font-size: 11px; color: var(--muted-foreground, #5c6b6a); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: nowrap; }
+  .card { border: 1px solid var(--border, #c3d2ce); border-radius: 10px; background: var(--card, #ffffff); padding: 12px 14px; margin: 10px 0; }
+  .note { border-left: 3px solid var(--accent, #0e7a6f); padding: 8px 12px; background: color-mix(in srgb, var(--accent, #0e7a6f) 6%, transparent); border-radius: 0 8px 8px 0; font-size: 13px; margin: 10px 0; }
+  .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 10px; }
+  pre {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; line-height: 1.5;
+    overflow-x: auto; padding: 10px 12px; border: 1px solid var(--border, #c3d2ce); border-radius: 8px;
+    background: color-mix(in srgb, var(--foreground, #31423f) 4%, transparent); margin: 8px 0;
+  }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
+  p > code, li > code, td > code { background: color-mix(in srgb, var(--foreground, #31423f) 6%, transparent); padding: 1px 4px; border-radius: 4px; }
+  .tok-kw { color: var(--accent, #0e7a6f); font-weight: 600; }
+  .tok-cm { color: var(--muted-foreground, #5c6b6a); font-style: italic; }
+  .tok-str { color: color-mix(in srgb, var(--accent, #0e7a6f) 65%, var(--foreground, #31423f)); }
+  .tok-num { color: color-mix(in srgb, var(--foreground, #31423f) 70%, var(--accent, #0e7a6f)); }
+  table { width: 100%; border-collapse: collapse; margin: 8px 0; }
+  th, td { border-bottom: 1px solid var(--border, #c3d2ce); padding: 6px 8px; text-align: left; font-size: 12.5px; vertical-align: top; }
+  th { color: var(--muted-foreground, #5c6b6a); font-weight: 600; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  details { border: 1px solid var(--border, #c3d2ce); border-radius: 8px; padding: 8px 12px; margin: 8px 0; background: var(--card, #ffffff); }
+  summary { cursor: pointer; font-weight: 600; font-size: 13.5px; }
+  details[open] summary { margin-bottom: 6px; }
+  .pill { display: inline-block; border: 1px solid var(--border, #c3d2ce); border-radius: 999px; padding: 1px 8px; font-size: 11px; color: var(--muted-foreground, #5c6b6a); margin-right: 4px; }
+  .big { font-size: 30px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .scorebox { display: flex; flex-wrap: wrap; gap: 18px; align-items: baseline; }
+  .scorebox .lbl { font-size: 11px; color: var(--muted-foreground, #5c6b6a); display: block; }
+  .delta { color: var(--accent, #0e7a6f); font-weight: 600; }
+  /* toy */
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+  .chip {
+    border: 1px solid var(--border, #c3d2ce); border-radius: 999px; padding: 5px 11px; cursor: pointer;
+    font-size: 12px; background: transparent; color: inherit; font-family: inherit; text-align: left;
+  }
+  .chip.in { border-color: var(--accent, #0e7a6f); background: color-mix(in srgb, var(--accent, #0e7a6f) 14%, transparent); }
+  .chip .tag { color: var(--muted-foreground, #5c6b6a); font-size: 10.5px; }
+  .chip .d { color: var(--accent, #0e7a6f); font-weight: 600; font-size: 11px; }
+  .chip:hover { border-color: var(--accent, #0e7a6f); }
+  .toolrow { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 6px 0; }
+  .toolrow button {
+    border: 1px solid var(--border, #c3d2ce); background: transparent; color: inherit; border-radius: 6px;
+    padding: 4px 10px; font-size: 12px; cursor: pointer; font-family: inherit;
+  }
+  .toolrow button.active { border-color: var(--accent, #0e7a6f); background: color-mix(in srgb, var(--accent, #0e7a6f) 12%, transparent); }
+  .cellgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 10px; margin-top: 8px; }
+  .cellcard { border: 1px solid var(--border, #c3d2ce); border-radius: 10px; padding: 10px 12px; background: color-mix(in srgb, var(--card, #ffffff) 60%, transparent); }
+  .cellhead { display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; justify-content: space-between; margin-bottom: 6px; }
+  .celltitle { font-weight: 600; font-size: 13px; }
+  .cellpct { font-variant-numeric: tabular-nums; font-size: 12.5px; }
+  .bitgrid { display: grid; grid-template-columns: minmax(120px, 1fr) repeat(var(--n), 24px); gap: 3px; align-items: center; }
+  .rowlbl { font-size: 11px; color: var(--muted-foreground, #5c6b6a); padding-right: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .rowlbl.strong { color: inherit; font-weight: 600; }
+  .bit {
+    width: 22px; height: 22px; border: 1px solid var(--border, #c3d2ce); border-radius: 4px;
+    display: grid; place-items: center; font-size: 9px; color: var(--muted-foreground, #5c6b6a);
+  }
+  .bit.on { background: var(--accent, #0e7a6f); border-color: var(--accent, #0e7a6f); }
+  .bit.ghost { border: 1px dashed var(--accent, #0e7a6f); background: color-mix(in srgb, var(--accent, #0e7a6f) 20%, transparent); }
+  .bit.axis { border: none; width: auto; height: auto; font-size: 10px; }
+  .gainnote { grid-column: 1 / -1; font-size: 11px; color: var(--accent, #0e7a6f); margin-top: 2px; }
+  .bar { height: 8px; border-radius: 4px; background: color-mix(in srgb, var(--foreground, #31423f) 10%, transparent); overflow: hidden; }
+  .bar > i { display: block; height: 100%; background: var(--accent, #0e7a6f); border-radius: 4px; }
+  .accrow { display: grid; grid-template-columns: 30px 1fr 44px; gap: 6px; align-items: center; font-size: 11px; margin: 3px 0; }
+  .lastaction { font-size: 12.5px; margin-top: 6px; min-height: 18px; }
+  /* flows + diagrams */
+  .flow { display: flex; flex-wrap: wrap; gap: 6px; align-items: stretch; margin: 8px 0; }
+  .fbox { border: 1px solid var(--border, #c3d2ce); border-radius: 8px; padding: 7px 10px; font-size: 12px; background: var(--card, #ffffff); }
+  .fbox.hl { border-color: var(--accent, #0e7a6f); background: color-mix(in srgb, var(--accent, #0e7a6f) 10%, transparent); }
+  .fbox .k { font-size: 10.5px; display: block; }
+  .farrow { align-self: center; color: var(--muted-foreground, #5c6b6a); font-size: 14px; }
+  .svgchart { width: 100%; max-width: 460px; height: auto; display: block; margin: 8px auto; }
+  .svgchart text { font-size: 10px; fill: var(--muted-foreground, #5c6b6a); font-family: inherit; }
+  .svgchart text.hi { fill: var(--accent, #0e7a6f); }
+  .memlayout { display: flex; flex-wrap: wrap; gap: 4px; margin: 8px 0; }
+  .memlayout .seg { border: 1px solid var(--border, #c3d2ce); border-radius: 4px; padding: 4px 7px; font-size: 10.5px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--card, #ffffff); }
+  .memlayout .seg.hl { border-color: var(--accent, #0e7a6f); }
+  .quiz summary { font-weight: 600; }
+</style>
+</head>
+<body>
+<div class="shell">
+  <header>
+    <h1>The Native Scoring Engine — an interactive tour</h1>
+    <p class="sub"><code>engine/native/engine.cpp</code> · 1,525 lines of C++17 · one struct, one C ABI, zero dependencies —
+    the only scoring implementation in the repo. Built for a Python/numpy/PyTorch reader: every C++ idea is mapped to something you already know.</p>
+  </header>
+
+  <nav class="tabs" role="tablist">
+    <button data-tab="0" class="active">1 · Mental model</button>
+    <button data-tab="1">2 · The bridge</button>
+    <button data-tab="2">3 · Code tour</button>
+    <button data-tab="3">4 · Design history</button>
+    <button data-tab="4">5 · Numbers &amp; lab</button>
+  </nav>
+
+  <main id="main">
+
+  <!-- ============================ TAB 0 · MENTAL MODEL ============================ -->
+  <section id="tab-0">
+    <h2>The whole engine in one numpy line</h2>
+    <p>The engine answers one question thousands of times per second: <em>“if this network’s roster were
+    {…}, how well is care covered?”</em> The naive way recomputes member→provider distances for every
+    candidate. The engine’s way — which you already know from numpy — is <strong>precompute bitsets, then OR
+    and popcount</strong>:</p>
+    <pre data-lang="py"># the engine's entire scoring trick, in numpy terms:
+masks = np.packbits(coverage_matrix, axis=1)                # build time: which members each entity covers
+score = np.bitwise_count(masks[in_roster].any(axis=0))      # score time: OR + popcount</pre>
+    <p>Build time is the forward pass; query time is inference. Everything else in 1,525 lines is
+    engineering around that idea: doing the OR on 64-bit words in C++, caching the bitsets lazily,
+    keeping per-member reference counts so add/remove are folds instead of recomputes, and making
+    every optimization provably bit-identical to the slow version.</p>
+
+    <h2>Live toy — the engine’s exact operations, at 10-member scale</h2>
+    <p class="k">Two counties, two specialties, five entities, nine providers, ten members. Click entities to
+    add/remove them from the roster (the engine’s <code>engine_add</code>/<code>engine_remove</code>).
+    Hover a non-roster chip to preview its candidate delta <em>before</em> clicking
+    (<code>engine_score_candidate</code>). Coverage below uses the same haversine formula and radii the
+    engine uses (R = 3958.8 mi); the bitsets, OR, popcount and refcounts are the real operations.</p>
+
+    <div class="card" id="toy">
+      <div class="toolrow">
+        <button id="view-adequacy" class="active">Adequacy · bitsets</button>
+        <button id="view-access">Access · radius ramp</button>
+        <span style="flex:1"></span>
+        <button id="reset-btn">Reset roster (engine_clear_roster)</button>
+      </div>
+      <div class="chips" id="chips"></div>
+      <div class="scorebox">
+        <div><span class="lbl">ADEQUACY (engine_score)</span><span class="big" id="score-adequacy">–</span></div>
+        <div><span class="lbl">ACCESS (engine_score_distance)</span><span class="big" id="score-access">–</span></div>
+        <div><span class="lbl">MASK CACHE</span><span id="cache-stats" class="k" style="font-size:12px">–</span></div>
+      </div>
+      <div class="lastaction k" id="last-action"></div>
+      <div class="cellgrid" id="cells"></div>
+    </div>
+
+    <div class="note"><strong>Try this sequence:</strong> hover <strong>E0 Detroit Heart Group</strong> — the badge
+    predicts the gain. Click it: the prediction and the actual score match exactly (candidate scoring <em>is</em>
+    the add, computed as one popcount per cell). Now remove E4: <strong>m1 stays covered</strong> — E0’s refcount
+    keeps the bit set. That’s S3. Then look at the cross-county bits: on the <strong>Northshore ·
+    cardiology</strong> card, E2 “Southgate Health” covers m3; on the <strong>Southgate ·
+    cardiology</strong> card, E0 covers m6/m7 — providers are scoped by <em>reach</em>,
+    never by county (S5).</div>
+
+    <h3>What you just used → where it lives in engine.cpp</h3>
+    <table>
+      <tr><th>Toy operation</th><th>Engine function</th><th>Where</th></tr>
+      <tr><td>Toggle chip → fold one entity’s masks into the union, per-member uint8 refcounts</td><td><code>union_apply(ent, ±1)</code></td><td class="lref">engine.cpp:351</td></tr>
+      <tr><td>Hover badge “+4.2 before clicking”</td><td><code>engine_score_candidate</code> → <code>cell_covered_with</code>: <code>popcount(cand &amp; ~union)</code></td><td class="lref">engine.cpp:336, 1227</td></tr>
+      <tr><td>ROSTER UNION row</td><td><code>union_mask</code> bits + maintained <code>union_covered</code> popcount</td><td class="lref">engine.cpp:206–208</td></tr>
+      <tr><td>Bit squares (bit i = member i, LSB-first)</td><td><code>mask[i &gt;&gt; 6] |= (1ULL &lt;&lt; (i &amp; 63))</code> over uint64 words</td><td class="lref">engine.cpp:314</td></tr>
+      <tr><td>Adequacy readout = mean over cells × 100</td><td><code>score_with_extra</code></td><td class="lref">engine.cpp:376</td></tr>
+      <tr><td>Access view: ramp per member</td><td>m1n min-distance + <code>100 × (1 − min(d, r)/r)</code></td><td class="lref">engine.cpp:473</td></tr>
+      <tr><td>Mask cache hits/misses counter</td><td><code>mask_for</code> + byte-capped <code>mask_cache</code></td><td class="lref">engine.cpp:273–331</td></tr>
+      <tr><td>Reset roster</td><td><code>engine_clear_roster</code></td><td class="lref">engine.cpp:1313</td></tr>
+      <tr><td>m1 stays covered when one coverer leaves</td><td>refcount clears the bit only at zero</td><td class="lref">engine.cpp:366–370</td></tr>
+      <tr><td>Cross-county coverage (E2→m3, E0→m6/m7)</td><td>reach index; pool never stripped geographically</td><td class="lref">engine.cpp:1146–1195</td></tr>
+    </table>
+
+    <h3>The cost picture (why any of this exists)</h3>
+    <table>
+      <tr><th></th><th>Naive numpy (recompute per candidate)</th><th>The engine</th></tr>
+      <tr><td>This toy</td><td>10 members × 9 providers = <strong>90 haversines per score</strong></td><td>score = read 4 maintained integers; add = fold 1 entity’s masks</td></tr>
+      <tr><td>TX network (real data)</td><td>339,939 members × 837,621 providers ≈ <strong>2.8×10¹¹ pair tests per score</strong></td><td>2,032 cells × (OR of cached masks + popcount) — <strong>4.49 ms per candidate</strong> end-to-end through the Python bridge</td></tr>
+    </table>
+    <p>The search (<code>search.py</code>) evaluates thousands of candidates per network; at 1.5–4.5 ms per
+    candidate delta the whole two-phase search is feasible, and the warm OR+popcount core is sub-millisecond
+    (<code>engine/bench/baseline_2026-12-08.txt</code>).</p>
+
+    <h3>“But couldn’t this just be numpy?”</h3>
+    <p>It was — for a while. A pure-numpy reference (<code>scoring.py</code>) existed and parity tests compared
+    the two implementations. On 2026-12-08 the reference was retired (<code>d09df97</code>, owner decision:
+    “keep it simple”) — the native engine is now the <em>only</em> scoring implementation, guarded by the S3
+    union gate, the S6 disk-cache gates and the S8 scale budgets instead (55 tests). What the repo records as
+    the motivation for C++:</p>
+    <ul>
+      <li><strong>Memory.</strong> The first dense design stored bitsets as [entity][cell][global member words] —
+      <strong>46.7 GiB at Michigan</strong>, and every read was county-scoped, so 98%+ of the words were dead
+      (engine.cpp:1–9). County-local + lazy materialization with 192/320 MiB cache caps replaced it.</li>
+      <li><strong>Latency.</strong> Per-candidate deltas had to fall from tens of ms to ~1.5–4.5 ms end-to-end
+      for the search to be usable at national scale.</li>
+      <li><strong>Incremental state.</strong> Refcounts, per-member min-distances and running metric sums are
+      mutable state updated in O(entity) on add/remove — awkward and allocation-heavy in numpy, natural in C++.</li>
+    </ul>
+
+    <h3>Translation table — everything you know, and its counterpart here</h3>
+    <table>
+      <tr><th>You know (numpy / PyTorch / sklearn)</th><th>The engine’s version</th><th>Where</th></tr>
+      <tr><td><code>np.packbits</code> / bitset</td><td>uint64 words; <code>mask[i&gt;&gt;6] |= 1ULL&lt;&lt;(i&amp;63)</code></td><td class="lref">engine.cpp:314</td></tr>
+      <tr><td><code>np.bitwise_count</code>, <code>.any(axis=0)</code></td><td><code>__builtin_popcountll</code>, <code>__builtin_ctzll</code></td><td class="lref">engine.cpp:343, 363</td></tr>
+      <tr><td>dict</td><td><code>std::unordered_map&lt;uint64_t, …&gt;</code></td><td class="lref">engine.cpp:180</td></tr>
+      <tr><td>numpy array (contiguous, typed)</td><td><code>std::vector&lt;double&gt;</code> / <code>&lt;int&gt;</code> — the struct is a dict of arrays</td><td class="lref">engine.cpp:117</td></tr>
+      <tr><td>scipy CSR (<code>indptr</code>/<code>indices</code>)</td><td>provider buckets: <code>prov_spec_off</code> / <code>prov_spec_arena</code> (counting sort)</td><td class="lref">engine.cpp:1044–1067</td></tr>
+      <tr><td><code>tensor.data_ptr()</code> into a custom op</td><td><code>arr.ctypes.data</code> pointers into <code>engine_build()</code></td><td class="lref">fast_engine.py:112</td></tr>
+      <tr><td><code>MinMaxScaler</code></td><td><code>normalize_metric</code>: pool min→0, max→100</td><td class="lref">engine.cpp:712</td></tr>
+      <tr><td>context manager (<code>with …</code>)</td><td><code>EvictGate</code> — RAII ctor/dtor</td><td class="lref">engine.cpp:110</td></tr>
+      <tr><td>LRU cache + hit/miss counters</td><td><code>mask_cache</code> + atomics; byte-capped, flush-on-full</td><td class="lref">engine.cpp:180–192</td></tr>
+      <tr><td><code>np.minimum.reduce</code> / KDTree query</td><td>m1n per-member min-distance updates over reach providers</td><td class="lref">engine.cpp:546–553</td></tr>
+      <tr><td><code>torch.save(state_dict)</code></td><td><code>engine_serialize</code>: flat POD buffer, magic “ROEN”, versioned</td><td class="lref">engine.cpp:781–891</td></tr>
+      <tr><td>deterministic-algorithms mode</td><td>sequential final sums; bit-identical gates; determinism stress tests</td><td class="lref">engine.cpp:393–416</td></tr>
+      <tr><td>threads + locks + atomic work queue</td><td><code>std::thread</code>, <code>std::atomic&lt;int&gt; next</code>, mutex-guarded caches</td><td class="lref">engine.cpp:397–413</td></tr>
+    </table>
+  </section>
+
+  <!-- ============================ TAB 1 · THE BRIDGE ============================ -->
+  <section id="tab-1" hidden>
+    <h2>How numpy arrays cross into C++</h2>
+    <p>The bridge is <code>src/roster_optimizer/fast_engine.py</code> — plain <code>ctypes</code>, no compiled
+    Python glue, no pybind11. Two pipelines matter: the <strong>build-time</strong> one (once per network) and
+    the <strong>query-time</strong> one (thousands of times per search).</p>
+
+    <div class="card">
+      <span class="pill">BUILD TIME — once per network</span>
+      <div class="flow">
+        <div class="fbox">SQLite<span class="k">data/roster_real.db</span></div><div class="farrow">→</div>
+        <div class="fbox">pandas<span class="k">DataFrames</span></div><div class="farrow">→</div>
+        <div class="fbox">numpy<span class="k">float64 / int32 arrays</span></div><div class="farrow">→</div>
+        <div class="fbox">.ctypes.data<span class="k">raw pointers</span></div><div class="farrow">→</div>
+        <div class="fbox hl">engine_build()<span class="k">copies inputs (engine.cpp:911)</span></div><div class="farrow">→</div>
+        <div class="fbox">Engine*<span class="k">opaque handle</span></div>
+      </div>
+      <span class="pill">QUERY TIME — thousands of times per search</span>
+      <div class="flow">
+        <div class="fbox">engine_score_candidate(h, idx)<span class="k">fast_engine.py:347</span></div><div class="farrow">→</div>
+        <div class="fbox">mask_for — lazy, cached<span class="k">engine.cpp:273</span></div><div class="farrow">→</div>
+        <div class="fbox">OR + popcount<span class="k">cell_covered_with</span></div><div class="farrow">→</div>
+        <div class="fbox hl">double<span class="k">1.5–4.5 ms end-to-end (TX)</span></div>
+      </div>
+      <span class="pill">MUTATION — add / remove</span>
+      <div class="flow">
+        <div class="fbox">engine_add(h, idx)<span class="k">engine.cpp:1245</span></div><div class="farrow">→</div>
+        <div class="fbox">union_apply(+1)<span class="k">refcount fold</span></div><div class="farrow">+</div>
+        <div class="fbox">m1n min-updates<span class="k">parallel per county</span></div><div class="farrow">+</div>
+        <div class="fbox">roster_metric_sums<span class="k">running sums</span></div>
+      </div>
+    </div>
+
+    <h3>The call site (verbatim, fast_engine.py:111–126)</h3>
+    <pre data-lang="py">metric_flat = np.ascontiguousarray(self._entity_metric_sums, dtype=np.float64)
+self._handle = lib.engine_build(
+    len(self._member_lat), len(self._provider_lat), len(self._cells),
+    self._member_lat.ctypes.data, self._member_lon.ctypes.data,
+    self._member_county.ctypes.data,
+    self._provider_lat.ctypes.data, self._provider_lon.ctypes.data,
+    self._provider_entity.ctypes.data, self._provider_specialty.ctypes.data,
+    self._cell_county.ctypes.data, self._cell_specialty.ctypes.data,
+    self._cell_radius.ctypes.data,
+    len(self._metric_columns),
+    metric_flat.ctypes.data if len(self._metric_columns) else None,
+    self._metric_min.ctypes.data if len(self._metric_columns) else None,
+    self._metric_max.ctypes.data if len(self._metric_columns) else None,
+)
+if not self._handle:
+    raise RuntimeError("engine_build() failed")</pre>
+    <p><code>arr.ctypes.data</code> is the integer address of the array’s buffer — the exact counterpart of
+    PyTorch’s <code>tensor.data_ptr()</code>. The engine <em>copies</em> everything it needs during the call
+    (<code>.assign(...)</code>, engine.cpp:911–920), so no Python object is aliased after <code>engine_build</code>
+    returns. That’s why the ABI can be raw pointers + counts: it’s the same contract numpy makes when it hands
+    you a <code>buffer</code> and a <code>shape</code>.</p>
+
+    <h3>The C ABI (engine.h — the whole contract)</h3>
+    <pre data-lang="c">typedef struct Engine Engine;   // opaque handle: layout is C++-private
+
+Engine* engine_build(int member_count, int provider_count, int cell_count,
+                     const double* member_lat, const double* member_lon,
+                     const int* member_county,
+                     /* … 14 more args … */
+                     const double* metric_min, const double* metric_max);
+
+void    engine_free(Engine* e);
+double  engine_score(Engine* e);              // adequacy  (public name)
+double  engine_score_candidate(Engine* e, int entity_idx);
+double  engine_score_distance(Engine* e);     // access    (historical name)
+double  engine_score_weighted(Engine* e);     // objective (w1·adequacy + w2·access + metrics)
+void    engine_set_objective(Engine* e, const double* weights, double distance_weight);
+void    engine_add(Engine* e, int entity_idx);
+void    engine_remove(Engine* e, int entity_idx);
+void    engine_set_aside(Engine* e, int entity_idx, int aside);
+void    engine_stats(Engine* e, long long* out, int n);          // diagnostics
+size_t  engine_serialize_size(const Engine* e);                  // S6 disk cache
+size_t  engine_serialize(const Engine* e, uint8_t* buf, size_t cap);
+Engine* engine_deserialize(const uint8_t* buf, size_t len);</pre>
+    <p>22 functions, all of them. Why <code>extern "C"</code> (engine.cpp:895)? C++ compilers <em>mangle</em>
+    function names (encoding namespaces/overloads into compiler-specific symbols) and have no stable ABI across
+    versions. <code>extern "C"</code> gives unmangled names and the C calling convention, so <code>ctypes</code>
+    can resolve <code>"engine_build"</code> by plain name in the dynamic library. And only POD types cross the
+    boundary — no <code>std::string</code>, no <code>std::vector</code> in any signature.</p>
+
+    <table>
+      <tr><th>Python side (ctypes)</th><th>C side</th><th>Example here</th></tr>
+      <tr><td><code>c_void_p</code></td><td><code>Engine*</code> (opaque)</td><td><code>self._handle</code></td></tr>
+      <tr><td><code>c_int</code></td><td><code>int</code></td><td><code>entity_idx</code></td></tr>
+      <tr><td><code>c_double</code></td><td><code>double</code></td><td>score results</td></tr>
+      <tr><td><code>c_size_t</code></td><td><code>size_t</code></td><td>serialize lengths</td></tr>
+      <tr><td><code>POINTER(c_longlong)</code></td><td><code>long long*</code></td><td><code>engine_stats</code> out array</td></tr>
+      <tr><td><code>arr.ctypes.data</code> (float64)</td><td><code>const double*</code></td><td><code>member_lat</code></td></tr>
+      <tr><td><code>arr.ctypes.data</code> (int32)</td><td><code>const int*</code></td><td><code>member_county</code></td></tr>
+    </table>
+
+    <h3>The scar-tissue comment (fast_engine.py:94–99)</h3>
+    <pre data-lang="py"># Additive diagnostics (S2). Without argtypes ctypes truncates the
+# engine pointer to int and the call segfaults.
+lib.engine_stats.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_longlong), ctypes.c_int]
+lib.engine_stats.restype = None</pre>
+    <p>This is the classic ctypes trap, and it’s worth internalizing: without declared <code>argtypes</code>,
+    ctypes guesses — a 64-bit pointer gets passed as a 32-bit C int, the address is truncated, and the call
+    segfaults. In PyTorch you never meet this because <code>torch.utils.cpp_extension</code>/pybind11 generate
+    the bindings and type casters for you; here the declarations <em>are</em> the contract, line by line.
+    Same boundary, manual tooling.</p>
+
+    <h3>Handle lifecycle — who owns the memory</h3>
+    <ul>
+      <li><code>engine_build</code> does <code>new EngineImpl()</code> (engine.cpp:909) and hands back the address.</li>
+      <li>Python never sees the layout — <code>typedef struct Engine Engine;</code> is an incomplete type, a
+      pure capability (like a file descriptor or a CUDA context).</li>
+      <li><code>NativeEngine.__del__</code> calls <code>engine_free</code> → <code>delete</code>
+      (fast_engine.py:267–269, engine.cpp:1204–1206). One owner, one destructor — the C++ side never touches
+      Python objects and vice versa.</li>
+      <li>The only engine user in the whole app is <code>_score_network</code> in <code>web_app.py</code>: it
+      builds one engine per network from SQL, scores it, writes <code>network_scores</code>, and keeps a small
+      warm LRU. Nothing else in the app calls the library.</li>
+    </ul>
+  </section>
+
+  <!-- ============================ TAB 2 · CODE TOUR ============================ -->
+  <section id="tab-2" hidden>
+    <h2>engine.cpp, stop by stop</h2>
+    <p class="k">Excerpts are taken verbatim from engine.cpp — “…” marks elisions, and the occasional
+    parenthetical comment is annotation, not code. Line refs in the headers. Read them in order — each
+    stop builds on the previous. The file has no classes and no inheritance: one struct
+    (<code>EngineImpl</code>), free functions in an anonymous namespace, and <code>extern "C"</code> wrappers.
+    That flatness is the point — it’s a dict-of-arrays design, not an object-oriented one.</p>
+
+    <details open>
+      <summary>Stop 1 · The whole engine is one struct — engine.cpp:117</summary>
+      <pre data-lang="c">struct EngineImpl {
+    int member_count = 0;
+    std::vector&lt;double&gt; member_lat;   // inputs, copied in at build
+    std::vector&lt;double&gt; member_lon;
+    std::vector&lt;int&gt;    member_county;
+    // Unit vectors for the squared-chord coverage test (S2): 3 doubles per
+    // point, (cosφ cosλ, cosφ sinλ, sinφ). Computed once at build; the
+    // coverage gate is then a dot product instead of a haversine call.
+    std::vector&lt;double&gt; member_unit;
+    std::vector&lt;double&gt; provider_unit;
+    …
+    mutable std::unordered_map&lt;uint64_t, std::vector&lt;uint64_t&gt;&gt; mask_cache;  // lazy
+    std::vector&lt;bool&gt; in_roster;
+    std::vector&lt;bool&gt; aside;
+    // ── S3: incremental adequacy union ──
+    std::vector&lt;std::vector&lt;uint64_t&gt;&gt; union_mask;   // [cell][words_of_county]
+    std::vector&lt;std::vector&lt;uint8_t&gt;&gt;  union_refs;   // [cell][members_in_county]
+    std::vector&lt;int&gt;    union_covered;               // [cell] maintained popcount
+    // ── distance objective state ──
+    std::vector&lt;double&gt; m1n;                         // [member][specialty] min dist
+    …
+    std::vector&lt;double&gt; roster_metric_sums;          // running, folded on add/remove
+    std::vector&lt;double&gt; objective_weights;           // session state (engine_set_objective)
+};</pre>
+      <p><strong>Read it as a dict of numpy arrays.</strong> <code>std::vector&lt;double&gt;</code> is a
+      contiguous typed array — <code>np.ndarray(dtype=float64)</code>. Nested vectors are 2-D arrays
+      (<code>union_refs[cell][member]</code> is an <code>(n_cells × n_members)</code> uint8 matrix).
+      <code>unordered_map</code> is a dict keyed by packed integers (<code>key2(ent, cell)</code> packs two
+      ints into one uint64 — engine.cpp:248). The <code>mutable</code> keyword marks cache fields that methods
+      mutate despite being logically const — caches are “derived state, never authority” (the repo’s own phrase).</p>
+    </details>
+
+    <details>
+      <summary>Stop 2 · The constants tell the design story — engine.cpp:67–115</summary>
+      <pre data-lang="c">constexpr double EARTH_RADIUS_MI = 3958.8;
+constexpr size_t MASK_CACHE_CAP_BYTES = 192ull &lt;&lt; 20;   // 192 MiB
+constexpr size_t DIST_CACHE_CAP_BYTES = 320ull &lt;&lt; 20;   // 320 MiB
+// Placeholder "worst case" distance (miles) … the largest member-provider distance
+// possible on Earth is half the circumference (~12,450 mi), so this is provably
+// &gt;= any real distance; the ramp caps every value at the cell radius (r &lt;= 40 mi),
+// so any larger constant would score identically.
+constexpr double kPlaceholderDistance = 20000.0;
+// S4: persistent distance-cache quantization … hundredths of a mile (uint16),
+// clamped at the county's largest cell radius. Quantization error is &lt;= 0.005 mi.
+constexpr double DIST_MI_SCALE = 100.0;
+// 1e-12 of slack is ~4e-9 mi (~6 µm) on the ground.
+constexpr double kChordBand = 1e-12;
+
+// RAII eviction gate. Parallel sections disable cache eviction so a pointer or
+// reference handed out by mask_for/dist_for stays valid until every worker joins.
+struct EvictGate {
+    bool&amp; flag;  const bool saved;
+    explicit EvictGate(bool&amp; f) : flag(f), saved(f) { f = false; }
+    ~EvictGate() { flag = saved; }
+};</pre>
+      <p>Four design decisions in twenty lines: <strong>(1)</strong> cache eviction is a whole-cache flush —
+      crude, but “correctness never depends on cache residency” (comment, engine.cpp:71–73); a miss is just a
+      bounded recompute. <strong>(2)</strong> The placeholder is 20,000 mi — provably ≥ any real distance —
+      because the radius ramp caps every consumer at ≤ 40 mi; the old computed max-distance sweep cost ~90% of
+      the build for a number nobody reads exactly. <strong>(3)</strong> Distances are quantized to uint16
+      hundredths of a mile (<code>DIST_MI_SCALE = 100</code>) — ≤ 0.005 mi error, inside tolerance, and the
+      clamp at the county’s largest radius makes it exact for every consumer. <strong>(4)</strong>
+      <code>EvictGate</code> is a context manager: <code>__enter__</code>/<code>__exit__</code> ↔ ctor/dtor
+      (RAII). Inside a parallel section it disables eviction so no worker can hold a pointer into a flushed
+      cache — a use-after-free prevented by construction, not by discipline.</p>
+    </details>
+
+    <details>
+      <summary>Stop 3 · engine_build — the forward pass — engine.cpp:897–1201</summary>
+      <p>What the build computes, in order: copy inputs → unit vectors per point → county-local member
+      layout (counting sort: <code>county_start</code>/<code>members_of_county</code>) → county bounding
+      boxes + metric balls (centroid + farthest member) → per-county radius clamps → provider buckets →
+      <code>counties_with_specialty</code> → the reach index → empty unions/refcounts → placeholder-seeded
+      <code>m1n</code> → initial distance recompute. Two pieces are worth reading:</p>
+      <pre data-lang="c">// Provider buckets: per (entity, specialty) — a counting sort into CSR form.
+std::vector&lt;size_t&gt; cursor(e-&gt;prov_spec_off.begin(), e-&gt;prov_spec_off.end());
+for (int p = 0; p &lt; provider_count; ++p) {
+    const int ent = e-&gt;provider_entity[p];
+    const int spec = e-&gt;provider_specialty[p];
+    if (spec &lt; 0 || spec &gt;= e-&gt;specialty_count) continue;
+    const size_t slot = size_t(ent) * e-&gt;specialty_count + spec;
+    e-&gt;prov_spec_arena[cursor[slot]++] = p;
+    e-&gt;entity_has_spec[slot] = 1;
+}</pre>
+      <p><strong>You know this structure from scipy.sparse:</strong> <code>prov_spec_off</code> is the CSR
+      <code>indptr</code>, <code>prov_spec_arena</code> the <code>indices</code>, and the loop is the
+      counting-sort scatter that fills them. <code>entity_has_spec</code> is the “does this entity serve this
+      specialty at all” gate (<code>entity_can_serve</code>, engine.cpp:256) — the toy’s “served by” filter.</p>
+      <pre data-lang="c">// S5: build the provider reach index … S9: work items are (entity, specialty)
+// ranges. Each item writes only reach keys carrying its own (ent, s), so
+// per-thread buffers merge without a lock and per-key order stays provider order.
+auto worker = &amp;([&amp;](int t) {
+    for (int i = next.fetch_add(1); i &lt; items; i = next.fetch_add(1)) {
+        const int ent = i / e-&gt;specialty_count;
+        const int s = i % e-&gt;specialty_count;
+        const size_t pso = size_t(ent) * e-&gt;specialty_count + s;
+        for (size_t pi = e-&gt;prov_spec_off[pso]; pi &lt; e-&gt;prov_spec_off[pso + 1]; ++pi) {
+            const int p = e-&gt;prov_spec_arena[pi];
+            const double* pu = &amp;e-&gt;provider_unit[size_t(p) * 3];
+            for (int k : e-&gt;counties_with_specialty[s]) {
+                const double clamp = e-&gt;county_clamp_mi[k];
+                if (clamp &lt;= 0.0) continue;
+                const double cap = std::cos((clamp + e-&gt;county_radius[k]) / EARTH_RADIUS_MI);
+                const double* cu = &amp;e-&gt;county_unit[size_t(k) * 3];
+                const double dot = pu[0]*cu[0] + pu[1]*cu[1] + pu[2]*cu[2];
+                if (dot &gt; cap - kChordBand) {
+                    local[t].emplace_back(e-&gt;reach_key(k, s, ent), p);   // in reach
+                } else {
+                    ++local_prunes[t];                                   // provably useless
+                }
+            }
+        }
+    }
+});</pre>
+      <p>The reach index is the answer to “which providers could <em>possibly</em> matter for this
+      (county, specialty, entity)?” — built once, by the triangle-inequality bound
+      <code>adequacy_reach = radius + ρ</code> (ρ = the county’s member extent), tested with one dot product
+      against the county centroid’s unit vector. Providers that fail are discarded at build time;
+      <code>reach_prunes</code> counts them (69.4 million on the MI network). The bound is conservative by
+      construction — it only discards work that provably cannot change a bit. And the parallel shape is the
+      S9 lesson: work items are (entity, specialty) ranges, each thread writes only its own keys into a
+      per-thread buffer, buffers merge lock-free afterwards, per-key order preserved — parallelism without a
+      single lock on the hot structure.</p>
+      <div class="note"><strong>S9’s cautionary tale:</strong> the unit-vector trig loops were parallelized
+      once, broke coverage, and were reverted — kept serial, measured cost negligible (~0.2 s).
+      “Measure first, and revert what you can’t prove” is the repo’s operating rule.</div>
+    </details>
+
+    <details>
+      <summary>Stop 4 · mask_for — lazy, cached, county-local — engine.cpp:273–331</summary>
+      <pre data-lang="c">const uint64_t* mask_for(int ent, int c) const {
+    const int spec = cell_specialty[c];
+    if (spec &lt; 0 || spec &gt;= specialty_count) return kZeroMask.data();
+    const uint64_t k = key2(ent, c);
+    {   // check the cache first (double-checked locking below)
+        std::lock_guard&lt;std::mutex&gt; lk(mask_cache_mutex);
+        auto it = mask_cache.find(k);
+        if (it != mask_cache.end()) { ++mask_cache_hits; return it-&gt;second.data(); }
+    }
+    ++mask_cache_misses;
+    const int county = cell_county[c];
+    const int words = words_of_county[county];          // ceil(county_members / 64)
+    std::vector&lt;uint64_t&gt; mask(size_t(words), 0ULL);
+    const int from = county_start[county];
+    const int to = county_start[county + 1];
+    const double radius = cell_radius_rad[c];
+    const double slack_cap = 1.0 - std::cos(radius);    // squared-chord gate (S2)
+    const auto rit = reach_index.find(reach_key(county, spec, ent));  // S5: in-reach only
+    for (int p : (rit == reach_index.end() ? kNoProviders : rit-&gt;second)) {
+        const double* pu = &amp;provider_unit[size_t(p) * 3];
+        for (int i = 0; i &lt; to - from; ++i) {
+            const int m = members_of_county[from + i];
+            const double* mu = &amp;member_unit[size_t(m) * 3];
+            const double slack = 1.0 - (pu[0]*mu[0] + pu[1]*mu[1] + pu[2]*mu[2]);
+            const bool covered =
+                (slack &gt; slack_cap - kChordBand &amp;&amp; slack &lt; slack_cap + kChordBand)
+                    ? haversine_rad(member_lat[m], member_lon[m],
+                                    provider_lat[p], provider_lon[p]) &lt;= radius
+                    : slack &lt;= slack_cap;
+            if (covered) {
+                mask[size_t(i) &gt;&gt; 6] |= (1ULL &lt;&lt; (i &amp; 63));   // set bit i
+            }
+        }
+    }
+    // … double-checked insert: expensive loop ran outside the lock …
+    if (cache_evict &amp;&amp; mask_cache_bytes + add &gt; MASK_CACHE_CAP_BYTES) {
+        mask_cache.clear();  mask_cache_bytes = 0;            // crude flush
+    }
+    return mask_cache.emplace(k, std::move(mask)).first-&gt;second.data();
+}</pre>
+      <p>Five ideas in one function. <strong>(1) County-local:</strong> the mask covers only the cell’s own
+      county’s members (<code>from..to</code>), so a mask is <code>ceil(county_members/64)</code> words —
+      one word for most counties — instead of the 46.7 GiB dense global layout. <strong>(2) Lazy:</strong>
+      masks materialize on first request for the (entity, cell) pairs actually being scored; the bench shows
+      every mask is a miss once and hits afterwards (MI: 67,064 misses, 498 hits — each mask is requested
+      exactly once per process, the cache exists for the second network in the same process and for
+      re-scores). <strong>(3) Double-checked locking:</strong> the expensive haversine loop runs
+      <em>outside</em> the mutex; only cache access is guarded; the insert re-checks because another worker
+      may have computed the same mask meanwhile. <strong>(4) The gate:</strong> see stop 5. <strong>(5) The
+      bit set:</strong> <code>i &gt;&gt; 6</code> = which 64-bit word, <code>i &amp; 63</code> = which bit —
+      exactly <code>np.packbits</code>’s job, done by hand, LSB-first.</p>
+    </details>
+
+    <details>
+      <summary>Stop 5 · The coverage gate is cosine similarity — the math stop</summary>
+      <p>For unit vectors on the sphere, the squared chord distance is
+      <code>|p − m|² = 2 − 2(p·m)</code>. The central angle θ between provider and member satisfies
+      <code>d = R·θ</code>, and cosine is monotone decreasing on [0, π], so:</p>
+      <pre>d ≤ r  ⟺  θ ≤ r/R  ⟺  cos θ ≥ cos(r/R)  ⟺  1 − p·m ≤ 1 − cos(r/R)  ⟺  slack ≤ slack_cap</pre>
+      <p>No approximation — an exact monotone re-expression. Three multiplies and two adds replace a
+      haversine call (sin/cos/asin/sqrt per pair). You’ve seen the same trick as cosine-similarity
+      thresholding on embeddings: <code>p·m ≥ threshold</code> is a dot product, and membership in a radius
+      is a dot product against a precomputed bound.</p>
+      <svg class="svgchart" viewBox="0 0 320 215" role="img" aria-label="Unit circle geometry">
+        <circle cx="120" cy="110" r="80" fill="none" stroke="var(--border, #c3d2ce)" stroke-width="1.5"/>
+        <circle cx="120" cy="110" r="2.5" fill="var(--muted-foreground, #5c6b6a)"/>
+        <line x1="120" y1="110" x2="192.5" y2="76.2" stroke="var(--accent, #0e7a6f)" stroke-width="1.5"/>
+        <line x1="120" y1="110" x2="133.9" y2="31.2" stroke="var(--accent, #0e7a6f)" stroke-width="1.5"/>
+        <line x1="192.5" y1="76.2" x2="133.9" y2="31.2" stroke="var(--muted-foreground, #5c6b6a)" stroke-width="1.5" stroke-dasharray="4 3"/>
+        <path d="M 147.2 97.3 A 30 30 0 0 1 125.2 80.5" fill="none" stroke="var(--accent, #0e7a6f)" stroke-width="1.5"/>
+        <circle cx="192.5" cy="76.2" r="3" fill="var(--accent, #0e7a6f)"/>
+        <circle cx="133.9" cy="31.2" r="3" fill="var(--accent, #0e7a6f)"/>
+        <text x="196" y="72" class="hi">P — provider unit vector</text>
+        <text x="140" y="26" class="hi">M — member unit vector</text>
+        <text x="150" y="96">θ ≤ r/R ?</text>
+        <text x="196" y="100">chord² = 2 − 2(P·M)</text>
+        <text x="8" y="200">covered ⟺ slack = 1 − P·M  ≤  slack_cap = 1 − cos(r/R)</text>
+        <text x="8" y="185">within kChordBand (1e-12 slack ≈ 6 µm) of the boundary → fall back to haversine</text>
+      </svg>
+      <p>The one wrinkle: floats. The chord test agrees with haversine to ~1e-16 in slack space, but a pair
+      sitting exactly on the boundary could flip a bit versus the old gate. <code>kChordBand = 1e-12</code>
+      defines a ~6-µm band around the boundary; pairs inside it fall back to exact haversine. Result:
+      <strong>every mask bit is bit-identical to the pre-S2 gate</strong> — the optimization is provably
+      invisible in the output. That “bit-identical or it didn’t happen” standard runs through the whole file.</p>
+    </details>
+
+    <details>
+      <summary>Stop 6 · S3 — refcounts make scoring nearly free — engine.cpp:336–417</summary>
+      <pre data-lang="c">// S3: fold one entity's masks into the per-cell union. sign=+1 on add, -1 on remove.
+void union_apply(int ent, int sign) {
+    for (int c = 0; c &lt; cell_count; ++c) {
+        const int spec = cell_specialty[c];
+        if (spec &lt; 0 || spec &gt;= specialty_count) continue;
+        if (!entity_can_serve(ent, spec)) continue;
+        const uint64_t* m = mask_for(ent, c);
+        const int words = words_of_county[cell_county[c]];
+        std::vector&lt;uint64_t&gt;&amp; u = union_mask[c];
+        std::vector&lt;uint8_t&gt;&amp; r = union_refs[c];
+        for (int w = 0; w &lt; words; ++w) {
+            uint64_t bits = m[w];
+            while (bits) {                          // walk set bits, lowest first
+                const int b = __builtin_ctzll(bits);
+                bits &amp;= bits - 1;                  // clear the lowest set bit
+                const size_t i = size_t(w) * 64 + b;
+                if (sign &gt; 0) {
+                    if (r[i]++ == 0) { u[w] |= (1ULL &lt;&lt; b); ++union_covered[c]; }
+                } else if (--r[i] == 0) {
+                    u[w] &amp;= ~(1ULL &lt;&lt; b); --union_covered[c];   // last coverer left
+                }
+            }
+        }
+    }
+}
+// S3: covered members in cell c under (roster ∪ {extra}) — one popcount, no re-OR:
+int cell_covered_with(int c, int extra) const {
+    const int covered = union_covered[c];          // maintained — O(1) read
+    if (extra &lt; 0) return covered;
+    const uint64_t* cand = mask_for(extra, c);
+    const uint64_t* u = union_mask[c].data();
+    const int words = words_of_county[cell_county[c]];
+    int gain = 0;
+    for (int w = 0; w &lt; words; ++w) gain += __builtin_popcountll(cand[w] &amp; ~u[w]);
+    return covered + gain;
+}</pre>
+      <p><strong>This is the toy’s refcount behavior, verbatim.</strong> The union bits and the covered count
+      are <em>maintained</em> incrementally: add folds +1 per covered member, remove folds −1, and a bit
+      clears only when the last covering entity leaves (the uint8 refcount — Python’s own reference counting,
+      on bytes). So scoring reads cached integers, and a candidate is exactly
+      <code>popcount(cand &amp; ~union)</code> per cell — the bits the candidate adds that the roster doesn’t
+      already have. <code>bits &amp;= bits - 1</code> is the classic “clear lowest set bit” idiom;
+      <code>__builtin_ctzll</code> finds its position (count trailing zeros).</p>
+      <p>The score loop (<code>score_with_extra</code>, engine.cpp:376) stays serial below 96 cells —
+      “spawning threads would cost more than the work” — and above that runs per-cell ratios on
+      <code>std::thread</code> workers pulling from an <code>std::atomic&lt;int&gt;</code> work queue,
+      wrapped in <code>EvictGate</code>. The final sum runs <em>sequentially in cell order</em>: float
+      addition isn’t associative, and the repo chose bit-identity with the serial loop over whatever order
+      the threads finished in — the same instinct as <code>torch.use_deterministic_algorithms(True)</code>.</p>
+    </details>
+
+    <details>
+      <summary>Stop 7 · Access — uint16 distances and the radius ramp — engine.cpp:420–511, 589–663</summary>
+      <pre data-lang="c">const std::vector&lt;uint16_t&gt;&amp; dist_for(int ent, int county, int spec) const {
+    …  // cache key carries (ent, county, spec) — S4 specialty scoping
+    const int from = county_start[county];
+    const int to = county_start[county + 1];
+    const double clamp = county_clamp_mi[county];     // county's largest cell radius
+    const uint16_t seed = uint16_t(int(clamp * DIST_MI_SCALE + 0.5));
+    std::vector&lt;uint16_t&gt; d(size_t(to - from), seed); // unreachable members store the clamp
+    const auto rit = reach_index.find(reach_key(county, spec, ent));
+    for (int p : (rit == reach_index.end() ? kNoProviders : rit-&gt;second)) {
+        const double plat = provider_lat[p];
+        const double plon = provider_lon[p];
+        for (int i = 0; i &lt; to - from; ++i) {
+            const int m = members_of_county[from + i];
+            const double v = std::min(
+                haversine_rad(member_lat[m], member_lon[m], plat, plon) * EARTH_RADIUS_MI, clamp);
+            const uint16_t q = uint16_t(int(v * DIST_MI_SCALE + 0.5));
+            if (q &lt; d[size_t(i)]) d[size_t(i)] = q;   // per-member min
+        }
+    }
+    …  // double-checked insert, same pattern as mask_for
+}
+// cell access = 100 × mean over members of max(0, 1 − min(m1n, r)/r):
+cell_distance[c] = 100.0 * (1.0 - capped_sum / (double(to - from) * r));</pre>
+      <p>Adequacy is binary (covered or not); <strong>access is graded</strong>: every member contributes
+      <code>max(0, 1 − d/r)</code> against the cell’s radius — the toy’s Access view.
+      <code>m1n[member][specialty]</code> is the per-member minimum distance to any roster provider of that
+      specialty (<code>np.minimum.reduce</code> over providers, or a KDTree query in sklearn terms). Three
+      design points: <strong>(1)</strong> distances are quantized to uint16 hundredths of a mile, clamped at
+      the county’s largest cell radius — ≤ 0.005 mi error, and exact for every consumer because the ramp caps
+      at a radius ≤ the clamp. <strong>(2)</strong> The cache is <em>persistent across roster changes</em>
+      (S4): the relevance bound inside <code>dist_for</code> is roster-independent, so cached arrays stay
+      valid for every roster — removes no longer flush it. <strong>(3)</strong> Removal is
+      <em>scoped</em>: <code>remove_roster_state</code> recomputes only the (county, specialty) pairs the
+      leaving entity served — that took CA <code>remove_one</code> from 24.9 s to 0.006 s. Min-updates are
+      order-independent, so the parallel per-county loops stay bit-identical.</p>
+    </details>
+
+    <details>
+      <summary>Stop 8 · The weighted objective and the flat disk cache — engine.cpp:742–773, 781–891, 1388–1522</summary>
+      <pre data-lang="c">// score_weighted_impl — adequacy takes the remainder:
+const double non_access_w = distance_weight + metric_weight_sum();
+if (non_access_w &lt;= 0.0) return access;
+const double access_w = std::max(0.0, 1.0 - non_access_w);
+double score = access_w * access;
+if (distance_weight &gt; 0.0) score += distance_weight * distance;
+for (int c = 0; c &lt; metric_count; ++c) {
+    const double w = objective_weights[c];
+    if (w == 0.0) continue;
+    double v = roster_metric_sums[c];               // running sums, folded on add/remove
+    if (cand_sums) v += cand_sums[c];               // candidate: one extra add
+    score += w * normalize_metric(v / double(total_provider_count), c);  // MinMaxScaler → 0–100
+}
+return score;</pre>
+      <p>The engine owns the full public objective: <code>w₁·adequacy + w₂·access + Σ wᵢ·metric</code>, with
+      adequacy as the remainder (<code>1 − distance_weight − Σw</code>) — the naming register in
+      <code>docs/PLAN.md</code> §4.2 explains why the internal names (<code>distance_weight</code>) differ
+      from the public ones (<code>access</code>). Metric columns are min-max normalized across pool
+      min/max (<code>normalize_metric</code> = sklearn’s <code>MinMaxScaler</code>), and the roster’s metric
+      sums are maintained incrementally, so a candidate adds one vector add.</p>
+      <p>The S6 disk cache serializes the <em>roster-independent build state</em> — not the roster:</p>
+      <pre data-lang="c">constexpr uint32_t kCacheMagic = 0x524F454E;  // "ROEN"
+constexpr uint32_t kCacheVersion = 2;  // v2: dead per-cell eligible store removed (2026-12-09)</pre>
+      <div class="memlayout">
+        <span class="seg hl">u32 magic “ROEN”</span><span class="seg hl">u32 ver = 2</span>
+        <span class="seg">i32 ×7 counts</span><span class="seg">f64 member_lat</span><span class="seg">f64 member_lon</span>
+        <span class="seg">i32 member_county</span><span class="seg">f64 member_unit</span><span class="seg">…</span>
+        <span class="seg">prov_spec arena + offsets</span><span class="seg">reach index (keys+offsets+values)</span>
+        <span class="seg">county geometry + clamps</span><span class="seg">entity_metric_sums, min/max</span>
+      </div>
+      <p>Flat little-endian POD blocks in fixed order; <code>CacheReader</code> bounds-checks every read
+      (engine.cpp:796–817 — a manual <code>struct.unpack</code> with truncation detection). Roster state is
+      deliberately <em>not</em> in the buffer: the caller replays adds after load, and the derived bookkeeping
+      is rebuilt identically to a fresh build (engine.cpp:1466–1517), so a loaded engine scores the same as a
+      rebuilt one. The version bump to 2 is the 2026-12-09 dead-store removal (<code>aba1d6d</code>): the
+      per-cell eligible lists no scoring path read were dropped — bundles 174/398 → 63/79 MB, RSS −414 MB.
+      Old caches are rejected by the magic/version check, never misread.</p>
+    </details>
+  </section>
+
+  <!-- ============================ TAB 3 · DESIGN HISTORY ============================ -->
+  <section id="tab-3" hidden>
+    <h2>How it was developed — the S1–S9 decision log</h2>
+    <p class="k">From <code>docs/HISTORY.md</code> §2 — every item shipped 2026-12-08 against the real national
+    database (837,621 providers), each with a measurement and a test gate. This is the “how we developed it”
+    story in one table.</p>
+    <table>
+      <tr><th>Item</th><th>What shipped</th><th>Measured effect</th></tr>
+      <tr><td><strong>S1</strong> measure first</td><td>Per-network phase-timing bench (<code>tools/bench_scoring_engine.py</code>) + baseline file; stored-score verification</td><td>Baseline <code>baseline_2026-12-08.txt</code>; the C++ bench binary is still open</td></tr>
+      <tr><td><strong>S2</strong> locality</td><td>County-local lazy masks; squared-chord gate with <code>kChordBand</code> haversine fallback; adequacy_reach (r+ρ) prune resolved from unit vectors</td><td>SE-MI coverage 1.00 → 0.28 ms/candidate; score 16× faster; mask bytes ~25× down; identical scores</td></tr>
+      <tr><td><strong>S3</strong> incremental adequacy</td><td>Per-cell union + uint8 refcounts; add/remove fold one entity’s masks; candidate = one popcount</td><td>Score phase 0.013 → &lt;0.001 s (MI); TX deltas 13.6 → 3.8 ms/cand; parity gate max diff 0.00e+00</td></tr>
+      <tr><td><strong>S4</strong> access proper</td><td>Scoped removal; persistent clamped uint16 distance cache; specialty-keyed <code>dist_for</code></td><td><code>remove_one</code>: CA 24.9 s → 0.006 s, TX 11.1 s → 0.006 s; access numbers corrected downward (MI 13.70 → 5.14)</td></tr>
+      <tr><td><strong>S5</strong> providers by reach</td><td>Build-time reach index; pool never stripped geographically (unconditional)</td><td>National 837k-provider pool; build 3.5–5.5 s; adequacy monotonic up on all five networks (56/235 entities covering Wayne members only via out-of-county providers)</td></tr>
+      <tr><td><strong>S6</strong> disk cache</td><td>Serialized build state → <code>engine/cache/&lt;sha1&gt;/engine.bin</code> + <code>meta.pkl</code>; atomic write; stable hashlib key</td><td>MI cold 11.0 s → 3.7 s on disk hit; CA 30.8 s → 14.0 s</td></tr>
+      <tr><td><strong>S7a</strong> shared pool pickle</td><td>One pool pickle per database + process-level cache</td><td>Bundle metas ~80 MB → ~204 KB; second network’s pool loads in 0.5 s</td></tr>
+      <tr><td><strong>S7b</strong> per-network views</td><td><strong>Deferred</strong> (owner decision) — needs a C++ state refactor (union/refcounts/m1n are per-roster) + memory budget; rides with O2/O3</td><td>—</td></tr>
+      <tr><td><strong>S8</strong> gates</td><td>Scale budgets: warm switch &lt; 1 s, SE-MI build ≤ 15 s, MI statewide ≤ 60 s; reach-pool adequacy ≥ county-scoped</td><td>All green 2026-12-08 (warm switch 0.02 s; SE-MI build 3.0 s; MI statewide 3.8 s)</td></tr>
+      <tr><td><strong>S9</strong> threading</td><td>Parallel reach-index build over (entity, specialty) items; lock-free merge, per-key order preserved</td><td>MI build 3.84 → 3.31 s; the parallel trig attempt broke coverage and was reverted (kept serial, ~0.2 s)</td></tr>
+    </table>
+
+    <h3>The lessons that repeat</h3>
+    <ul>
+      <li><strong>Measure first, optimize second.</strong> S1 was a bench, not a fix. Every later item quotes
+      before/after numbers from it.</li>
+      <li><strong>Bit-identity is the north star.</strong> The chord gate falls back to haversine at the
+      boundary; threaded sums run sequentially in cell order; removal parity is tested against “a smaller
+      fresh roster”; races were checked by determinism stress (5× native parity identical) because
+      ThreadSanitizer couldn’t run on the host. An optimization that changes a score is a bug, full stop.</li>
+      <li><strong>Conservative bounds are free correctness.</strong> Every prune (adequacy_reach, the reach
+      index, the relevance bound) is a triangle-inequality argument that discarded work provably cannot
+      change a bit.</li>
+      <li><strong>Crude is fine when correctness doesn’t depend on it.</strong> Cache eviction is a
+      whole-cache flush; the placeholder is 20,000 mi instead of a computed worst case; quantization is
+      0.005 mi. Each is simpler than the “smart” alternative and provably invisible in the output.</li>
+      <li><strong>Revert what you can’t prove.</strong> The parallel trig loops (S9) were reverted same-day
+      when they broke coverage.</li>
+      <li><strong>Dead code is expensive.</strong> The eligible-list store that no scoring path read cost
+      174/398 MB of bundle and 414 MB of RSS until <code>aba1d6d</code> (2026-12-09) dropped it — and bumped
+      the cache version to invalidate old bundles.</li>
+      <li><strong>Retire the oracle when the implementation is proven.</strong> The numpy parity reference was
+      deleted (<code>d09df97</code>, “keep it simple”) once the S3/S6/S8 gates covered the engine; the
+      historical parity numbers live in HISTORY.md.</li>
+    </ul>
+
+    <h3>After S1–S9 (December 2026)</h3>
+    <table>
+      <tr><th>Commit</th><th>What</th></tr>
+      <tr><td><code>aba1d6d</code></td><td>Perf: drop the engine’s dead eligible-list store — bundles 174/398 → 63/79 MB, RSS −414 MB; cache version → 2</td></tr>
+      <tr><td><code>fe04064</code></td><td>Fix: “Servicing by network” reports unions, not sums — impossible member counts corrected (reporting semantics, engine unchanged)</td></tr>
+      <tr><td><code>f4312bc</code></td><td>Docs: full md cleanup — PLAN split (slim plan + HISTORY.md decision log), AGENTS/README conformed to code</td></tr>
+    </table>
+    <p class="k">Open engine-adjacent work: the C++ bench binary (S1), the no-access sentinel (S4 — only if O3
+    needs the distinction), S7b per-network views (rides O2/O3), and O1’s <code>search.py</code> fix — the
+    quadratic pandas concat per add (<code>_add_entity</code>), which is above the engine, not in it.</p>
+  </section>
+
+  <!-- ============================ TAB 4 · NUMBERS & LAB ============================ -->
+  <section id="tab-4" hidden>
+    <h2>Measured baselines — five real networks</h2>
+    <p class="k"><code>engine/bench/baseline_2026-12-08.txt</code> — national pool of 837,621 providers in every
+    run; stored scores verified (<code>match True</code>) on all five.</p>
+    <table>
+      <tr><th>Network</th><th class="num">Entities</th><th class="num">Members</th><th class="num">Cells</th>
+          <th class="num">Adequacy</th><th class="num">Access</th><th class="num">Weighted</th>
+          <th class="num">Delta / candidate</th><th class="num">Masks (entries / MB)</th><th class="num">Reach prunes</th></tr>
+      <tr><td>27 · Test MI Comm</td><td class="num">1</td><td class="num">53,839</td><td class="num">664</td><td class="num">9.37</td><td class="num">5.16</td><td class="num">8.11</td><td class="num">1.864 ms</td><td class="num">67,064 / 5.7</td><td class="num">69,388,809</td></tr>
+      <tr><td>28 · Test IN Comm</td><td class="num">1</td><td class="num">41,059</td><td class="num">736</td><td class="num">23.80</td><td class="num">9.13</td><td class="num">19.40</td><td class="num">1.921 ms</td><td class="num">74,336 / 4.4</td><td class="num">76,821,548</td></tr>
+      <tr><td>29 · Perf TX Comm</td><td class="num">6</td><td class="num">339,939</td><td class="num">2,032</td><td class="num">26.75</td><td class="num">10.93</td><td class="num">26.75</td><td class="num">4.49 ms</td><td class="num">215,392 / 36.9</td><td class="num">212,243,428</td></tr>
+      <tr><td>30 · Perf CA Comm</td><td class="num">6</td><td class="num">195,227</td><td class="num">464</td><td class="num">43.13</td><td class="num">25.35</td><td class="num">43.13</td><td class="num">1.487 ms</td><td class="num">49,184 / 20.9</td><td class="num">48,188,589</td></tr>
+      <tr><td>31 · Perf FL Comm</td><td class="num">6</td><td class="num">115,161</td><td class="num">536</td><td class="num">49.50</td><td class="num">25.50</td><td class="num">49.50</td><td class="num">1.634 ms</td><td class="num">56,816 / 12.4</td><td class="num">55,901,136</td></tr>
+    </table>
+    <ul>
+      <li>Candidate deltas 1.5–4.5 ms <em>end-to-end through the Python bridge</em>; the warm OR+popcount core is sub-millisecond.</li>
+      <li>Add/remove ~0.001–0.010 s; MI statewide build 3.3 s; warm network switch 0.0 s.</li>
+      <li>Mask hit counts are tiny (MI: 498 hits vs 67,064 misses) — every (entity, cell) mask is requested exactly once per process; the cache serves re-scores and second networks.</li>
+      <li>Cache caps: masks 192 MiB, distances 320 MiB; TX’s 36.9 MB of masks is ~19% of its cap.</li>
+    </ul>
+
+    <h2>Where everything lives</h2>
+    <table>
+      <tr><th>File</th><th>What</th></tr>
+      <tr><td><code>engine/native/engine.h</code></td><td>The C ABI — 22 functions, the whole contract, with design comments</td></tr>
+      <tr><td><code>engine/native/engine.cpp:1–115</code></td><td>Header comment (what changed vs the dense build), constants, EvictGate</td></tr>
+      <tr><td><code>engine/native/engine.cpp:117–260</code></td><td><code>EngineImpl</code> — all state; helpers</td></tr>
+      <tr><td><code>engine/native/engine.cpp:273–417</code></td><td><code>mask_for</code>, union fold, candidate popcount, threaded score</td></tr>
+      <tr><td><code>engine/native/engine.cpp:420–709</code></td><td><code>dist_for</code>, distance ramp, scoped removal, candidate access</td></tr>
+      <tr><td><code>engine/native/engine.cpp:742–891</code></td><td>Weighted objective; serialization layout</td></tr>
+      <tr><td><code>engine/native/engine.cpp:897–1201</code></td><td><code>engine_build</code> — the forward pass</td></tr>
+      <tr><td><code>engine/native/engine.cpp:1245–1355</code></td><td><code>engine_add</code> / <code>engine_remove</code> / set_aside</td></tr>
+      <tr><td><code>engine/native/engine.cpp:1394–1522</code></td><td>Serialize / deserialize (S6)</td></tr>
+      <tr><td><code>src/roster_optimizer/fast_engine.py</code></td><td>The ctypes bridge — every call site, argtypes, cache stats</td></tr>
+      <tr><td><code>src/roster_optimizer/search.py</code></td><td>The consumer: two-phase local search calling the bridge</td></tr>
+      <tr><td><code>engine/bench/baseline_2026-12-08.txt</code></td><td>The measured baselines above</td></tr>
+      <tr><td><code>docs/HISTORY.md</code> §2 / §4</td><td>The S1–S9 decision log / the pre-S1 defect list</td></tr>
+      <tr><td><code>docs/PLAN.md</code> §4</td><td>The three scores, the naming register, the cost model</td></tr>
+      <tr><td><code>tests/test_s3_union_parity.py</code>, <code>test_s6_disk_cache.py</code></td><td>The guards that replaced the numpy parity oracle</td></tr>
+    </table>
+
+    <h2>The hands-on lab (in order)</h2>
+    <ol>
+      <li><strong>Build it.</strong> <code>cd engine/native &amp;&amp; cmake -B build -G "Unix Makefiles"
+      -DCMAKE_BUILD_TYPE=Release &amp;&amp; cmake --build build</code> → <code>build/libengine.dylib</code>.
+      Note the CMake: C++17, one translation unit, <code>-O3 -Wall -Wextra</code> — the whole build system.</li>
+      <li><strong>Run the bench.</strong> <code>tools/bench_scoring_engine.py</code> against
+      <code>data/roster_real.db</code> — reproduce the baseline table above, phase by phase.</li>
+      <li><strong>Instrument.</strong> In Python: build a <code>NativeEngine</code> for a saved network, print
+      <code>cache_stats()</code> before and after scoring — watch misses convert to hits, and watch
+      <code>reach_prunes</code> climb. This is the S2 diagnostic surface (<code>engine_stats</code>).</li>
+      <li><strong>Write the numpy mini-engine (~100 lines).</strong> From <code>engine.h</code>’s semantics
+      alone: build the coverage matrix, <code>np.packbits</code> it, OR the roster,
+      <code>np.bitwise_count</code> for adequacy, the radius ramp for access. Compare against the native
+      engine on a saved network’s stored scores. (This is exactly the oracle that was retired in
+      <code>d09df97</code> — rebuilding it as an exercise is the fastest way to see what the C++ buys.)</li>
+      <li><strong>Write the C++ exercise.</strong> A standalone <code>bitset.cpp</code>: implement popcount,
+      OR-over-words, and the refcount union over <code>uint64_t</code> words; compile it with the same CMake;
+      test it against your numpy mini-engine on random inputs. If all three agree, you’ve learned the core.</li>
+      <li><strong>Stretch:</strong> add one additive diagnostic to <code>engine_stats</code> — the header’s
+      rule is “additive diagnostics do not change the functions above”; keep it that way.</li>
+    </ol>
+
+    <h2>Check yourself</h2>
+    <details class="quiz"><summary>Q1 · Why does a candidate score use <code>popcount(cand &amp; ~union)</code> instead of re-OR-ing the roster?</summary>
+      <p>Because the union and the covered count are maintained incrementally (refcounts fold on
+      add/remove), the gain from adding a candidate is exactly the bits the candidate covers that the union
+      doesn’t already have — one popcount per cell, no roster scan, O(words). engine.cpp:336–345.</p></details>
+    <details class="quiz"><summary>Q2 · Why does <code>mask_for</code> fall back to haversine inside <code>kChordBand</code>?</summary>
+      <p>The chord test is algebraically exact but floats differ in the last ulp; a pair within 1e-12 slack of
+      the boundary (~6 µm on the ground) could flip a bit versus the old gate. The fallback keeps every mask
+      bit bit-identical to the pre-S2 gate. engine.cpp:91–96, 307–312.</p></details>
+    <details class="quiz"><summary>Q3 · Why isn’t roster state in the serialized disk cache?</summary>
+      <p>The cache stores roster-independent build state only; the caller replays adds after load and the
+      derived bookkeeping is rebuilt identically to a fresh build, so a loaded engine scores the same as a
+      rebuilt one — and the buffer stays small. engine.cpp:1388–1393, 1466–1517.</p></details>
+    <details class="quiz"><summary>Q4 · Why do threaded scores sum sequentially in cell order?</summary>
+      <p>Float addition isn’t associative — the order of summation changes the last bits. Per-cell ratios are
+      independent (disjoint member sets), but the final sum must run in cell order to stay bit-identical to
+      the serial loop. Determinism over convenience. engine.cpp:393–416.</p></details>
+    <details class="quiz"><summary>Q5 · An entity covers members in a county it’s not filed in. Bug?</summary>
+      <p>No — by design (S5). Providers are scoped by reach, never geographically; the pool is never stripped.
+      At r=15, 56 of the 235 entities covering Wayne members did so only through providers filed in another
+      county. The reach index decides who can help; the pair test decides the bit.</p></details>
+  </section>
+
+  </main>
+
+  <footer>
+    <button data-hermes-send="Build the hands-on lab from tab 5 of the engine tour: the numpy mini-engine that reproduces the coverage semantics from engine.h, compared against the native engine on a saved network, plus the C++ bitset exercise.">▶ Build the hands-on lab next</button>
+    <button data-hermes-send="Walk me through engine.cpp stop by stop in chat, starting with mask_for — Socratic style, quiz me between stops.">▶ Walk engine.cpp with me in chat</button>
+  </footer>
+</div>
+
+<script>
+"use strict";
+/* ============================================================
+   Toy engine — the real operations at 10-member scale.
+   Pure math lives in functions below; DOM work happens only
+   inside init()/render(), so the math is testable in node.
+   Geometry verified against a Python oracle using the same
+   haversine formula (R = 3958.8 mi) and radii as engine.cpp.
+   ============================================================ */
+const R_MI = 3958.8;
+
+const TOY = {
+  counties: [
+    { name: "Northshore", type: "suburban", radius_mi: 30 },
+    { name: "Southgate",  type: "rural",    radius_mi: 40 },
+  ],
+  specialties: ["cardiology", "primary care"],
+  members: [
+    { county: 0, name: "m0", lat: 42.85, lon: -83.30 },
+    { county: 0, name: "m1", lat: 42.78, lon: -83.10 },
+    { county: 0, name: "m2", lat: 42.50, lon: -83.90 },
+    { county: 0, name: "m3", lat: 42.70, lon: -83.35 },
+    { county: 0, name: "m4", lat: 42.95, lon: -84.00 },
+    { county: 0, name: "m5", lat: 42.45, lon: -82.60 },
+    { county: 1, name: "m6", lat: 42.20, lon: -83.45 },
+    { county: 1, name: "m7", lat: 42.15, lon: -83.30 },
+    { county: 1, name: "m8", lat: 41.85, lon: -83.95 },
+    { county: 1, name: "m9", lat: 41.82, lon: -82.75 },
+  ],
+  // providers: spec 0 = cardiology, spec 1 = primary care
+  entities: [
+    { name: "Detroit Heart Group",  abbr: "CARD",
+      providers: [ { spec: 0, lat: 42.78, lon: -83.25 }, { spec: 0, lat: 42.72, lon: -83.30 } ] },
+    { name: "Northshore Primary",   abbr: "PRIM",
+      providers: [ { spec: 1, lat: 43.15, lon: -83.35 }, { spec: 1, lat: 42.52, lon: -83.85 },
+                   { spec: 1, lat: 42.93, lon: -83.95 } ] },
+    { name: "Southgate Health",     abbr: "BOTH",
+      providers: [ { spec: 0, lat: 42.30, lon: -83.30 }, { spec: 1, lat: 42.28, lon: -83.35 } ] },
+    { name: "Outstate Cardiology",  abbr: "CARD",
+      providers: [ { spec: 0, lat: 41.70, lon: -84.15 } ] },
+    { name: "Metro Overlap Clinic", abbr: "CARD",
+      providers: [ { spec: 0, lat: 42.52, lon: -82.75 } ] },
+  ],
+  roster0: [1, 2, 4],
+};
+
+function haversine_mi(lat1, lon1, lat2, lon2) {
+  const p1 = lat1 * Math.PI / 180, p2 = lat2 * Math.PI / 180;
+  const dphi = (lat2 - lat1) * Math.PI / 180, dl = (lon2 - lon1) * Math.PI / 180;
+  const a = Math.sin(dphi / 2) ** 2 + Math.cos(p1) * Math.cos(p2) * Math.sin(dl / 2) ** 2;
+  return 2 * R_MI * Math.asin(Math.sqrt(a));
+}
+
+// Kernighan popcount — the engine's __builtin_popcountll, per word.
+function popcount32(x) {
+  x = x >>> 0;
+  let c = 0;
+  while (x) { x &= x - 1; c++; }
+  return c;
+}
+
+function buildCells(toy) {
+  const cells = [];
+  for (let k = 0; k < toy.counties.length; k++) {
+    for (let s = 0; s < toy.specialties.length; s++) {
+      cells.push({
+        county: k, specialty: s,
+        radius_mi: toy.counties[k].radius_mi,
+        members: toy.members.reduce((acc, m, i) => (m.county === k ? acc.concat(i) : acc), []),
+      });
+    }
+  }
+  return cells;
+}
+
+// Bitset for (entity, cell): bit i = county-local member i. LSB-first, like
+// mask[i >> 6] |= 1ULL << (i & 63) — the engine's word layout (32-bit ints
+// suffice here: a county has ≤ 6 members).
+function entityMask(toy, ent, cell) {
+  let mask = 0;
+  for (const p of toy.entities[ent].providers) {
+    if (p.spec !== cell.specialty) continue;
+    cell.members.forEach((mi, i) => {
+      const m = toy.members[mi];
+      if (haversine_mi(m.lat, m.lon, p.lat, p.lon) <= cell.radius_mi) mask |= (1 << i);
+    });
+  }
+  return mask;
+}
+
+class ToyEngine {
+  constructor(toy) {
+    this.toy = toy;
+    this.cells = buildCells(toy);
+    this.roster = new Set();
+    this.maskCache = new Map();      // mirrors mask_for's cache
+    this.maskHits = 0; this.maskMisses = 0;
+    this.refs = this.cells.map(c => new Array(c.members.length).fill(0));
+    this.unionBits = this.cells.map(c => 0);
+    this.covered = this.cells.map(() => 0);
+    toy.roster0.forEach(e => this.add(e));
+  }
+  serves(ent, ci) {
+    const c = this.cells[ci];
+    return this.toy.entities[ent].providers.some(p => p.spec === c.specialty);
+  }
+  mask(ent, ci) {                    // cached, counted — engine.cpp:273
+    const key = ent + ":" + ci;
+    if (this.maskCache.has(key)) { this.maskHits++; return this.maskCache.get(key); }
+    this.maskMisses++;
+    const m = entityMask(this.toy, ent, this.cells[ci]);
+    this.maskCache.set(key, m);
+    return m;
+  }
+  add(ent) {                         // union_apply(+1) — engine.cpp:351
+    if (this.roster.has(ent)) return;
+    this.roster.add(ent);
+    this.cells.forEach((c, ci) => {
+      if (!this.serves(ent, ci)) return;
+      let bits = this.mask(ent, ci);
+      while (bits) {
+        const b = 31 - Math.clz32(bits & -bits);
+        bits &= bits - 1;
+        if (this.refs[ci][b]++ === 0) { this.unionBits[ci] |= (1 << b); this.covered[ci]++; }
+      }
+    });
+  }
+  remove(ent) {                      // union_apply(-1)
+    if (!this.roster.has(ent)) return;
+    this.roster.delete(ent);
+    this.cells.forEach((c, ci) => {
+      if (!this.serves(ent, ci)) return;
+      let bits = this.mask(ent, ci);
+      while (bits) {
+        const b = 31 - Math.clz32(bits & -bits);
+        bits &= bits - 1;
+        if (--this.refs[ci][b] === 0) { this.unionBits[ci] &= ~(1 << b); this.covered[ci]--; }
+      }
+    });
+  }
+  reset() {
+    this.roster.clear();
+    this.refs = this.cells.map(c => new Array(c.members.length).fill(0));
+    this.unionBits = this.cells.map(() => 0);
+    this.covered = this.cells.map(() => 0);
+    this.toy.roster0.forEach(e => this.add(e));
+  }
+  candidateGain(ent, ci) {           // popcount(cand & ~union) — engine.cpp:336
+    if (this.roster.has(ent) || !this.serves(ent, ci)) return 0;
+    return popcount32(this.mask(ent, ci) & ~this.unionBits[ci]);
+  }
+  gainedMembers(ent, ci) {
+    const out = [];
+    const diff = this.mask(ent, ci) & ~this.unionBits[ci];
+    this.cells[ci].members.forEach((mi, i) => { if (diff & (1 << i)) out.push(this.toy.members[mi].name); });
+    return out;
+  }
+  adequacy() {
+    let sum = 0;
+    this.cells.forEach((c, ci) => { sum += 100 * this.covered[ci] / c.members.length; });
+    return sum / this.cells.length;
+  }
+  adequacyCandidate(ent) {
+    let sum = 0;
+    this.cells.forEach((c, ci) => { sum += 100 * (this.covered[ci] + this.candidateGain(ent, ci)) / c.members.length; });
+    return sum / this.cells.length;
+  }
+  minDist(mi, spec, extra) {         // m1n[member][specialty]
+    const m = this.toy.members[mi];
+    let best = Infinity;
+    const consider = (p) => { if (p.spec === spec) best = Math.min(best, haversine_mi(m.lat, m.lon, p.lat, p.lon)); };
+    for (const e of this.roster) for (const p of this.toy.entities[e].providers) consider(p);
+    if (extra !== undefined && extra >= 0) for (const p of this.toy.entities[extra].providers) consider(p);
+    return best;
+  }
+  memberRamp(mi, spec, radius, extra) {
+    const d = this.minDist(mi, spec, extra);
+    if (!Number.isFinite(d)) return 0;
+    return Math.max(0, 1 - Math.min(d, radius) / radius) * 100;
+  }
+  cellAccess(ci, extra) {
+    const c = this.cells[ci];
+    let sum = 0;
+    for (const mi of c.members) sum += this.memberRamp(mi, c.specialty, c.radius_mi, extra);
+    return sum / c.members.length;
+  }
+  access(extra) {
+    let s = 0;
+    this.cells.forEach((c, ci) => { s += this.cellAccess(ci, extra); });
+    return s / this.cells.length;
+  }
+}
+
+// ---- expose the pure math for node testing ----
+globalThis.__ENGINE_TOUR__ = { TOY, R_MI, haversine_mi, popcount32, buildCells, entityMask, ToyEngine };
+
+/* ============================================================
+   DOM: tabs, highlighter, toy rendering
+   ============================================================ */
+const KW_CPP = ["const","constexpr","struct","void","int","double","bool","auto","static","return","for","if","else","while","new","delete","class","template","typename","public","private","protected","sizeof","true","false","nullptr","explicit","mutable","inline","namespace","using","operator","this","break","continue","switch","case","default","try","catch","throw"];
+const KW_PY = ["def","class","return","if","elif","else","for","in","not","and","or","is","None","True","False","self","import","from","raise","with","as","lambda","try","except","finally","yield","assert","pass","break","continue","while","del","global"];
+const TY_CPP = ["uint8_t","uint16_t","uint32_t","uint64_t","int8_t","int32_t","int64_t","size_t"];
+
+function escapeHtml(s) {
+  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+function highlight(code, lang) {
+  const kws = lang === "py" ? KW_PY : KW_CPP;
+  const types = lang === "py" ? [] : TY_CPP;
+  const re = new RegExp(
+    "(\\/\\/[^\\n]*|#[^\\n]*(?=\\n|$))" +                      // comments (// or # for py)
+    "|(\"(?:[^\"\\\\]|\\\\.)*\"|'(?:[^'\\\\]|\\\\.)*')" +       // strings
+    "|\\b(" + kws.join("|") + ")\\b" +
+    (types.length ? "|\\b(" + types.join("|") + ")\\b" : "") +
+    "|\\b(\\d[\\d.]*[uUlLfF]*)\\b", "g");
+  return code.replace(re, (m, cm, str, kw, ty, num) => {
+    if (cm) return '<span class="tok-cm">' + cm + "</span>";
+    if (str) return '<span class="tok-str">' + str + "</span>";
+    if (kw) return '<span class="tok-kw">' + kw + "</span>";
+    if (ty) return '<span class="tok-kw">' + ty + "</span>";
+    if (num) return '<span class="tok-num">' + num + "</span>";
+    return m;
+  });
+}
+
+const state = { tab: 0, view: "adequacy", hover: null, lastAction: "" };
+let eng = null;
+
+function fmt(x, d) { return x.toFixed(d === undefined ? 1 : d); }
+
+function renderChips() {
+  const el = document.getElementById("chips");
+  el.innerHTML = "";
+  eng.toy.entities.forEach((e, i) => {
+    const inRoster = eng.roster.has(i);
+    const b = document.createElement("button");
+    b.className = "chip" + (inRoster ? " in" : "");
+    const delta = inRoster ? "" : ' <span class="d">+' + fmt(eng.adequacyCandidate(i) - eng.adequacy()) + "</span>";
+    b.innerHTML = "<strong>E" + i + "</strong> " + e.name +
+      ' <span class="tag">' + e.abbr + (inRoster ? " · in roster" : "") + "</span>" + delta;
+    b.addEventListener("click", () => toggleEntity(i));
+    b.addEventListener("mouseenter", () => { if (!eng.roster.has(i)) { state.hover = i; renderToy(); } });
+    b.addEventListener("mouseleave", () => { state.hover = null; renderToy(); });
+    el.appendChild(b);
+  });
+}
+
+function toggleEntity(i) {
+  const inRoster = eng.roster.has(i);
+  const name = eng.toy.entities[i].name;
+  if (!inRoster) {
+    const pred = eng.adequacyCandidate(i);          // candidate BEFORE the add
+    const before = eng.adequacy();
+    eng.add(i);
+    const after = eng.adequacy();
+    state.lastAction = "added <strong>E" + i + " " + name + "</strong>: adequacy " + fmt(before) +
+      " → " + fmt(after) + " — candidate predicted " + fmt(pred) +
+      (Math.abs(pred - after) < 1e-9 ? " ✓ (candidate == actual, by construction)" : " ✗");
+  } else {
+    const before = eng.adequacy();
+    eng.remove(i);
+    state.lastAction = "removed <strong>E" + i + " " + name + "</strong>: adequacy " + fmt(before) +
+      " → " + fmt(eng.adequacy()) + " — refcounts kept every bit another roster entity still covers";
+  }
+  state.hover = null;
+  renderToy();
+}
+
+function renderCells() {
+  const el = document.getElementById("cells");
+  el.innerHTML = "";
+  eng.cells.forEach((c, ci) => {
+    const card = document.createElement("div");
+    card.className = "cellcard";
+    const county = eng.toy.counties[c.county];
+    const spec = eng.toy.specialties[c.specialty];
+    const served = eng.toy.entities.map((e, i) => [i, e]).filter(([i]) => eng.serves(i, ci)).map(([i]) => i);
+    const head = document.createElement("div");
+    head.className = "cellhead";
+    let gainNote = "";
+    if (state.hover !== null && served.includes(state.hover)) {
+      const g = eng.candidateGain(state.hover, ci);
+      if (g > 0) gainNote = " +" + g + " (" + eng.gainedMembers(state.hover, ci).join(", ") + ")";
+    }
+    head.innerHTML =
+      '<span class="celltitle">' + county.name + " · " + spec + "</span>" +
+      '<span class="pill">r = ' + c.radius_mi + " mi · " + county.type + "</span>" +
+      '<span class="cellpct">' + eng.covered[ci] + "/" + c.members.length + " · " +
+      fmt(100 * eng.covered[ci] / c.members.length) + "%" +
+      '<span class="delta">' + gainNote + "</span></span>";
+    card.appendChild(head);
+
+    if (state.view === "adequacy") {
+      const grid = document.createElement("div");
+      grid.className = "bitgrid";
+      grid.style.setProperty("--n", c.members.length);
+      // axis row
+      grid.appendChild(document.createElement("div"));
+      c.members.forEach(mi => {
+        const a = document.createElement("div");
+        a.className = "bit axis";
+        a.textContent = eng.toy.members[mi].name;
+        grid.appendChild(a);
+      });
+      // entity rows (entity_can_serve filter)
+      served.forEach(i => {
+        const lbl = document.createElement("div");
+        lbl.className = "rowlbl" + (eng.roster.has(i) ? " strong" : "");
+        lbl.textContent = "E" + i + " " + eng.toy.entities[i].name;
+        grid.appendChild(lbl);
+        const m = eng.mask(i, ci);
+        c.members.forEach((mi, bi) => {
+          const bit = document.createElement("div");
+          const on = (m >> bi) & 1;
+          const ghost = state.hover === i && on && !((eng.unionBits[ci] >> bi) & 1);
+          bit.className = "bit" + (on ? (ghost ? " ghost" : " on") : "");
+          bit.title = eng.toy.members[mi].name + (on ? " covered" : " not covered");
+          grid.appendChild(bit);
+        });
+      });
+      // union row
+      const ulbl = document.createElement("div");
+      ulbl.className = "rowlbl strong";
+      ulbl.textContent = "ROSTER UNION (S3)";
+      grid.appendChild(ulbl);
+      c.members.forEach((mi, bi) => {
+        const bit = document.createElement("div");
+        bit.className = "bit" + (((eng.unionBits[ci] >> bi) & 1) ? " on" : "");
+        bit.title = eng.toy.members[mi].name + (((eng.unionBits[ci] >> bi) & 1) ? " covered" : " NOT covered");
+        grid.appendChild(bit);
+      });
+      if (state.hover !== null && served.includes(state.hover)) {
+        const g = document.createElement("div");
+        g.className = "gainnote";
+        const gained = eng.gainedMembers(state.hover, ci);
+        g.textContent = gained.length
+          ? "E" + state.hover + " would add: " + gained.join(", ") + "  (popcount(cand & ~union) = " + eng.candidateGain(state.hover, ci) + ")"
+          : "E" + state.hover + " adds nothing here — already covered (gain = 0)";
+        grid.appendChild(g);
+      }
+      card.appendChild(grid);
+    } else {
+      // access view: per-member ramp bars
+      const wrap = document.createElement("div");
+      c.members.forEach(mi => {
+        const d = eng.minDist(mi, c.specialty, undefined);
+        const ramp = eng.memberRamp(mi, c.specialty, c.radius_mi, undefined);
+        const row = document.createElement("div");
+        row.className = "accrow";
+        row.title = (Number.isFinite(d) ? "d = " + d.toFixed(2) + " mi" : "no provider in reach") +
+          " → ramp max(0, 1 − min(d, r)/r) = " + fmt(ramp);
+        const nm = document.createElement("span");
+        nm.textContent = eng.toy.members[mi].name;
+        nm.className = "k";
+        const bar = document.createElement("div");
+        bar.className = "bar";
+        const fill = document.createElement("i");
+        fill.style.width = ramp.toFixed(1) + "%";
+        bar.appendChild(fill);
+        const val = document.createElement("span");
+        val.textContent = fmt(ramp);
+        val.className = "k";
+        row.appendChild(nm); row.appendChild(bar); row.appendChild(val);
+        wrap.appendChild(row);
+      });
+      const mean = document.createElement("div");
+      mean.className = "cellpct";
+      mean.style.marginTop = "4px";
+      mean.textContent = "cell access = 100 × mean(ramp) = " + fmt(eng.cellAccess(ci, undefined));
+      wrap.appendChild(mean);
+      card.appendChild(wrap);
+    }
+    el.appendChild(card);
+  });
+}
+
+function renderToy() {
+  if (!eng) return;
+  document.getElementById("score-adequacy").textContent = fmt(eng.adequacy());
+  document.getElementById("score-access").textContent = fmt(eng.access(undefined));
+  document.getElementById("cache-stats").textContent =
+    eng.maskHits + " hits / " + eng.maskMisses + " misses";
+  document.getElementById("last-action").innerHTML = state.lastAction ||
+    "Hover a non-roster chip to preview its candidate delta; click to add it.";
+  renderChips();
+  renderCells();
+}
+
+function setView(v) {
+  state.view = v;
+  document.getElementById("view-adequacy").classList.toggle("active", v === "adequacy");
+  document.getElementById("view-access").classList.toggle("active", v === "access");
+  renderToy();
+}
+
+function init() {
+  // tabs
+  document.querySelectorAll(".tabs button").forEach(btn => {
+    btn.addEventListener("click", () => {
+      state.tab = parseInt(btn.dataset.tab, 10);
+      document.querySelectorAll(".tabs button").forEach(b => b.classList.toggle("active", b === btn));
+      for (let i = 0; i < 5; i++) {
+        const sec = document.getElementById("tab-" + i);
+        if (sec) sec.hidden = (i !== state.tab);
+      }
+      document.getElementById("main").scrollTop = 0;
+    });
+  });
+  // code highlighting (excerpts are stored raw-escaped in the HTML)
+  document.querySelectorAll("pre[data-lang]").forEach(pre => {
+    const lang = pre.dataset.lang;
+    pre.innerHTML = highlight(escapeHtml(pre.textContent), lang);
+  });
+  // toy controls
+  eng = new ToyEngine(TOY);
+  document.getElementById("view-adequacy").addEventListener("click", () => setView("adequacy"));
+  document.getElementById("view-access").addEventListener("click", () => setView("access"));
+  document.getElementById("reset-btn").addEventListener("click", () => {
+    eng.reset();
+    state.lastAction = "roster cleared back to the starting set (engine_clear_roster + replay)";
+    renderToy();
+  });
+  // hermes-send footer buttons
+  document.querySelectorAll("[data-hermes-send]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      if (window.hermes && window.hermes.send) window.hermes.send(btn.dataset.hermesSend);
+    });
+  });
+  renderToy();
+}
+
+if (typeof document !== "undefined" && document.addEventListener) {
+  document.addEventListener("DOMContentLoaded", init);
+}
+</script>
+</body>
+</html>
