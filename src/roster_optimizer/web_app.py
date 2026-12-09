@@ -1364,7 +1364,9 @@ HTML = """<!DOCTYPE html>
   .strip .v small { font-size: 11.5px; font-weight: 600; color: #8a939c; }
   .strip .k { font-size: 11px; color: #55606b; margin-top: 1px; }
   .split { display: grid; grid-template-columns: minmax(0,1fr) 262px; gap: 14px; align-items: start; }
-  @media (max-width: 1180px) { .split { grid-template-columns: 1fr; } }
+  @media (max-width: 1180px) { .split { grid-template-columns: minmax(0, 1fr); } }
+  /* Wide tables scroll inside their card instead of spilling over the rail or the viewport. */
+  .table-scroll { overflow-x: auto; min-width: 0; }
   .rail { display: flex; flex-direction: column; gap: 12px; }
   .rail .panel { margin-bottom: 0; }
   .rail .panel h3 { font-size: 11.5px; text-transform: uppercase; letter-spacing: .7px;
@@ -1447,6 +1449,7 @@ HTML = """<!DOCTYPE html>
       <h2 class="panel-title">Payer roster <span class="muted" id="payer-count"></span>
         <button class="infobtn" title="Every contracted entity across the payer, tagged with line of business. Geography and specialty scope live on the network, not here.">i</button>
       </h2>
+      <div class="table-scroll">
       <table class="payer-table compact" id="payer-table">
         <thead><tr><th>Entity</th><th>LOB</th>
           <th class="num" title="records inside a network this entity belongs to that sit within the radius in force of at least one member of that network; union across networks, deduplicated">Servicing</th>
@@ -1454,6 +1457,7 @@ HTML = """<!DOCTYPE html>
           <th>Specialties</th><th>Counties</th><th>Network</th><th></th></tr></thead>
         <tbody id="payer-rows"></tbody>
       </table>
+      </div>
       <div class="muted" id="payer-empty" style="padding: 8px 0;">— no payer roster contracted yet —</div>
       <p class="hint">Hover a count for the per-network breakdown. <strong>Servicing providers</strong> counts records inside a network the entity belongs to that reach at least one of that network's members within its radius; <strong>Members served</strong> counts the members reached — that is the number that shows a real gap. A network name followed by <em>?</em> reaches the entity but the entity is not in it.</p>
     </div>
@@ -1568,11 +1572,13 @@ HTML = """<!DOCTYPE html>
         <button class="small ghost" id="uni-next">Next ›</button>
         <span class="pager-info" id="uni-page-info"></span>
       </div>
+      <div class="table-scroll">
       <table class="payer-table compact" id="universe-table">
         <thead><tr><th>Entity</th><th class="num">Providers</th>
           <th>Specialties</th><th>Counties</th><th>States</th><th></th></tr></thead>
         <tbody id="universe-rows"></tbody>
       </table>
+      </div>
       <div class="muted" id="universe-empty" style="padding: 8px 0;">— empty —</div>
     </div>
   </div><!-- /view[universe] -->
@@ -1757,8 +1763,9 @@ function renderDocScoring() {
   };
   hot.forEach(([n, v], i) => S5 += bar6(y6 + i * 26, n, v, i === 0 ? '#3ba396' : '#0e7a6f'));
   S5 += svgText(x5, y6 + 118, 'small scope' + '’s whole working set is 0.13 MB — it lives in one core’s L2.', 'font-size:11.5px;font-weight:700;fill:#0b5d54');
-  S5 += svgText(x5, y6 + 136, 'Michigan needs the shared L3; its working set is the mask cache plus the reach index. The pre-S4 Michigan tables were 4.50 GB and lived in RAM.', 'font-size:11.5px;font-weight:700;fill:#0b5d54');
-  const f5 = `<svg viewBox="0 0 960 ${y6 + 152}" role="img" aria-label="cost">${SVG_DEFS}${S5}</svg>`;
+  S5 += svgText(x5, y6 + 136, 'Michigan needs the shared L3; its working set is the mask cache plus the reach index.', 'font-size:11.5px;font-weight:700;fill:#0b5d54');
+  S5 += svgText(x5, y6 + 154, 'The pre-S4 Michigan tables were 4.50 GB and lived in RAM.', 'font-size:11.5px;font-weight:700;fill:#0b5d54');
+  const f5 = `<svg viewBox="0 0 960 ${y6 + 170}" role="img" aria-label="cost">${SVG_DEFS}${S5}</svg>`;
 
   // =============================================================== STEP 6 · hardware
   let S6 = svgText(40, 40, 'HOW THE HARDWARE PAYS FOR IT — CACHE, SIMD, THREADS', 'font-size:10.5px;font-weight:700;fill:#0e7a6f;letter-spacing:0.08em');
@@ -1930,10 +1937,12 @@ function renderDocScoring() {
       ['1.267e-06 ≤ 7.178e-06 → covered; both tests agree.', '#0e7a6f'],
     ];
     rows.forEach(([txt, col], i) => s += svgText(380, 78 + i * 26, txt, 'font-size:9.5px;fill:' + col));
-    s += svgText(380, 300, 'Unit vector: a point’s direction as an arrow of length 1 from the Earth’s center; length 1 makes p·m exactly cos θ.', T_SUB);
-    s += svgText(380, 318, 'Built once per point; each pair test is 3 multiplies + 2 adds + 1 compare on cached vectors — no trig per pair.', T_SUB);
-    s += svgText(380, 336, 'Small angles: slack ≈ θ²/2 ≈ (d/R)²/2 and const ≈ (r/R)²/2 — the test is d² ≤ r² on the sphere: exact, no trig.', T_SUB);
-    return `<svg viewBox="0 0 960 350" role="img" aria-label="toy pair test">${SVG_DEFS}${s}</svg>`;
+    s += svgText(380, 300, 'Unit vector: a point’s direction as an arrow of length 1 from the', T_SUB);
+    s += svgText(380, 318, 'Earth’s center; length 1 makes p·m exactly cos θ.', T_SUB);
+    s += svgText(380, 336, 'Built once per point; each pair test is 3 multiplies + 2 adds + 1', T_SUB);
+    s += svgText(380, 354, 'compare on cached vectors — no trig per pair.', T_SUB);
+    s += svgText(380, 372, 'Small angles: slack ≈ θ²/2 ≈ (d/R)²/2 and const ≈ (r/R)²/2 — the test is d² ≤ r² on the sphere: exact, no trig.', T_SUB);
+    return `<svg viewBox="0 0 960 390" role="img" aria-label="toy pair test">${SVG_DEFS}${s}</svg>`;
   };
   const toySvg5 = () => {
     let s = svgText(40, 34, 'COVERAGE MASKS — COUNTY-LOCAL BITS', TC.EYE);
@@ -1995,8 +2004,9 @@ function renderDocScoring() {
     s += svgText(40 + (MAXW * PY / EN) + 8, 289, `${PY} M/s · pure Python microbenchmark`, 'font-size:9.5px;font-weight:700;fill:#8a5a2b');
     s += `<rect x="40" y="298" width="${MAXW}" height="14" rx="3" fill="#0e7a6f"/>`;
     s += svgText(40 + MAXW + 8, 309, `${EN} M/s · engine, ${(EN / PY).toFixed(1)}× faster`, 'font-size:9.5px;font-weight:700;fill:#0e7a6f');
-    s += svgText(40, 336, 'Same test shape: dot product of cached unit vectors against the per-cell constant. Engine rate = 76.95M prune comparisons in the 3.51 s network 32 build (bench 2026-12-08). Python rate = microbenchmark on this Mac, 2026-12-08.', T_SUB);
-    return `<svg viewBox="0 0 960 346" role="img" aria-label="python vs compiled">${SVG_DEFS}${s}</svg>`;
+    s += svgText(40, 336, 'Same test shape: dot product of cached unit vectors against the per-cell constant. Engine rate = 76.95M prune comparisons', T_SUB);
+    s += svgText(40, 354, 'in the 3.51 s network 32 build (bench 2026-12-08). Python rate = microbenchmark on this Mac, 2026-12-08.', T_SUB);
+    return `<svg viewBox="0 0 960 364" role="img" aria-label="python vs compiled">${SVG_DEFS}${s}</svg>`;
   };
   const provNote = `<div class="doc-note">Every figure on this tab uses one example: the toy network — three entities, three counties, 15 members — drawn with the same formulas the engine runs. Part B timing and bit-width figures are measured on real scopes (SE-Michigan, Michigan, national); each number says which scope it belongs to.</div>`;
 
