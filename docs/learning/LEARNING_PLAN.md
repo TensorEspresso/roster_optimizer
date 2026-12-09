@@ -46,7 +46,7 @@ threading). That framing is the single most important takeaway from this project
 
 | Read | Why |
 |---|---|
-| `engine/native/engine.cpp:1–116` (header comment block) | The 46.7 GiB dense-build story and how the current layout avoids it. |
+| `engine/native/engine.cpp:1–51` (header comment block) | The 46.7 GiB dense-build story and how the current layout avoids it. |
 | Tour tab 1, the simulator | 2 counties · 10 members · 5 entities. Toggle entities, watch masks OR; hover a candidate and the badge predicts the delta — then click and confirm prediction == actual. |
 
 **Exercise (15 min, pure Python):** in a scratch file, build a 4-entity × 6-member random
@@ -87,7 +87,7 @@ optimizer can evaluate thousands of candidates per second.
 ## Step 3 — Guided code tour of `engine.cpp` (2–4 h, tour: tab 3)
 
 1,525 lines, one file, C++17. Read it in this order — each stop builds on the previous.
-Line numbers verified against HEAD (`aba1d6d`):
+Line numbers verified against the current tree (engine sources unchanged since `aba1d6d`):
 
 | # | Stop | Where | The idea |
 |---|---|---|---|
@@ -116,7 +116,7 @@ specialties it serves).
 | `docs/HISTORY.md` §2 (S1–S9) | Every optimization with its measurement: S2 county-local masks (SE-Michigan 1.00 → 0.28 ms/candidate), S3 union refcounts (score phase 0.013 → <0.001 s), S4 distance down (CA remove 24.9 s → 0.006 s), S5 reach index, S6 disk cache, S8 scale budgets. |
 | `engine/bench/baseline_2026-12-08.txt` | Current real-data numbers: five networks, candidate deltas 1.5–4.5 ms end-to-end through the bridge; TX worst at 4.49 ms/cand; all `match True`. |
 | `git show d09df97` | The numpy parity reference retired — owner decision "keep it simple"; the engine is the only scoring implementation. |
-| `git show aba1d6d` (HEAD) | Dead eligible-list store dropped: bundles 174/398 → 63/79 MB, RSS −414 MB. |
+| `git show aba1d6d` | Dead eligible-list store dropped: bundles 174/398 → 63/79 MB, RSS −414 MB. |
 
 **The meta-lesson:** every step followed the same loop — *measure on real data → find the
 dominant cost → restructure the data layout, not the algorithm → re-measure → pin a test or

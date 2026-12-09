@@ -457,7 +457,7 @@ for (int p = 0; p &lt; provider_count; ++p) {
       <pre data-lang="c">// S5: build the provider reach index … S9: work items are (entity, specialty)
 // ranges. Each item writes only reach keys carrying its own (ent, s), so
 // per-thread buffers merge without a lock and per-key order stays provider order.
-auto worker = &amp;([&amp;](int t) {
+auto worker = [&amp;](int t) {
     for (int i = next.fetch_add(1); i &lt; items; i = next.fetch_add(1)) {
         const int ent = i / e-&gt;specialty_count;
         const int s = i % e-&gt;specialty_count;
@@ -728,7 +728,7 @@ constexpr uint32_t kCacheVersion = 2;  // v2: dead per-cell eligible store remov
       <tr><td><strong>S2</strong> locality</td><td>County-local lazy masks; squared-chord gate with <code>kChordBand</code> haversine fallback; adequacy_reach (r+ρ) prune resolved from unit vectors</td><td>SE-MI coverage 1.00 → 0.28 ms/candidate; score 16× faster; mask bytes ~25× down; identical scores</td></tr>
       <tr><td><strong>S3</strong> incremental adequacy</td><td>Per-cell union + uint8 refcounts; add/remove fold one entity’s masks; candidate = one popcount</td><td>Score phase 0.013 → &lt;0.001 s (MI); TX deltas 13.6 → 3.8 ms/cand; parity gate max diff 0.00e+00</td></tr>
       <tr><td><strong>S4</strong> access proper</td><td>Scoped removal; persistent clamped uint16 distance cache; specialty-keyed <code>dist_for</code></td><td><code>remove_one</code>: CA 24.9 s → 0.006 s, TX 11.1 s → 0.006 s; access numbers corrected downward (MI 13.70 → 5.14)</td></tr>
-      <tr><td><strong>S5</strong> providers by reach</td><td>Build-time reach index; pool never stripped geographically (unconditional)</td><td>National 837k-provider pool; build 3.5–5.5 s; adequacy monotonic up on all five networks (56/235 entities covering Wayne members only via out-of-county providers)</td></tr>
+      <tr><td><strong>S5</strong> providers by reach</td><td>Build-time reach index; pool never stripped geographically (unconditional)</td><td>National 837k-provider pool; build 3.5–5.5 s; adequacy monotonic up on all five networks (the pool is a superset; IN moves most — border counties)</td></tr>
       <tr><td><strong>S6</strong> disk cache</td><td>Serialized build state → <code>engine/cache/&lt;sha1&gt;/engine.bin</code> + <code>meta.pkl</code>; atomic write; stable hashlib key</td><td>MI cold 11.0 s → 3.7 s on disk hit; CA 30.8 s → 14.0 s</td></tr>
       <tr><td><strong>S7a</strong> shared pool pickle</td><td>One pool pickle per database + process-level cache</td><td>Bundle metas ~80 MB → ~204 KB; second network’s pool loads in 0.5 s</td></tr>
       <tr><td><strong>S7b</strong> per-network views</td><td><strong>Deferred</strong> (owner decision) — needs a C++ state refactor (union/refcounts/m1n are per-roster) + memory budget; rides with O2/O3</td><td>—</td></tr>
