@@ -7,6 +7,9 @@
 - a record in a scoped county that holds no members services nobody
 - union across networks dedupes: one record or member shared by two networks is
   counted once, never summed
+- the network-level rail number is a union across the network's entities, never
+  a sum — and a row whose id sets were dropped (id cap) degrades it to a lower
+  bound, flagged, instead of dressing a sum up as a count
 """
 
 from __future__ import annotations
@@ -21,7 +24,11 @@ REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "src"))
 
 from roster_optimizer.schema import create_schema  # noqa: E402
-from roster_optimizer.web_app import _entity_service, _roster_network_counts  # noqa: E402
+from roster_optimizer.web_app import (  # noqa: E402
+    _entity_service,
+    _network_service_aggregates,
+    _roster_network_counts,
+)
 
 POOL_COLS = ["id", "entity", "specialty", "lat", "lon", "state", "county",
              "effectiveness", "efficiency"]
@@ -132,3 +139,70 @@ def test_reach_without_membership_is_reported_separately(tmp_path):
     assert rec["in_networks"] == []                    # not a member anywhere
     assert {s["name"] for s in rec["scope_networks"]} == {"Net 1", "Net 2"}  # but reached
     assert rec["servicing_providers"] == 0
+
+
+def test_id_cap_flags_the_row_and_keeps_counts_final():
+    # Over the id cap the sets are dropped, but the counts are final and the row
+    # says so — a union over capped rows must degrade to a lower bound, never a
+    # sum of overlapping sets.
+    pool = _pool([[1, "Alpha", "cardiology", 42.330, -83.050, "mi", "wayne", 0.0, 0.0]])
+    members = _members([[10, "mi", "wayne", 42.330, -83.050]])
+    rows = _entity_service(pool, members, TH, [(1, "Alpha")], cap=0)["rows"]
+    import json
+    d = json.loads(rows[0][5])
+    assert d["member_ids"] is None and d["provider_ids"] is None
+    assert d["ids_capped"] is True
+    assert d["truncated"] is False     # pair budget untouched — the counts are final
+    assert rows[0][3] == 1             # the served count survives the cap
+
+
+def _db_one_network_two_entities(tmp_path):
+    """One network, two entities; member 11 is reached by both, so the network
+    number must be the union (3 members), never the sum (4)."""
+    import json
+    db = tmp_path / "agg.db"
+    conn = sqlite3.connect(str(db))
+    create_schema(conn)
+    conn.execute("INSERT INTO entities (id, name, lobs, kind, npi_org) "
+                 "VALUES (1, 'Alpha', '[]', 'Organization', 'x')")
+    conn.execute("INSERT INTO entities (id, name, lobs, kind, npi_org) "
+                 "VALUES (2, 'Beta', '[]', 'Organization', 'y')")
+    conn.execute(
+        "INSERT INTO networks (id, session, name, state, counties, specialties, lobs, "
+        "suite_weight, weights, radius_mode, radius_mi, states, radii) "
+        "VALUES (1, 'default', 'Net 1', 'mi', '[\"mi:wayne\"]', '[\"cardiology\"]', '[]', '{}', "
+        "'{}', 'global', 15.0, '[\"mi\"]', '{}')")
+    for eid, pids, mids in ((1, [100, 101], [10, 11]), (2, [102], [11, 12])):
+        conn.execute("INSERT OR IGNORE INTO network_entity_service (network_id, entity_id, "
+                     "scope_rows, servicing_providers, members_served, members_total, detail, "
+                     "membership_hash) VALUES (1, ?, ?, ?, ?, 5, ?, 'h')",
+                     (eid, len(pids), len(pids), len(mids),
+                      json.dumps({"provider_ids": pids, "member_ids": mids})))
+    conn.commit()
+    conn.close()
+    return db
+
+
+def test_network_aggregate_unions_members_across_entities(tmp_path):
+    db = _db_one_network_two_entities(tmp_path)
+    agg = _network_service_aggregates(db, [1])[1]
+    assert agg["entities"] == 2
+    assert agg["served"] == 3            # union {10, 11, 12}, not the sum 4
+    assert agg["served_exact"] is True
+    assert agg["servicing"] == 3         # records are disjoint across entities: 2 + 1
+    assert agg["members_total"] == 5
+
+
+def test_network_aggregate_degrades_to_lower_bound_when_ids_missing(tmp_path):
+    import json
+    db = _db_one_network_two_entities(tmp_path)
+    conn = sqlite3.connect(str(db))
+    # The second entity's row loses its id sets (id cap / legacy) but keeps its count
+    conn.execute("UPDATE network_entity_service SET detail = ? WHERE entity_id = 2",
+                 (json.dumps({"provider_ids": [102], "member_ids": None,
+                              "ids_capped": True}),))
+    conn.commit()
+    conn.close()
+    agg = _network_service_aggregates(db, [1])[1]
+    assert agg["served_exact"] is False
+    assert agg["served"] == 2            # lower bound: max(known union {10, 11}, count 2)

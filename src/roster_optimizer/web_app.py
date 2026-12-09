@@ -262,7 +262,9 @@ def _roster_network_counts(db_path, entity_ids: list[int]) -> dict[int, dict]:
     for rec in out.values():
         ins = rec["in_networks"]
         exact = all(i["provider_ids"] is not None and i["member_ids"] is not None for i in ins)
-        rec["union_exact"] = exact
+        # One network (or none) means nothing to dedupe across: the stored
+        # per-network count IS the distinct-member count, id sets or not.
+        rec["union_exact"] = exact or len(ins) <= 1
         if exact:
             prows: set = set()
             mrows: set = set()
@@ -271,9 +273,66 @@ def _roster_network_counts(db_path, entity_ids: list[int]) -> dict[int, dict]:
                 mrows.update(i["member_ids"])
             rec["servicing_providers"], rec["members_served"] = len(prows), len(mrows)
         else:
+            # Id sets unavailable (legacy row, or the id cap): summed overlapping
+            # member sets are not a count of anything real, so report the lower
+            # bound — the biggest single-network set — and let the UI show "≥".
+            # Provider records belong to exactly one entity, so that sum stays exact.
             rec["servicing_providers"] = sum(i["servicing"] or 0 for i in ins)
-            rec["members_served"] = sum(i["served"] or 0 for i in ins)
+            rec["members_served"] = max((i["served"] or 0) for i in ins)
         rec["members_total"] = max((i["members_total"] or 0) for i in ins) if ins else 0
+    return out
+
+
+def _network_service_aggregates(db_path, network_ids: list[int]) -> dict[int, dict]:
+    """Per-network service facts across ALL of a network's entities — the numbers
+    behind the Roster page's "Servicing by network" rail.
+
+    Members are a UNION of the stored member-id sets across the network's
+    entities: a member within reach of two entities' providers is one member,
+    not two — summing per-entity counts can exceed the network's member base
+    ("57,367 of 41,059"). Provider records belong to exactly one entity, so the
+    servicing sum IS the union. When a row's id set was not stored (legacy row,
+    or the id cap), the exact union is not computable: `served` falls back to a
+    true lower bound and `served_exact` is False, so the UI says so instead of
+    dressing a sum up as a count.
+    """
+    out: dict[int, dict] = {}
+    if db_path is None or not network_ids:
+        return out
+    conn = sqlite3.connect(str(db_path))
+    try:
+        marks = ",".join("?" * len(network_ids))
+        rows = conn.execute(
+            "SELECT network_id, servicing_providers, members_served, members_total, detail "
+            f"FROM network_entity_service WHERE network_id IN ({marks}) "
+            "ORDER BY network_id", list(network_ids)).fetchall()
+    except sqlite3.OperationalError:
+        return out  # pre-v8 database: no service table yet
+    finally:
+        conn.close()
+    per: dict[int, list] = {}
+    for r in rows:
+        per.setdefault(int(r[0]), []).append(r)
+    for nid, items in per.items():
+        union: set = set()
+        complete = True
+        for r in items:
+            try:
+                ids = json.loads(r[4] or "{}").get("member_ids")
+            except ValueError:
+                ids = None
+            if ids is None:
+                complete = False
+                continue
+            union.update(ids)
+        lower = max([len(union)] + [int(r[2] or 0) for r in items])
+        out[nid] = {
+            "entities": len(items),
+            "servicing": sum(int(r[1] or 0) for r in items),
+            "served": len(union) if complete else lower,
+            "served_exact": complete,
+            "members_total": max(int(r[3] or 0) for r in items),
+        }
     return out
 
 
@@ -611,14 +670,26 @@ def _network_membership_edit(db_path, network_id: int, entity: str, add: bool) -
 #       the entity's records
 # The provider-side count is nearly saturated on dense member samples (measured:
 # REGENTS 139/139 at every radius 1-25 mi), so both are stored: the member-side
-# count is the one that discriminates. Id sets are stored too, so an entity in
-# several networks can be shown as a union without double-counting records or
-# members. Pair budget keeps a rescore bounded; over budget the run is flagged
-# truncated in `detail` rather than reporting a partial number as final.
+# count is the one that discriminates. Id sets are stored too, so every union
+# is computed, never summed — an entity across its networks, and a network
+# across its entities. Pair budget keeps a rescore bounded; over budget the run
+# is flagged truncated in `detail` rather than reporting a partial number as
+# final. The id cap works differently: counts stay final, the sets are dropped
+# and flagged ids_capped, so a union over capped rows degrades to a lower
+# bound instead of dressing a sum up as a count.
 # ---------------------------------------------------------------------------
 
 _SERVICE_PAIR_BUDGET = 250_000_000
-_SERVICE_ID_CAP = 20_000
+# The id sets are the raw material for every union the app reports: an entity
+# across its networks, and a network across its entities (the Roster page's
+# "Servicing by network" rail). Drop a set and the exact union stops being
+# computable — all that is left is the sum of overlapping sets, the number that
+# reads "57,367 of 41,059 members". 1,000,000 ids ≈ 8 MB of JSON worst case per
+# row, and it covers any single-state network's entities (TX statewide serves
+# 339,939 members; the national members table is 2.17M rows). Over the cap the
+# sets are dropped and the row is flagged ids_capped: counts stay final, the
+# union falls back to a lower bound.
+_SERVICE_ID_CAP = 1_000_000
 _EARTH_R_MI = 3958.8
 
 
@@ -692,11 +763,14 @@ def _entity_service(pool, members, thresholds, memberships, budget=_SERVICE_PAIR
                 msel = by_county.get(co)
                 if msel is not None and len(msel):
                     cells[f"{co}|{sp}"] = [0, int(len(msel))]
+        pids_capped = len(pids) > cap
+        served_capped = len(served) > cap
         rows.append((int(eid), scope_rows, serviced, len(served), len(members), json.dumps({
             "cells": cells,
-            "provider_ids": sorted(pids) if len(pids) <= cap else None,
-            "member_ids": sorted(served) if len(served) <= cap else None,
+            "provider_ids": None if pids_capped else sorted(pids),
+            "member_ids": None if served_capped else sorted(served),
             "truncated": truncated,
+            "ids_capped": pids_capped or served_capped,
         })))
     return {"rows": rows, "truncated": truncated}
 
@@ -2258,27 +2332,39 @@ function renderPayerRoster() {
 
   const rail = document.getElementById('roster-rail');
   if (rail) {
-    const byNet = {};
+    // The per-network numbers come from the server as UNIONS across the network's
+    // entities (rollup.network_servicing, keyed by network id). Summing the
+    // per-entity counts here would double-count every member two entities both
+    // reach — the rail once read "57,367 of 41,059 members" that way.
+    const agg = rollup.network_servicing || {};
+    const nets = {};
     for (const r of rows) {
       for (const h of (r.networks_here || [])) {
-        const b = byNet[h.name] || { entities: 0, serv: 0, served: 0, tot: 0, scored: true };
+        const b = nets[h.id] || { name: h.name, entities: 0, scored: true };
         b.entities += 1;
-        b.serv += (h.servicing || 0); b.served += (h.served || 0);
-        b.tot = Math.max(b.tot, h.members_total || 0);
         if (!h.scored) b.scored = false;
-        byNet[h.name] = b;
+        nets[h.id] = b;
       }
     }
-    const names = Object.keys(byNet).sort();
-    const lines = names.map(nm => `<div class="line"><span class="muted">${esc(nm)}</span>` +
-      `<b>${byNet[nm].serv.toLocaleString()} <span class="muted">servicing · ` +
-      `${byNet[nm].served.toLocaleString()} of ${byNet[nm].tot.toLocaleString()} members` +
-      `${byNet[nm].scored ? '' : ' · not scored'}</span></b></div>`).join('');
+    const ids = Object.keys(nets).sort((a, b) => nets[a].name.localeCompare(nets[b].name));
+    const lines = ids.map(id => {
+      const n = nets[id], a = agg[id];
+      if (!a) return `<div class="line"><span class="muted">${esc(n.name)}</span>` +
+        `<b><span class="muted">not scored</span></b></div>`;
+      const members = a.served_exact
+        ? `${a.served.toLocaleString()} of ${(a.members_total || 0).toLocaleString()} members`
+        : `≥ ${a.served.toLocaleString()} of ${(a.members_total || 0).toLocaleString()} members ` +
+          `<span class="muted" title="Stored id sets are incomplete for this network — rescore it to compute the exact union">(union not exact)</span>`;
+      return `<div class="line"><span class="muted">${esc(n.name)}</span>` +
+        `<b>${a.servicing.toLocaleString()} <span class="muted">servicing · ${members}` +
+        `${n.scored ? '' : ' · not fully scored'}</span></b></div>`;
+    }).join('');
     rail.innerHTML = `<div class="panel"><h3>Servicing by network</h3>` +
       (lines || '<p class="hint">No contracted entity belongs to a network yet.</p>') +
       `<p class="hint"><strong>Servicing</strong> = records inside that network's geography and specialties ` +
-      `within its radius of at least one member. <strong>Members</strong> = distinct members reached, the ` +
-      `number that exposes a gap. <button class="small ghost" id="rail-open-networks">Open Networks</button></p></div>` +
+      `within its radius of at least one member. <strong>Members</strong> = distinct members reached by any ` +
+      `contracted entity — a union across entities, never a sum — the number that exposes a gap. ` +
+      `<button class="small ghost" id="rail-open-networks">Open Networks</button></p></div>` +
       `<div class="panel"><h3>LOB mix</h3><div class="lines">` +
       (Object.entries(rollup.lob_counts || {}).map(([k, v]) =>
         `<div class="line"><span class="muted">${esc(k)}</span><b>${v}</b></div>`).join('') ||
@@ -2315,12 +2401,17 @@ function renderPayerRoster() {
       ? `${(r.servicing_providers || 0).toLocaleString()}<span class="muted"> of ${r.providers.toLocaleString()}</span>`
       : '<span class="muted">—</span>';
     const memCell = netsHere.length
-      ? `${(r.members_served || 0).toLocaleString()}${r.union_exact ? '' : '<span class="muted"> ~</span>'}`
+      ? (r.union_exact
+        ? `${(r.members_served || 0).toLocaleString()}`
+        : `≥ ${(r.members_served || 0).toLocaleString()}`)
       : '<span class="muted">—</span>';
     const memTip = (netsHere.length
-      ? `${(r.members_served || 0).toLocaleString()} of ${(r.members_total || 0).toLocaleString()} network members — `
+      ? (r.union_exact
+        ? `${(r.members_served || 0).toLocaleString()} of ${(r.members_total || 0).toLocaleString()} network members — `
+        : `≥ ${(r.members_served || 0).toLocaleString()} of ${(r.members_total || 0).toLocaleString()} network members ` +
+          `(stored id sets incomplete — rescore for the exact union) — `)
         + netsHere.map(h => `${h.name}: ` + (Object.entries(h.cells || {})
-      .map(([k, v]) => `${k.replace('|', ' ')} ${v[0]}/${v[1]}`).join(' · ') || 'no cells scored')).join(' | ')
+        .map(([k, v]) => `${k.replace('|', ' ')} ${v[0]}/${v[1]}`).join(' · ') || 'no cells scored')).join(' | ')
       : 'not a member of any network');
     tr.innerHTML = `
       <td class="nm" title="${esc(r.entity)}"><strong>${esc(shortName)}</strong></td>
@@ -3335,6 +3426,10 @@ class _State:
         roster_ids = [int(float(r["entity_id"])) for _, r in self.payer_roster.iterrows()
                       if r.get("entity_id") is not None]
         net_counts = _roster_network_counts(self.db_path, roster_ids)
+        net_ids = sorted({i["id"] for rec in net_counts.values() for i in rec["in_networks"]})
+        # The rail's per-network numbers are unions across the network's entities,
+        # computed here from the stored id sets — never sums of per-entity counts.
+        net_servicing = _network_service_aggregates(self.db_path, net_ids)
         for _, r in self.payer_roster.iterrows():
             try:
                 rec = net_counts.get(int(float(r["entity_id"])), {})
@@ -3365,6 +3460,7 @@ class _State:
             "providers": sum(r["providers"] for r in payer_roster),
             "lob_counts": dict(sorted(_lob_counts.items())),
             "networks": self._network_coverage(),
+            "network_servicing": {str(k): v for k, v in sorted(net_servicing.items())},
         }
         universe_rollup = self._universe_rollup()
         return {

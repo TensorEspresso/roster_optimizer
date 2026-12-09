@@ -238,6 +238,19 @@
   the repo: `synthetic_data_generators`, `network_optimizer`), `notebooks/visualization.svg`
   (orphaned since May 2026, zero references). `.pytest_cache/` moved from the local
   `.git/info/exclude` into `.gitignore`.
+- **Servicing math fixed (2026-12-09).** The "Servicing by network" rail summed per-entity
+  `members_served`; member sets overlap across entities, so it reported impossible numbers —
+  "57,367 of 41,059 members" (IN), "602,114 of 339,939" (TX). The rail now reads per-network
+  UNIONS computed server-side from the stored member-id sets (`_network_service_aggregates`):
+  IN 25,233 of 41,059, TX 251,040 of 339,939 — both exact, both cross-checked against
+  independent SQL over the stored sets. Servicing-provider counts stay sums: provider records
+  are disjoint across entities, so a sum there IS the union. Two supporting fixes:
+  `_SERVICE_ID_CAP` 20,000 → 1,000,000 (the TX entities each serve 185K–219K members; over the
+  old cap their id sets were dropped while `truncated` stayed False — that flag only tracked the
+  pair budget), and dropped sets are now flagged `ids_capped`: counts stay final, a union over
+  capped rows degrades to a true lower bound ("≥" in the UI), never to a sum. The per-entity
+  cross-network fallback changed sum → max for the same reason, and a single-network entity is
+  exact by construction (nothing to dedupe across). Suite 50 → 53.
 
 ---
 
