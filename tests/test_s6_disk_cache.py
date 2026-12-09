@@ -138,7 +138,17 @@ def main() -> int:
         ok_g = not nb.exists() and left == []
         print(f"G failed save leaves nothing behind: {'OK' if ok_g else 'FAIL'} ({left})")
 
-    ok = ok_a and ok_b and ok_c and ok_d and ok_e and ok_f and ok_g
+        # H: an existing stale bundle directory is replaced, not skipped.
+        # A version-mismatched or corrupt bundle must not strand its dir:
+        # the next cold build saves over it.
+        stale = Path(td) / "stale"
+        stale.mkdir()
+        (stale / "engine.bin").write_bytes(b"not an engine")
+        _wa._save_disk_bundle(stale, eng, members, thresholds, "gate")
+        ok_h = _load_disk_bundle(stale, pool) is not None
+        print(f"H stale bundle replaced on save: {'OK' if ok_h else 'FAIL'}")
+
+    ok = ok_a and ok_b and ok_c and ok_d and ok_e and ok_f and ok_g and ok_h
     print("PASS" if ok else "FAIL")
     return 0 if ok else 1
 

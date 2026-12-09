@@ -155,10 +155,10 @@ struct EngineImpl {
     std::vector<int> prov_spec_arena;
     std::vector<size_t> prov_spec_off;                             // E*S + 1
     std::vector<uint8_t> entity_has_spec;                          // E*S
-    // For each cell: the entities that could possibly cover one of its members
-    // (entity has >= 1 provider with the cell's specialty). Replaces the old
-    // per-entity eligibility matrix and the "scan every entity" score loop.
-    std::vector<std::vector<int>> eligible_of_cell;
+    // Diagnostic only: (cell, entity) pairs where the entity holds a provider
+    // of the cell's specialty. The per-cell eligible lists this used to back
+    // were dead weight — no scoring path reads them; the reach index (S5) and
+    // entity_can_serve are the real contributor gates. Only the count remains.
     size_t eligible_pairs = 0;
     // S5: provider reach index — (county, specialty, entity) -> providers whose
     // metric ball can touch the county. Built once at build time with the
@@ -779,7 +779,7 @@ const std::vector<int> EngineImpl::kNoProviders;
 
 
 constexpr uint32_t kCacheMagic = 0x524F454E;  // "ROEN"
-constexpr uint32_t kCacheVersion = 1;
+constexpr uint32_t kCacheVersion = 2;  // v2: dead per-cell eligible store removed (2026-12-09)
 
 template <typename T>
 void cache_append(std::vector<char>& out, const T* p, size_t n) {
@@ -845,25 +845,13 @@ void cache_serialize_into(EngineImpl* p, std::vector<char>& out) {
     for (size_t i = 0; i < p->prov_spec_off.size(); ++i) off64[i] = int64_t(p->prov_spec_off[i]);
     cache_append_vec(out, off64);
     cache_append_vec(out, p->prov_spec_arena);
-    std::vector<int> elig_off(p->eligible_of_cell.size() + 1);
-    std::vector<int> elig;
-    elig.reserve(p->eligible_pairs);
-    size_t acc = 0;
-    for (size_t i = 0; i < p->eligible_of_cell.size(); ++i) {
-        elig.insert(elig.end(), p->eligible_of_cell[i].begin(), p->eligible_of_cell[i].end());
-        elig_off[i] = int(acc);
-        acc += p->eligible_of_cell[i].size();
-    }
-    elig_off.back() = int(acc);
-    cache_append_vec(out, elig_off);
-    cache_append_vec(out, elig);
     std::vector<uint64_t> rk;
     rk.reserve(p->reach_index.size());
     for (const auto& kv : p->reach_index) rk.push_back(kv.first);
     std::sort(rk.begin(), rk.end());
     std::vector<int> rv;
     std::vector<int> ro(rk.size() + 1);
-    acc = 0;
+    size_t acc = 0;
     for (size_t i = 0; i < rk.size(); ++i) {
         const auto& v = p->reach_index[rk[i]];
         rv.insert(rv.end(), v.begin(), v.end());
@@ -1082,8 +1070,8 @@ Engine* engine_build(int member_count, int provider_count, int cell_count,
         e->entity_provider_count[ent] = int(e->providers_of_entity[ent].size());
     }
 
-    // counties_with_specialty + eligible_of_cell (the reach-pruned-by-specialty
-    // contributor index that replaces scanning every entity per cell).
+    // counties_with_specialty (the reach-pruned-by-specialty contributor
+    // index that replaces scanning every entity per cell).
     e->counties_with_specialty.assign(e->specialty_count, {});
     {
         std::vector<std::vector<char>> seen(e->specialty_count, std::vector<char>(e->county_count, 0));
@@ -1096,21 +1084,20 @@ Engine* engine_build(int member_count, int provider_count, int cell_count,
             }
         }
     }
-    e->eligible_of_cell.assign(cell_count, {});
+    // eligible_pairs: the number the old per-cell eligible lists produced
+    // (sum over cells of the entities holding that cell's specialty), computed
+    // without storing anything — no scoring path reads those lists.
     {
-        std::vector<std::vector<int>> entities_by_spec(e->specialty_count);
+        std::vector<int> ents_of_spec(e->specialty_count, 0);
         for (int ent = 0; ent < e->entity_count; ++ent) {
             for (int s = 0; s < e->specialty_count; ++s) {
-                if (e->entity_has_spec[size_t(ent) * e->specialty_count + s]) {
-                    entities_by_spec[s].push_back(ent);
-                }
+                if (e->entity_has_spec[size_t(ent) * e->specialty_count + s]) ++ents_of_spec[s];
             }
         }
         for (int c = 0; c < cell_count; ++c) {
             const int spec = e->cell_specialty[c];
             if (spec < 0 || spec >= e->specialty_count) continue;
-            e->eligible_of_cell[c] = entities_by_spec[spec];
-            e->eligible_pairs += e->eligible_of_cell[c].size();
+            e->eligible_pairs += size_t(ents_of_spec[spec]);
         }
     }
 
@@ -1448,14 +1435,6 @@ Engine* engine_deserialize(const uint8_t* buf, size_t len) {
         auto off64 = r.vec<int64_t>(size_t(E) * S + 1);
         p->prov_spec_off.assign(off64.begin(), off64.end());
         p->prov_spec_arena = r.vec<int>(P);
-        auto elig_off = r.vec<int>(C + 1);
-        const int elig_len = elig_off.back();
-        auto elig = r.vec<int>(elig_len);
-        p->eligible_of_cell.assign(C, {});
-        for (int c = 0; c < C; ++c) {
-            p->eligible_of_cell[c].assign(elig.begin() + elig_off[c], elig.begin() + elig_off[c + 1]);
-        }
-        p->eligible_pairs = size_t(elig_len);
         const int K2 = r.one<int32_t>();
         auto rk = r.vec<uint64_t>(K2);
         auto ro = r.vec<int>(K2 + 1);
@@ -1497,6 +1476,21 @@ Engine* engine_deserialize(const uint8_t* buf, size_t len) {
             const int sp = p->provider_specialty[prov];
             p->entity_provider_count[ent] += 1;
             if (sp >= 0 && sp < S) p->entity_has_spec[size_t(ent) * S + sp] = 1;
+        }
+        // eligible_pairs: the diagnostic the old per-cell lists produced,
+        // recomputed from entity_has_spec — the same value a fresh build gets.
+        {
+            std::vector<int> ents_of_spec(S, 0);
+            for (int ent = 0; ent < E; ++ent) {
+                for (int s = 0; s < S; ++s) {
+                    if (p->entity_has_spec[size_t(ent) * S + s]) ++ents_of_spec[s];
+                }
+            }
+            for (int c = 0; c < C; ++c) {
+                const int spec = p->cell_specialty[c];
+                if (spec < 0 || spec >= S) continue;
+                p->eligible_pairs += size_t(ents_of_spec[spec]);
+            }
         }
         p->providers_of_entity.assign(E, {});
         for (size_t i = 0; i < p->prov_spec_arena.size(); ++i) {

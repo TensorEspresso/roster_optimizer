@@ -888,14 +888,15 @@ def _load_disk_bundle(bundle: Path, pool):
 
 def _save_disk_bundle(bundle: Path, engine, members, thresholds,
                       radius_text) -> None:
-    """Write meta.pkl + engine.bin atomically. The bundle is derived state:
-    a failed write never breaks scoring and never leaves a half bundle —
-    everything lands in a temp dir that is renamed into place only when
-    complete, and removed on any failure."""
+    """Write meta.pkl + engine.bin atomically, replacing any stale bundle.
+    The bundle is derived state: a failed write never breaks scoring and
+    never leaves a half bundle — everything lands in a temp dir that is
+    renamed into place only when complete, and removed on any failure.
+    An existing directory is removed first: the caller saves only after a
+    miss, a corrupt load or a cache-version mismatch, and keeping the old
+    directory would strand an unloadable bundle forever."""
     tmp = bundle.with_name(bundle.name + f".tmp{os.getpid()}")
     try:
-        if bundle.exists():
-            return
         bundle.parent.mkdir(parents=True, exist_ok=True)
         tmp.mkdir(parents=True, exist_ok=True)
         engine.save(tmp / "engine.bin")
@@ -904,6 +905,7 @@ def _save_disk_bundle(bundle: Path, engine, members, thresholds,
                          "thresholds": thresholds,
                          "metrics": engine._requested_metrics,
                          "radius_text": radius_text}, f)
+        shutil.rmtree(bundle, ignore_errors=True)
         os.replace(tmp, bundle)
     except Exception:
         pass

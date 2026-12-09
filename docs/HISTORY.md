@@ -251,6 +251,25 @@
   capped rows degrades to a true lower bound ("≥" in the UI), never to a sum. The per-entity
   cross-network fallback changed sum → max for the same reason, and a single-network entity is
   exact by construction (nothing to dedupe across). Suite 50 → 53.
+- **Engine eligible-list store removed (2026-12-09).** The S7b assessment (what a shared build
+  would cost) measured the engine's largest per-build copy and found it dead: `eligible_of_cell[c]`
+  copied each specialty's full entity list into every cell — 736 cells (IN) / 2,032 (TX), an
+  average of 38,787.5 entities per cell, identical on both networks — while only 8 distinct
+  lists (~1.2 MB) exist. No scoring path reads the store: `mask_for` uses the reach index,
+  `union_apply` and the distance loops use `entity_can_serve`. It cost 114 MB (IN) / 315 MB
+  (TX) of RAM, and the serializer flattened the same copies into the bundle — 81% of the TX
+  bundle. Removed: cells now carry specialty counts; `eligible_pairs` survives as a computed
+  diagnostic (engine_stats ABI unchanged). Serialize version 1 → 2, so old bundles are cleanly
+  rejected and replaced on the next save. Measured: bundles IN 174 → 63 MB, TX 398 → 79 MB;
+  RSS with both networks resident 1,586 → 1,172 MB; scores bit-identical; warm-disk rescore
+  3.5 s / 8.2 s. Two supporting fixes: `_save_disk_bundle` skipped an existing bundle directory,
+  stranding version-mismatched bundles forever — it now removes the stale dir before the atomic
+  rename (S6 gate H covers it); and `tests/conftest.py` redirects `_DISK_CACHE_DIR` to a
+  per-test temp dir, because every pytest run that scored a network leaked bundles and pool
+  pickles into the real `engine/cache/` (71 stale entries swept; cache 476 → 225 MB). S7b's
+  full Build/View split stays deferred behind its three triggers (first overlapping network
+  pair; suite > ~8 engines or ~2 GB resident; a surface needing ad-hoc geography < 2 s); O2
+  ships on the current per-network engine model. Suite stays 53; S6 gates A–H pass.
 
 ---
 
