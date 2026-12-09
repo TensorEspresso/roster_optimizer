@@ -1975,6 +1975,29 @@ function renderDocScoring() {
   };
   const TOYS = { 1: toySvg1, 2: toySvg2, 3: toySvg3, 4: toySvg4, 5: toySvg5, 6: toySvg6 };
   const toy = (n, cap) => TOYS[n]() + `<div class="doc-note">Toy example · ${cap}</div>`;
+  const pyVsCpp = () => {
+    let s = svgText(40, 34, 'THE SAME TEST, TWO WORLDS', TC.EYE);
+    s += svgCard(40, 50, 430, 190);
+    s += svgText(56, 74, 'PURE PYTHON LOOP', 'font-size:10.5px;font-weight:700;fill:#b45309;letter-spacing:0.06em');
+    ['1 · fetch the next float object', '2 · dispatch the multiply and add', '3 · allocate the result object',
+     '4 · adjust the reference counts'].forEach((txt, i) =>
+      s += svgText(56, 100 + i * 20, txt, 'font-size:10px;fill:#31423f'));
+    s += svgText(56, 190, 'the arithmetic is one step among six', 'font-size:9px;fill:#8fa3a0');
+    s += svgCard(500, 50, 420, 190, '#0e7a6f');
+    s += svgText(516, 74, 'COMPILED ENGINE LOOP', 'font-size:10.5px;font-weight:700;fill:#0e7a6f;letter-spacing:0.06em');
+    ['instructions straight from the CPU', 'doubles side by side, 8 bytes each',
+     'vector lanes do several pairs per pass', 'POPCNT counts 64 members at once'].forEach((txt, i) =>
+      s += svgText(516, 100 + i * 20, txt, 'font-size:10px;fill:#31423f'));
+    s += svgText(516, 190, 'the arithmetic is the whole step', 'font-size:9px;fill:#8fa3a0');
+    const MAXW = 420, PY = 1.72, EN = 21.92;
+    s += svgText(40, 268, 'pair-shaped tests per second, same machine', 'font-size:9.5px;fill:#5c6b6a');
+    s += `<rect x="40" y="278" width="${(MAXW * PY / EN).toFixed(1)}" height="14" rx="3" fill="#b45309"/>`;
+    s += svgText(40 + (MAXW * PY / EN) + 8, 289, `${PY} M/s · pure Python microbenchmark`, 'font-size:9.5px;font-weight:700;fill:#8a5a2b');
+    s += `<rect x="40" y="298" width="${MAXW}" height="14" rx="3" fill="#0e7a6f"/>`;
+    s += svgText(40 + MAXW + 8, 309, `${EN} M/s · engine, ${(EN / PY).toFixed(1)}× faster`, 'font-size:9.5px;font-weight:700;fill:#0e7a6f');
+    s += svgText(40, 336, 'Same test shape: dot product of cached unit vectors against the per-cell constant. Engine rate = 76.95M prune comparisons in the 3.51 s network 32 build (bench 2026-12-08). Python rate = microbenchmark on this Mac, 2026-12-08.', T_SUB);
+    return `<svg viewBox="0 0 960 346" role="img" aria-label="python vs compiled">${SVG_DEFS}${s}</svg>`;
+  };
   const provNote = `<div class="doc-note">Every figure on this tab uses one example: the toy network — three entities, three counties, 15 members — drawn with the same formulas the engine runs. Part B timing and bit-width figures are measured on real scopes (SE-Michigan, Michigan, national); each number says which scope it belongs to.</div>`;
 
   // ---- new figure: storage and freshness (step 5) ----
@@ -2040,6 +2063,8 @@ function renderDocScoring() {
   const partB = part('Part B · Why it is fast')
     + box('One compiled engine, one Python load', 'Show where the C++ starts and where the Python stops.',
           'Python reads SQLite once and hands the engine three arrays: the provider pool, the member table, and the radius table. From that point every loop is C++ inside libengine.dylib. The ctypes bridge carries one call. No Python runs per request. The pandas view build costs about 2.5 s on the national pool and sits outside the engine; the engine does not shrink it.', null)
+    + box('For Python people: why the compiled engine matters', 'Explain the interpreter cost and the compiled alternative in plain terms.',
+          'Python is good at reading files, calling APIs and drawing pages. It is slow at loops that repeat millions of times, because every step passes through the interpreter: fetch an object, dispatch the operation, allocate the result, adjust counts. The engine flips that. clang compiles the C++ source once into machine code for this CPU (-O3 -march=native). Python imports it like any module, and one call hands the arrays over. Inside the call there is no interpreter: the CPU runs the loops directly over doubles that sit side by side in memory. numpy runs compiled C loops under the hood, but each operation allocates temporary arrays, and the per-pair logic here (reach, masks, incremental deltas) does not fit one vectorized expression; the engine keeps that state in RAM across calls. The compile happens once at build time; every request reuses the loaded machine code.', pyVsCpp())
     + dsTable + benchTable
     + box('What the pruning buys', 'Show the pair-test counts before and after the optimizations.',
           'The amber bars are the pre-optimization analysis: haversine with trig per pair. The teal bars are the shipped engine: squared-chord gate, trig-free pair test, reach index. The ratio grows with the cell count because the pruning skips whole regions, not just pairs.', f5)
