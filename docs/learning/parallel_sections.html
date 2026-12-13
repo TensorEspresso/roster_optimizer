@@ -1,0 +1,1002 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>Three Parallel Sections — how the engine uses the CPU</title>
+<!-- __PARALLEL_SECTIONS__ -->
+<style>
+  /* Palette matches the app / engine tour (light theme, teal accent). */
+  :root {
+    --bg: #f4f7f6; --card: #ffffff; --border: #c3d2ce;
+    --ink: #31423f; --muted: #5c6b6a; --accent: #0e7a6f;
+    --w0: #0e7a6f; --w1: #d97b29; --w2: #7a5fb5; --w3: #3a6ea5;
+    --bad: #b3402e; --ok: #2e7d4f;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+  .shell { max-width: 1150px; margin: 0 auto; padding: 18px 20px 70px; }
+  header { border-bottom: 1px solid var(--border); padding-bottom: 10px; }
+  h1 { font-size: 23px; margin: 0 0 6px; }
+  .sub { color: var(--muted); font-size: 13px; margin: 2px 0; line-height: 1.5; }
+  .legend { display: flex; gap: 14px; flex-wrap: wrap; margin-top: 8px; font-size: 12px; color: var(--muted); }
+  .legend .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 5px; }
+  .tabs { display: flex; gap: 6px; flex-wrap: wrap; margin: 14px 0 4px; }
+  .tabs button { border: 1px solid var(--border); background: var(--card); color: var(--muted);
+                 border-radius: 999px; padding: 7px 14px; font-size: 13px; cursor: pointer; font-family: inherit; }
+  .tabs button.active { color: var(--ink); border-color: var(--accent); font-weight: 600;
+                        background: color-mix(in srgb, var(--accent) 12%, transparent); }
+  section[hidden] { display: none; }
+  h2 { font-size: 18px; margin: 14px 0 4px; }
+  .lede { font-size: 13.5px; line-height: 1.55; max-width: 960px; margin: 6px 0; }
+  .lref { font-size: 11px; color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  .card { border: 1px solid var(--border); border-radius: 12px; background: var(--card); padding: 13px 14px; margin: 12px 0; }
+  .controls { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 10px 0; }
+  .controls button { border: 1px solid var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent);
+                     color: var(--ink); border-radius: 8px; padding: 6px 13px; font-size: 13px; cursor: pointer; font-family: inherit; }
+  .controls button.toggle { border-color: var(--border); background: var(--card); color: var(--muted); }
+  .controls button.toggle.active { border-color: var(--accent); color: var(--ink); font-weight: 600;
+                     background: color-mix(in srgb, var(--accent) 12%, transparent); }
+  .controls select { border: 1px solid var(--border); border-radius: 8px; padding: 5px 8px; font-size: 12.5px; background: var(--card); color: var(--ink); }
+  .caption { min-height: 40px; font-size: 12.5px; line-height: 1.5; background: color-mix(in srgb, var(--accent) 6%, transparent);
+             border-left: 3px solid var(--accent); padding: 8px 11px; border-radius: 0 8px 8px 0; margin: 10px 0;
+             font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  .callouts { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 0; }
+  .callout { border: 1px solid var(--border); border-radius: 999px; padding: 5px 12px; font-size: 12px;
+             color: var(--muted); background: var(--card); }
+  .callout b { color: var(--ink); }
+  .stagegrid { display: grid; gap: 12px; }
+  .paneltitle { font-size: 11px; font-weight: 700; letter-spacing: .06em; color: var(--muted);
+                text-transform: uppercase; margin: 0 0 7px; }
+  /* workers */
+  .wcard { border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; margin: 6px 0; background: var(--card); }
+  .wcard .wname { font-size: 12px; font-weight: 700; display: flex; align-items: center; gap: 6px; }
+  .wcard .wname .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+  .wcard .wstat { font-size: 11px; color: var(--muted); margin-top: 3px; font-family: ui-monospace, Menlo, monospace; min-height: 15px; }
+  .bar { height: 6px; border-radius: 3px; background: color-mix(in srgb, var(--ink) 10%, white); overflow: hidden; margin-top: 5px; }
+  .bar > i { display: block; height: 100%; background: var(--accent); border-radius: 3px; }
+  .counterchip { font-family: ui-monospace, Menlo, monospace; font-size: 12px; border: 1px solid var(--border);
+                 border-radius: 8px; padding: 6px 9px; background: var(--card); margin: 6px 0; }
+  /* sim 1 */
+  #s1-stage { grid-template-columns: 1fr 250px; }
+  .cellgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(52px, 1fr)); gap: 5px; }
+  .cellchip { border: 1px solid var(--border); border-radius: 6px; padding: 3px 2px; text-align: center;
+              background: var(--card); min-height: 36px; }
+  .cellchip .cid { font-size: 9px; color: var(--muted); font-family: ui-monospace, Menlo, monospace; }
+  .cellchip .cr { font-size: 10.5px; font-weight: 700; }
+  .cellchip.claimed { border-width: 2px; }
+  .cellchip.done { background: color-mix(in srgb, var(--accent) 7%, white); }
+  .cellchip.summing { outline: 2px solid var(--accent); outline-offset: 1px;
+                      background: color-mix(in srgb, var(--accent) 16%, white); }
+  .s1legend { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 9px; font-size: 10.5px; color: var(--muted); }
+  .s1legend .sw { display: inline-block; width: 24px; height: 15px; border-radius: 4px; border: 1px solid var(--border);
+                  vertical-align: -3px; margin-right: 5px; background: var(--card); }
+  .s1legend .sw.claimed { border: 2px solid var(--w0); background: color-mix(in srgb, var(--w0) 10%, white); }
+  .s1legend .sw.done { background: color-mix(in srgb, var(--accent) 7%, white);
+                       box-shadow: inset 3px 0 0 var(--w0); }
+  .s1legend .sw.sum { outline: 2px solid var(--accent); background: color-mix(in srgb, var(--accent) 16%, white); }
+  .cellchip.c0 { border-color: var(--w0); background: color-mix(in srgb, var(--w0) 10%, white); }
+  .cellchip.c1 { border-color: var(--w1); background: color-mix(in srgb, var(--w1) 12%, white); }
+  .cellchip.c2 { border-color: var(--w2); background: color-mix(in srgb, var(--w2) 10%, white); }
+  .cellchip.wm0 { box-shadow: inset 3px 0 0 var(--w0); }
+  .cellchip.wm1 { box-shadow: inset 3px 0 0 var(--w1); }
+  .cellchip.wm2 { box-shadow: inset 3px 0 0 var(--w2); }
+  .sumlog { font-family: ui-monospace, Menlo, monospace; font-size: 11px; color: var(--muted);
+            min-height: 66px; line-height: 1.6; }
+  .sumlog .cur { color: var(--ink); font-weight: 700; }
+  .big { font-size: 26px; font-weight: 800; font-variant-numeric: tabular-nums; }
+  .bitrow { font-family: ui-monospace, Menlo, monospace; font-size: 12px; margin: 3px 0; }
+  .bitrow .blbl { display: block; font-size: 10px; color: var(--muted); margin-bottom: 3px; }
+  .bit { display: inline-block; width: 12px; height: 14px; border: 1px solid var(--border); border-radius: 3px;
+         margin-right: 1px; text-align: center; line-height: 13px; font-size: 8px; color: var(--muted); }
+  .bit.on { background: var(--accent); border-color: var(--accent); color: white; }
+  .bit.ghost { border-style: dashed; background: color-mix(in srgb, var(--accent) 18%, white); }
+  /* sim 2 */
+  #s2-stage { grid-template-columns: 1fr 320px; }
+  .countygrid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+  .county { border: 1px solid var(--border); border-radius: 10px; padding: 8px; background: var(--card); }
+  .county .cname { font-weight: 700; font-size: 12.5px; }
+  .county .cmeta { font-size: 10px; color: var(--muted); }
+  .county .specs { display: flex; gap: 4px; flex-wrap: wrap; margin: 5px 0; }
+  .specchip { font-size: 9.5px; border: 1px solid var(--border); border-radius: 999px; padding: 1px 6px;
+              color: var(--muted); font-family: ui-monospace, Menlo, monospace; }
+  .specchip.folded { border-color: var(--accent); color: var(--ink); background: color-mix(in srgb, var(--accent) 10%, transparent); }
+  .dots { display: flex; gap: 3px; flex-wrap: wrap; margin-top: 5px; }
+  .dot { width: 11px; height: 11px; border-radius: 3px; border: 1px solid var(--border);
+         background: color-mix(in srgb, var(--ink) 7%, white); }
+  .dot.f { border-color: var(--accent); }
+  .county.claimed { border-width: 2px; }
+  .county.k0 { border-color: var(--w0); } .county.k1 { border-color: var(--w1); } .county.k2 { border-color: var(--w2); }
+  .county.dimmed { opacity: .42; }
+  .county .done-badge { font-size: 10px; color: var(--ok); font-weight: 700; }
+  .cachetable { width: 100%; border-collapse: collapse; font-size: 10.5px; font-family: ui-monospace, Menlo, monospace; }
+  .cachetable th { text-align: left; color: var(--muted); font-weight: 600; border-bottom: 1px solid var(--border); padding: 3px 4px; }
+  .cachetable td { border-bottom: 1px solid color-mix(in srgb, var(--border) 50%, transparent); padding: 3px 4px; }
+  .cachewrap { max-height: 210px; overflow-y: auto; }
+  .gatebadge { display: inline-block; border: 1px solid var(--border); border-radius: 999px; padding: 3px 10px;
+               font-size: 11px; color: var(--muted); margin: 4px 4px 0 0; font-family: ui-monospace, Menlo, monospace; }
+  .gatebadge.on { border-color: var(--ok); color: var(--ok); background: color-mix(in srgb, var(--ok) 8%, transparent); }
+  .mininset { font-size: 11.5px; line-height: 1.6; }
+  .mininset .slot { display: inline-block; border: 2px solid var(--accent); border-radius: 8px; padding: 2px 9px;
+                    font-weight: 700; font-family: ui-monospace, Menlo, monospace; }
+  /* sim 3 */
+  #s3-stage { grid-template-columns: 250px 1fr 300px; }
+  .itemgrid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; }
+  .itemhead { font-size: 10px; color: var(--muted); text-align: center; font-weight: 700; padding: 2px; }
+  .itemcell { border: 1px solid var(--border); border-radius: 8px; padding: 5px 4px; text-align: center;
+              background: var(--card); min-height: 44px; }
+  .itemcell .in { font-size: 9px; color: var(--muted); font-family: ui-monospace, Menlo, monospace; }
+  .itemcell .pc { font-size: 11px; font-weight: 700; }
+  .itemcell.claimed { border-width: 2px; }
+  .itemcell.i0 { border-color: var(--w0); background: color-mix(in srgb, var(--w0) 9%, white); }
+  .itemcell.i1 { border-color: var(--w1); background: color-mix(in srgb, var(--w1) 11%, white); }
+  .itemcell.i2 { border-color: var(--w2); background: color-mix(in srgb, var(--w2) 9%, white); }
+  .lane { border: 1px solid var(--border); border-radius: 10px; padding: 7px 9px; margin: 6px 0; background: var(--card); }
+  .lane .lname { font-size: 11px; font-weight: 700; display: flex; gap: 6px; align-items: center; }
+  .lane .lname .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
+  .lane .ltags { font-size: 9.5px; color: var(--muted); font-family: ui-monospace, Menlo, monospace; margin: 2px 0 4px; }
+  .chiprow { display: flex; flex-wrap: wrap; gap: 4px; min-height: 20px; }
+  .keychip { font-size: 9px; border-radius: 4px; padding: 1px 5px; border: 1px solid;
+             font-family: ui-monospace, Menlo, monospace; white-space: nowrap; }
+  .keychip.e0 { border-color: var(--w0); color: var(--w0); background: color-mix(in srgb, var(--w0) 8%, white); }
+  .keychip.e1 { border-color: var(--w1); color: #a55a15; background: color-mix(in srgb, var(--w1) 10%, white); }
+  .keychip.e2 { border-color: var(--w2); color: var(--w2); background: color-mix(in srgb, var(--w2) 8%, white); }
+  .keychip.e3 { border-color: var(--w3); color: var(--w3); background: color-mix(in srgb, var(--w3) 8%, white); }
+  .statrow { display: flex; gap: 8px; flex-wrap: wrap; margin: 8px 0 0; }
+  .stat { border: 1px solid var(--border); border-radius: 8px; padding: 5px 10px; background: var(--card);
+          font-size: 11px; color: var(--muted); }
+  .stat b { display: block; font-size: 15px; color: var(--ink); font-variant-numeric: tabular-nums; }
+  .indexrow { font-family: ui-monospace, Menlo, monospace; font-size: 10.5px; margin: 4px 0; line-height: 1.7; }
+  .indexrow .k { color: var(--ink); font-weight: 700; }
+  .indexrow .p { color: var(--muted); }
+  .vecwrap { display: flex; justify-content: center; }
+  footer { border-top: 1px solid var(--border); margin-top: 26px; padding-top: 12px;
+           font-size: 11.5px; color: var(--muted); line-height: 1.6; }
+  #errbanner { position: fixed; top: 0; left: 0; right: 0; background: var(--bad); color: white;
+               font: 12px ui-monospace, Menlo, monospace; padding: 6px 12px; display: none; z-index: 99; }
+  @media (max-width: 980px) {
+    #s1-stage, #s2-stage, #s3-stage { grid-template-columns: 1fr; }
+    .countygrid { grid-template-columns: repeat(2, 1fr); }
+  }
+</style>
+</head>
+<body>
+<div id="errbanner"></div>
+<div class="shell">
+  <header>
+    <h1>How the engine uses the CPU — three parallel sections</h1>
+    <p class="sub">
+      Every parallel section in <span class="lref">engine/native/engine.cpp</span> follows one contract:
+      the output stays <b>bit-identical to the serial code</b>. The tests pin this.
+      Diagrams show 3 workers for readability — the engine spawns
+      <span class="lref">hardware_concurrency()</span> (12 on this MacBook).
+    </p>
+    <div class="legend">
+      <span><span class="dot" style="background:var(--w0)"></span>W0 · main worker</span>
+      <span><span class="dot" style="background:var(--w1)"></span>W1</span>
+      <span><span class="dot" style="background:var(--w2)"></span>W2</span>
+      <span style="color:var(--muted)">Workers pull work from one shared atomic counter — no fixed assignment.</span>
+    </div>
+  </header>
+
+  <nav class="tabs">
+    <button data-sec="s1" class="active">1 · Coverage scoring</button>
+    <button data-sec="s2">2 · Per-county m1n updates</button>
+    <button data-sec="s3">3 · Reach-index build (S9)</button>
+  </nav>
+
+  <!-- ============ SECTION 1 ============ -->
+  <section id="s1">
+    <h2>1 · Coverage scoring — <span class="lref">score_with_extra()</span> <span class="lref">engine.cpp:376</span></h2>
+    <p class="lede">
+      The score is the mean of per-cell coverage ratios. Each cell is one (county × specialty) threshold.
+      Counties partition the members, and every specialty cell of a county reads the same county member
+      array — the mask behind each cell is county-local, bit <i>i</i> = the county's <i>i</i>-th member —
+      but each cell writes only its own slot of <span class="lref">ratios[]</span>, so cells are independent
+      work even inside one county. Workers pull cells from one atomic counter, and the final sum stays
+      sequential in cell order. That fixed addition order is what keeps the result bit-identical —
+      floating-point addition is not associative.
+    </p>
+    <div class="controls">
+      <button id="s1-play">▶ Play</button>
+      <button id="s1-step">⏭ Step</button>
+      <button id="s1-reset">↺ Reset</button>
+      <select id="s1-speed"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select>
+      <button class="toggle active" id="s1-mode-p">96 cells → parallel</button>
+      <button class="toggle" id="s1-mode-s">48 cells → serial</button>
+    </div>
+    <div class="stagegrid" id="s1-stage">
+      <div>
+        <div class="card">
+          <p class="paneltitle">Cells — one chip per (county × specialty); mask bits are county-local</p>
+          <div class="cellgrid" id="s1-grid"></div>
+          <div class="s1legend">
+            <span><span class="sw"></span>idle — not claimed</span>
+            <span><span class="sw claimed"></span>claimed by a worker</span>
+            <span><span class="sw done"></span>computed — ratios[c] written · left bar = worker</span>
+            <span><span class="sw sum"></span>being added to Σ, in cell order</span>
+          </div>
+        </div>
+        <div class="card">
+          <p class="paneltitle">Final sum — sequential, cell order (parallel mode only)</p>
+          <div class="sumlog" id="s1-sumlog"></div>
+          <div id="s1-score"></div>
+        </div>
+      </div>
+      <div>
+        <div class="card">
+          <p class="paneltitle">Work queue</p>
+          <div class="counterchip" id="s1-counter"></div>
+          <div class="counterchip" id="s1-phase"></div>
+          <div id="s1-workers"></div>
+        </div>
+        <div class="card">
+          <p class="paneltitle">Inside one cell — covered = popcount(union | candidate)</p>
+          <div class="bitrow" id="s1-bits-u"></div>
+          <div class="bitrow" id="s1-bits-c"></div>
+          <div class="bitrow" id="s1-bits-o"></div>
+          <p class="sub" style="font-size:11px" id="s1-bitnote"></p>
+        </div>
+      </div>
+    </div>
+    <div class="caption" id="s1-caption"></div>
+    <div class="callouts">
+      <span class="callout"><b>Counties partition members</b> — same-county cells share the array read-only</span>
+      <span class="callout"><b>One writer per slot</b> — ratios[c] needs no lock</span>
+      <span class="callout"><b>Fixed FP sum order</b> — bit-identical to serial</span>
+      <span class="callout"><b>EvictGate</b> — cache eviction paused while workers run</span>
+      <span class="callout"><b>&lt; 96 cells</b> — serial path, threads would cost more than the work</span>
+    </div>
+  </section>
+
+  <!-- ============ SECTION 2 ============ -->
+  <section id="s2" hidden>
+    <h2>2 · Per-county m1n updates — <span class="lref">engine_add() / recompute_m1n()</span> <span class="lref">engine.cpp:519, 1245</span></h2>
+    <p class="lede">
+      <span class="lref">m1n[member][specialty]</span> is the member's minimum distance to a roster provider
+      of that specialty. Counties hold disjoint member sets, so per-county updates run in parallel: each worker
+      claims a county, pulls cached distance arrays from <span class="lref">dist_for()</span>, and folds
+      <span class="lref">min()</span> into that county's slots only. Min is order-independent, so fold order
+      never changes the result. The gate: parallel only when <span class="lref">county_count ≥ 4</span>.
+    </p>
+    <div class="controls">
+      <button id="s2-play">▶ Play</button>
+      <button id="s2-step">⏭ Step</button>
+      <button id="s2-reset">↺ Reset</button>
+      <select id="s2-speed"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select>
+      <button class="toggle active" id="s2-mode-a">add E-17 → incremental</button>
+      <button class="toggle" id="s2-mode-f">full recompute</button>
+    </div>
+    <div class="stagegrid" id="s2-stage">
+      <div>
+        <div class="card">
+          <p class="paneltitle">Counties — dots are m1n member slots; a slot belongs to exactly one county</p>
+          <div class="countygrid" id="s2-counties"></div>
+        </div>
+        <div class="card">
+          <p class="paneltitle">Why order never matters — min folds into one slot</p>
+          <div class="mininset">
+            <span class="slot" id="s2-slot">—</span>&nbsp;member slot, specialty PCP<br>
+            E-01 folds <b>9.4 mi</b> → slot = 9.4&nbsp;&nbsp;·&nbsp;&nbsp;E-17 folds <b>6.9 mi</b> → slot = 6.9<br>
+            Reverse the order → slot = <b>6.9</b> either way. <span class="lref">min(a, b) = min(b, a)</span> ⇒ any worker, any order, same bits.
+          </div>
+        </div>
+      </div>
+      <div>
+        <div class="card">
+          <p class="paneltitle">Work queue + gates</p>
+          <div class="counterchip" id="s2-counter"></div>
+          <span class="gatebadge" id="s2-gate">county_count ≥ 4 → parallel</span>
+          <span class="gatebadge" id="s2-evict">EvictGate: eviction OFF</span>
+          <div id="s2-workers"></div>
+        </div>
+        <div class="card">
+          <p class="paneltitle">dist cache — per (entity, county, specialty)</p>
+          <div class="counterchip" id="s2-cachestats"></div>
+          <div class="cachewrap"><table class="cachetable" id="s2-cachetable">
+            <thead><tr><th>key</th><th>size</th><th>status</th></tr></thead>
+            <tbody></tbody>
+          </table></div>
+          <p class="sub" style="font-size:10.5px">uint16 miles per member, clamped at the county radius.
+          The cache survives roster changes — a later removal reads these arrays instead of recomputing (S4).</p>
+        </div>
+      </div>
+    </div>
+    <div class="caption" id="s2-caption"></div>
+    <div class="callouts">
+      <span class="callout"><b>Disjoint member sets</b> — workers never share an m1n slot</span>
+      <span class="callout"><b>min is order-independent</b> — fold order cannot change bits</span>
+      <span class="callout"><b>dist_for computed once</b> — cached, quantized uint16</span>
+      <span class="callout"><b>EvictGate</b> — cached pointers stay valid until join</span>
+      <span class="callout"><b>Scoped recompute</b> — unaffected slots keep exact values</span>
+    </div>
+  </section>
+
+  <!-- ============ SECTION 3 ============ -->
+  <section id="s3" hidden>
+    <h2>3 · Reach-index build (S9) — <span class="lref">engine_build()</span> <span class="lref">engine.cpp:1146</span></h2>
+    <p class="lede">
+      At build time the engine maps every (county, specialty, entity) to the providers whose metric ball can
+      touch that county — the reach index. Work items are (entity, specialty) provider ranges. Each item writes
+      <b>only</b> reach keys carrying its own (entity, specialty) tag, so no two threads ever write the same key:
+      threads fill private buffers and merge lock-free. The keep/prune test is a dot product on unit vectors —
+      no per-pair haversine.
+    </p>
+    <div class="controls">
+      <button id="s3-play">▶ Play</button>
+      <button id="s3-step">⏭ Step</button>
+      <button id="s3-reset">↺ Reset</button>
+      <select id="s3-speed"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select>
+    </div>
+    <div class="stagegrid" id="s3-stage">
+      <div>
+        <div class="card">
+          <p class="paneltitle">Work items — (entity × specialty) provider ranges</p>
+          <div class="itemgrid" id="s3-items"></div>
+        </div>
+        <div class="card">
+          <p class="paneltitle">The prune test — one dot product</p>
+          <div class="vecwrap"><svg id="s3-vec" width="260" height="150" viewBox="0 0 260 150"></svg></div>
+          <div class="counterchip" id="s3-dotread" style="font-size:11px"></div>
+        </div>
+      </div>
+      <div>
+        <div class="card">
+          <p class="paneltitle">Thread-local buffers — lock-free appends, tags never collide</p>
+          <div id="s3-lanes"></div>
+        </div>
+        <div class="card" id="s3-mergecard" style="display:none">
+          <p class="paneltitle">Merge — concatenate buffers 0, 1, 2 into reach_index</p>
+          <div id="s3-index"></div>
+          <p class="sub" style="font-size:10.5px">One item owns its whole (entity, specialty) range, so a key's
+          providers stay in provider order inside the list. Merge order is fixed (thread 0, 1, 2) ⇒ deterministic output.</p>
+        </div>
+        <div class="statrow">
+          <span class="stat"><b id="s3-keeps">0</b>sampled keeps</span>
+          <span class="stat"><b id="s3-prunes">0</b>sampled prunes</span>
+          <span class="stat"><b>3.84 → 3.31 s</b>Michigan build, serial → S9 parallel</span>
+        </div>
+      </div>
+      <div>
+        <div class="card">
+          <p class="paneltitle">Measured (bench 2026-12-08, MI network)</p>
+          <p class="sub" style="font-size:11.5px; line-height:1.6">
+            reach_prunes <b>69,388,809</b> — providers the bound discards at build time.<br>
+            build <b>3.57 s</b> over 837,621 providers · 53,839 members.<br>
+            At score time the index removes whole member loops: mask lookups touch
+            only providers that can reach the county.
+          </p>
+        </div>
+        <div class="card">
+          <p class="paneltitle">Why no locks are needed</p>
+          <p class="sub" style="font-size:11.5px; line-height:1.6">
+            A reach key is <span class="lref">(county, spec, entity)</span>. One work item owns one
+            (entity, specialty) range, so a key can only ever be written by the thread that claimed that item.
+            Private buffers per thread; merge is a plain concatenation in thread order.
+          </p>
+        </div>
+      </div>
+    </div>
+    <div class="caption" id="s3-caption"></div>
+    <div class="callouts">
+      <span class="callout"><b>Work partition = key partition</b> — threads never share a key</span>
+      <span class="callout"><b>Per-thread buffers</b> — appends need no lock</span>
+      <span class="callout"><b>Provider order kept</b> — one item owns the whole range</span>
+      <span class="callout"><b>Deterministic merge</b> — thread 0, 1, 2, always</span>
+    </div>
+  </section>
+
+  <footer>
+    Source: <span class="lref">engine/native/engine.cpp</span> @ 9191859 ·
+    benchmarks: <span class="lref">engine/bench/baseline_2026-12-08.txt</span> ·
+    diagrams are illustrative — member counts, distances and schedules are synthetic; the mechanics
+    (atomic work counter, disjoint slots, sequential sum, lock-free merge) match the engine.
+  </footer>
+</div>
+
+<script>
+"use strict";
+window.__errs = [];
+window.onerror = function (m) { window.__errs.push(String(m));
+  const b = document.getElementById('errbanner');
+  b.style.display = 'block'; b.textContent = 'JS error: ' + m; };
+
+const $ = (s, r) => (r || document).querySelector(s);
+const $$ = (s, r) => Array.from((r || document).querySelectorAll(s));
+function rng(seed) { let s = seed >>> 0; return () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; }; }
+function fmt(n) { return n.toLocaleString('en-US'); }
+function hash(str) { let h = 2166136261; for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); } return h >>> 0; }
+const WCOLOR = ['var(--w0)', 'var(--w1)', 'var(--w2)'];
+
+/* ---------------- shared simulation driver ---------------- */
+class Driver {
+  constructor(sim) {
+    this.sim = sim; this.timer = null; this.speed = 1; this.tickMs = 240;
+    this.playBtn = null;
+  }
+  wire(ids) {
+    this.playBtn = $('#' + ids.play);
+    $('#' + ids.play).onclick = () => this.toggle();
+    $('#' + ids.step).onclick = () => { this.pause(); this.sim.step(); };
+    $('#' + ids.reset).onclick = () => { this.pause(); this.sim.reset(); };
+    $('#' + ids.speed).onchange = (e) => this.setSpeed(parseFloat(e.target.value));
+    this.sim.updateBtn = () => { if (this.playBtn) this.playBtn.textContent = this.timer ? '⏸ Pause' : '▶ Play'; };
+    this.sim.reset();
+  }
+  toggle() { this.timer ? this.pause() : this.play(); }
+  play() {
+    if (this.timer) return;
+    this.timer = setInterval(() => { if (!this.sim.step()) this.pause(); }, this.tickMs / this.speed);
+    this.sim.updateBtn();
+  }
+  pause() { clearInterval(this.timer); this.timer = null; this.sim.updateBtn(); }
+  setSpeed(s) { this.speed = s; if (this.timer) { clearInterval(this.timer);
+    this.timer = setInterval(() => { if (!this.sim.step()) this.pause(); }, this.tickMs / s); } }
+}
+
+/* ================= SIM 1 — coverage scoring ================= */
+const S1_COUNTIES = ['Wayne','Oakland','Macomb','Kent','Ingham','Washtenaw','Genesee','Kalamazoo','Muskegon','Berrien','Calhoun','Jackson'];
+const S1_SPECS = ['PCP','Cardio','Peds','Psych','OB'];
+
+const sim1 = {
+  mode: 'p', cells: [], workers: [], counter: 0, phase: 'claim',
+  sumIdx: 0, sum: 0, score: null, sumMark: -1, log: [], r: null, done: false,
+
+  reset() {
+    this.r = rng(this.mode === 'p' ? 42 : 7);
+    const n = this.mode === 'p' ? 96 : 48;
+    this.cells = [];
+    for (let i = 0; i < n; i++) {
+      const members = 400 + Math.floor(this.r() * 4600);
+      const cov = Math.min(members, Math.floor(members * (0.25 + 0.6 * this.r())) + Math.floor(members * 0.06 * this.r()));
+      this.cells.push({ id: i, county: S1_COUNTIES[i % S1_COUNTIES.length],
+        spec: S1_SPECS[(i * 3 + 1) % S1_SPECS.length], members, cov,
+        ratio: cov / members, state: 'idle', worker: -1, rem: 0 });
+    }
+    this.counter = 0; this.phase = 'claim'; this.sumIdx = 0; this.sum = 0;
+    this.score = null; this.sumMark = -1; this.log = []; this.done = false; this.sumCap = null;
+    this.workers = this.mode === 'p'
+      ? [0, 1, 2].map(i => ({ id: i, cur: -1, doneCount: 0 }))
+      : [{ id: 0, cur: -1, doneCount: 0, serial: true }];
+    this.render();
+  },
+
+  step() {
+    if (this.done) return false;
+    if (this.mode === 's') {
+      if (this.sumIdx < this.cells.length) {
+        const c = this.cells[this.sumIdx];
+        c.state = 'done';
+        this.sum += c.ratio;
+        this.log.push('sum += ' + c.cov + '/' + c.members + '   // cell #' + c.id);
+        this.sumIdx++;
+        if (this.sumIdx === this.cells.length) {
+          this.score = this.sum / this.cells.length * 100;
+          this.done = true; this.phase = 'done';
+        }
+      }
+      this.render(); return !this.done;
+    }
+    if (this.phase === 'claim') {
+      for (const w of this.workers) {
+        if (w.cur < 0 && this.counter < this.cells.length) {
+          const idx = this.counter++;
+          const c = this.cells[idx];
+          c.state = 'claimed'; c.worker = w.id;
+          c.rem = 2 + Math.floor(this.r() * 3);
+          w.cur = idx;
+        }
+      }
+      for (const w of this.workers) {
+        if (w.cur >= 0) {
+          const c = this.cells[w.cur];
+          c.rem--;
+          if (c.rem <= 0) { c.state = 'done'; w.doneCount++; w.cur = -1; }
+        }
+      }
+      if (this.cells.every(c => c.state === 'done')) { this.phase = 'sum'; this.sumIdx = 0; }
+    } else if (this.phase === 'sum') {
+      if (this.sumMark >= 0) this.cells[this.sumMark].state = 'done';
+      if (this.sumIdx < this.cells.length) {
+        const c = this.cells[this.sumIdx];
+        this.sumMark = this.sumIdx;
+        c.state = 'summing';
+        this.sum += c.ratio;
+        this.log.push('sum += ratios[' + this.sumIdx + '] = ' + c.ratio.toFixed(4));
+        this.sumCap = 'sum += ratios[' + this.sumIdx + '] = ' + c.ratio.toFixed(4) +
+          ' — outlined slot ' + this.sumIdx + ' is read and added now. Slots were all written in phase 1; the read order is fixed (cell order), so the FP addition order matches serial.';
+        this.sumIdx++;
+        if (this.sumIdx === this.cells.length) {
+          this.score = this.sum / this.cells.length * 100;
+          this.cells[this.cells.length - 1].state = 'done';
+          this.sumMark = -1;
+          this.done = true; this.phase = 'done';
+        }
+      }
+    }
+    this.render(); return !this.done;
+  },
+
+  caption() {
+    if (this.sumCap) { const t = this.sumCap; this.sumCap = null; return t; }
+    if (this.mode === 's') {
+      return this.done
+        ? 'serial path done: compute and sum fused in one loop, one core. 48 cells < 96 → no threads spawned. Score = ' + this.score.toFixed(2) + '.'
+        : 'cell_count = 48 < 96 → serial path: spawning threads would cost more than the work. The main thread computes each ratio and adds it to the sum in one pass — no ratios[] array, no join.';
+    }
+    if (this.phase === 'claim') return 'Workers pull cells from one atomic counter — next.fetch_add(1). One work item and one output slot per cell: cells of different counties hold disjoint member sets; cells of one county share the member array read-only and never share a write.';
+    if (this.phase === 'sum') return 'Every ratios[] slot is written. The sum now runs on one thread, in cell order — the same floating-point addition order as the serial loop ⇒ bit-identical score.';
+    return 'score = Σ ratios ÷ cell_count × 100 = ' + this.score.toFixed(2) + '. Identical bits to the serial path — the parallel sections only changed who computes what, never the order of the sum.';
+  },
+
+  render() {
+    const grid = $('#s1-grid');
+    if (grid.children.length !== this.cells.length) {
+      grid.innerHTML = '';
+      for (const c of this.cells) {
+        const d = document.createElement('div');
+        d.className = 'cellchip'; d.title = c.county + ' · ' + c.spec;
+        d.innerHTML = '<div class="cid">#' + c.id + '</div><div class="cr"></div>';
+        grid.appendChild(d);
+      }
+    }
+    this.cells.forEach((c, i) => {
+      const el = grid.children[i];
+      el.className = 'cellchip' +
+        (c.state === 'claimed' ? ' claimed c' + c.worker : '') +
+        (c.state === 'done' ? ' done' : '') +
+        (c.state === 'summing' ? ' summing' : '') +
+        ((c.state === 'done' || c.state === 'summing') ? ' wm' + c.worker : '');
+      el.children[1].textContent = (c.state === 'done' || c.state === 'summing') ? (c.ratio * 100).toFixed(0) + '%' : '';
+    });
+    const n = this.cells.length;
+    $('#s1-counter').innerHTML = this.mode === 'p'
+      ? 'std::atomic&lt;int&gt; next<br>next = <b>' + this.counter + '</b> / ' + n + '<br><span style="color:var(--muted)">fetch_add(1) → pulls cell #' + Math.min(this.counter, n - 1) + '</span>'
+      : 'no counter — one thread<br>cells processed in order<br><b>' + this.sumIdx + '</b> / ' + n;
+    $('#s1-phase').innerHTML = this.mode === 's'
+      ? 'phase: single pass — compute + sum fused on one core'
+      : this.phase === 'claim' ? 'phase 1 · claim — parallel compute of ratios[]'
+      : this.phase === 'sum' ? 'phase 2 · sum — sequential add in cell order'
+      : 'done — score stored';
+    const wwrap = $('#s1-workers'); wwrap.innerHTML = '';
+    for (const w of this.workers) {
+      const cur = w.cur >= 0 ? this.cells[w.cur] : null;
+      const d = document.createElement('div'); d.className = 'wcard';
+      d.innerHTML = '<div class="wname"><span class="dot" style="background:' + WCOLOR[w.id] + '"></span>' +
+        (w.serial ? 'main thread' : 'W' + w.id) + '</div>' +
+        '<div class="wstat">' + (cur ? 'cell #' + cur.id + ' · ' + cur.rem + ' tick' + (cur.rem > 1 ? 's' : '') + ' left' : 'idle') + '</div>' +
+        '<div class="bar"><i style="width:' + (w.doneCount / n * 100) + '%;background:' + WCOLOR[w.id] + '"></i></div>' +
+        '<div class="wstat">done ' + w.doneCount + ' / ' + n + '</div>';
+      wwrap.appendChild(d);
+    }
+    const log = $('#s1-sumlog');
+    const lines = this.log.slice(-4);
+    log.innerHTML = lines.map((l, i) => '<div class="' + (i === lines.length - 1 ? 'cur' : '') + '">' + l + '</div>').join('');
+    $('#s1-score').innerHTML = this.score !== null
+      ? '<div class="big">' + this.score.toFixed(2) + '</div><div class="sub" style="font-size:11px">score = Σ ÷ ' + n + ' × 100</div>'
+      : '<div class="sub" style="font-size:11px">Σ = ' + this.sum.toFixed(4) + '</div>';
+    $('#s1-caption').textContent = this.caption();
+  },
+
+  renderBits() {
+    const u = [1,1,0,1,0,0,0,1,1,0,1,0,0,1,0,1];
+    const c = [0,0,1,0,1,1,0,0,0,1,0,1,1,0,1,0];
+    const mk = (arr, cls) => arr.map(b => '<span class="bit ' + (b ? 'on' : '') + ' ' + (cls || '') + '">' + b + '</span>').join('');
+    $('#s1-bits-u').innerHTML = '<span class="blbl">union</span>' + mk(u);
+    $('#s1-bits-c').innerHTML = '<span class="blbl">candidate</span>' + mk(c);
+    $('#s1-bits-o').innerHTML = '<span class="blbl">OR → covered</span>' + mk(u.map((b, i) => b | c[i]), 'ghost');
+    const pc = u.filter((b, i) => b | c[i]).length;
+    $('#s1-bitnote').textContent = 'popcount(OR) = ' + pc + ' of 16 shown — real words hold 64 members, one POPCNT instruction each. The engine folds the candidate as gain = popcount(cand & ~union) and adds it to the roster count — same number.';
+  }
+};
+
+/* ================= SIM 2 — per-county m1n ================= */
+const S2_COUNTIES = [
+  { name: 'Wayne', members: 42100, specs: ['PCP','Cardio','Peds'] },
+  { name: 'Oakland', members: 38200, specs: ['PCP','Cardio'] },
+  { name: 'Macomb', members: 26400, specs: ['PCP'] },
+  { name: 'Kent', members: 20900, specs: ['Cardio','Peds'] },
+  { name: 'Ingham', members: 14300, specs: ['PCP','Peds'] },
+  { name: 'Washtenaw', members: 12100, specs: ['Cardio'] },
+  { name: 'Genesee', members: 11400, specs: ['Cardio'] },
+  { name: 'Kalamazoo', members: 9200, specs: ['PCP','Peds'] },
+];
+const S2_ENTITIES = { a: ['E-17'], f: ['E-01', 'E-17'] };
+const S2_ROSTER_SPECS = { a: ['PCP','Peds'], f: ['PCP','Cardio','Peds'] };
+
+const sim2 = {
+  mode: 'a', counties: [], workers: [], counter: 0, phase: 'claim', done: false,
+  misses: 0, bytes: 0, cacheRows: [], r: null,
+
+  reset() {
+    this.r = rng(this.mode === 'a' ? 17 : 31);
+    const rosterSpecs = S2_ROSTER_SPECS[this.mode];
+    const ents = S2_ENTITIES[this.mode];
+    this.counties = S2_COUNTIES.map((c, i) => {
+      const served = c.specs.filter(s => rosterSpecs.includes(s));
+      const touched = this.mode === 'f' ? true : served.length > 0;
+      return {
+        i, name: c.name, members: c.members, specs: c.specs, served, touched,
+        state: 'idle', worker: -1, events: [], doneCount: 0,
+        dots: Array.from({ length: 12 }, (_, k) => ({ spec: c.specs[k % c.specs.length], val: null })),
+      };
+    });
+    // build event queues: per (entity, served spec): miss + fold
+    for (const c of this.counties) {
+      if (!c.touched) continue;
+      for (const s of c.served) for (const e of ents) {
+        c.events.push({ type: 'miss', ent: e, spec: s });
+        c.events.push({ type: 'fold', ent: e, spec: s });
+      }
+    }
+    this.counter = 0; this.phase = 'claim'; this.done = false;
+    this.misses = 0; this.bytes = 0; this.cacheRows = [];
+    this.touchedCount = this.counties.filter(c => c.touched).length;
+    this.workers = [0, 1, 2].map(i => ({ id: i, cur: -1, doneCount: 0 }));
+    this.render();
+  },
+
+  miles(county, spec, ent) {
+    const base = 1.5 + (hash(county + spec) % 300) / 10;
+    return base + (hash(ent + county) % 80) / 10;
+  },
+
+  step() {
+    if (this.done) return false;
+    if (this.phase === 'claim') {
+      let assigned = false;
+      for (const w of this.workers) {
+        if (w.cur < 0 && this.counter < this.counties.length) {
+          const idx = this.counter++;
+          const c = this.counties[idx];
+          if (!c.touched) { w.cur = -1; continue; } // skipped, not claimed
+          c.state = 'claimed'; c.worker = w.id; w.cur = idx;
+        }
+      }
+      // progress: pop one event per tick per busy worker
+      for (const w of this.workers) {
+        if (w.cur < 0) continue;
+        const c = this.counties[w.cur];
+        if (c.events.length === 0) { c.state = 'done'; w.doneCount++; w.cur = -1; continue; }
+        const ev = c.events.shift();
+        if (ev.type === 'miss') {
+          this.misses++;
+          const kb = Math.round(c.members * 2 / 1024);
+          this.bytes += c.members * 2;
+          this.cacheRows.push({ key: ev.ent + ' · ' + c.name + ' · ' + ev.spec, kb });
+          this.captionNow = 'dist_for(' + ev.ent + ', ' + c.name + ', ' + ev.spec + '): cache MISS → min-haversine over reach-list providers × ' +
+            fmt(c.members) + ' members, once. Stored as uint16 miles (' + kb + ' KB).';
+        } else {
+          const v = this.miles(c.name, ev.spec, ev.ent);
+          for (const d of c.dots) if (d.spec === ev.spec && (d.val === null || v < d.val)) d.val = v;
+          this.captionNow = 'fold: m1n[member][' + ev.spec + '] = min(current, d) for ' + c.name +
+            "'s " + fmt(c.members) + ' slots — no other worker can reach them (disjoint member sets).';
+        }
+      }
+      const active = this.counties.filter(c => c.touched);
+      if (active.every(c => c.state === 'done') && this.workers.every(w => w.cur < 0)) {
+        this.phase = 'done'; this.done = true;
+      }
+    }
+    this.render(); return !this.done;
+  },
+
+  caption() {
+    if (this.captionNow) { const c = this.captionNow; this.captionNow = null; return c; }
+    if (this.phase === 'claim') {
+      return this.mode === 'a'
+        ? 'engine_add(E-17): only counties carrying a PCP or Peds cell are touched — Washtenaw and Genesee stay dimmed and keep their exact m1n values (S4 scoped recompute).'
+        : 'full recompute: every county is touched. Workers pull counties from the atomic counter — county_count = 8 ≥ 4, so the parallel path runs.';
+    }
+    return 'join done → EvictGate resumes eviction, county thresholds refresh. The result equals the serial recompute bit-for-bit: disjoint slots + order-independent min.';
+  },
+
+  render() {
+    const wrap = $('#s2-counties');
+    if (wrap.children.length !== this.counties.length) {
+      wrap.innerHTML = '';
+      for (const c of this.counties) {
+        const d = document.createElement('div'); d.className = 'county';
+        d.innerHTML = '<div class="cname">' + c.name + ' <span class="done-badge"></span></div>' +
+          '<div class="cmeta">' + fmt(c.members) + ' members</div>' +
+          '<div class="specs"></div><div class="dots"></div>';
+        wrap.appendChild(d);
+      }
+    }
+    this.counties.forEach((c, i) => {
+      const el = wrap.children[i];
+      el.className = 'county' +
+        (c.touched ? '' : ' dimmed') +
+        (c.state === 'claimed' ? ' claimed k' + c.worker : '');
+      const sp = el.querySelector('.specs');
+      sp.innerHTML = c.specs.map(s => {
+        const served = c.served.includes(s);
+        const folded = served && c.dots.some(d => d.spec === s && d.val !== null);
+        const minv = folded ? Math.min(...c.dots.filter(d => d.spec === s && d.val !== null).map(d => d.val)) : null;
+        return '<span class="specchip' + (folded ? ' folded' : '') + '">' + s +
+          (minv !== null ? ' ' + minv.toFixed(1) + ' mi' : '') + '</span>';
+      }).join('');
+      const dots = el.querySelector('.dots');
+      dots.innerHTML = c.dots.map(d => {
+        const f = d.val !== null;
+        return '<span class="dot' + (f ? ' f' : '') + '" title="' + c.name + ' slot · ' + d.spec + ': ' +
+          (f ? d.val.toFixed(1) + ' mi' : 'placeholder (kept exact if out of scope)') +
+          '" style="' + (f ? 'background:color-mix(in srgb, var(--accent) ' + Math.round(30 + 60 * (1 - Math.min(d.val, 30) / 30)) + '%, white)' : '') + '"></span>';
+      }).join('');
+      el.querySelector('.done-badge').textContent = c.state === 'done' ? '✓' : '';
+    });
+    $('#s2-counter').innerHTML = 'next = <b>' + this.counter + '</b> / ' + this.counties.length +
+      '<br><span style="color:var(--muted)">untouched counties are skipped, not claimed</span>';
+    const wwrap = $('#s2-workers'); wwrap.innerHTML = '';
+    for (const w of this.workers) {
+      const cur = w.cur >= 0 ? this.counties[w.cur] : null;
+      const d = document.createElement('div'); d.className = 'wcard';
+      d.innerHTML = '<div class="wname"><span class="dot" style="background:' + WCOLOR[w.id] + '"></span>W' + w.id + '</div>' +
+        '<div class="wstat">' + (cur ? 'county ' + cur.name + ' · ' + cur.events.length + ' event' + (cur.events.length === 1 ? '' : 's') + ' left' : 'idle') + '</div>' +
+        '<div class="bar"><i style="width:' + (w.doneCount / this.touchedCount * 100) + '%;background:' + WCOLOR[w.id] + '"></i></div>';
+      wwrap.appendChild(d);
+    }
+    $('#s2-evict').className = 'gatebadge' + (this.phase === 'claim' && !this.done ? ' on' : '');
+    $('#s2-cachestats').innerHTML = 'misses <b>' + this.misses + '</b> · hits 0 · ' + fmt(Math.round(this.bytes / 1024)) + ' KB resident';
+    const tb = $('#s2-cachetable tbody');
+    tb.innerHTML = this.cacheRows.map(r => '<tr><td>' + r.key + '</td><td>' + r.kb + ' KB</td><td style="color:var(--ok)">computed → cached</td></tr>').join('');
+    $('#s2-caption').textContent = this.caption();
+  }
+};
+
+/* ================= SIM 3 — reach index build ================= */
+const S3_ENTS = ['E-01', 'E-02', 'E-03', 'E-04'];
+const S3_SPECS = ['PCP', 'Cardio', 'Peds'];
+const S3_CWS = { // counties_with_specialty
+  PCP: ['Wayne', 'Oakland', 'Macomb', 'Ingham', 'Kalamazoo'],
+  Cardio: ['Wayne', 'Oakland', 'Kent', 'Washtenaw', 'Genesee', 'Kalamazoo'],
+  Peds: ['Wayne', 'Kent', 'Ingham', 'Kalamazoo'],
+};
+
+const sim3 = {
+  items: [], workers: [], counter: 0, phase: 'claim', done: false,
+  keeps: [], prunes: 0, r: null, mergeIdx: 0, groups: [],
+
+  reset() {
+    this.r = rng(9);
+    this.items = [];
+    for (let e = 0; e < S3_ENTS.length; e++) for (let s = 0; s < S3_SPECS.length; s++) {
+      const ent = S3_ENTS[e], spec = S3_SPECS[s];
+      const nProv = 600 + Math.floor(this.r() * 3600);
+      const events = [];
+      for (let k = 0; k < 3; k++) {
+        const cap = 0.90 + this.r() * 0.085;
+        const dot = cap + (this.r() - 0.55) * 0.18;
+        events.push({
+          p: 'p' + (100 + Math.floor(this.r() * 9000)),
+          county: S3_CWS[spec][Math.floor(this.r() * S3_CWS[spec].length)],
+          spec, ent, cap, dot: Math.min(dot, 0.999999), keep: dot > cap,
+        });
+      }
+      this.items.push({ e, s, ent, spec, nProv, state: 'idle', worker: -1, events });
+    }
+    this.counter = 0; this.phase = 'claim'; this.done = false;
+    this.keeps = []; this.prunes = 0; this.mergeIdx = 0; this.groups = [];
+    this.workers = [0, 1, 2].map(i => ({ id: i, cur: -1, doneCount: 0, chips: [] }));
+    this.renderLanes(); this.renderItems(); this.renderVec(null);
+    $('#s3-mergecard').style.display = 'none';
+    $('#s3-index').innerHTML = '';
+    this.render();
+  },
+
+  step() {
+    if (this.done) return false;
+    if (this.phase === 'claim') {
+      for (const w of this.workers) {
+        if (w.cur < 0 && this.counter < this.items.length) {
+          const idx = this.counter++;
+          const it = this.items[idx];
+          it.state = 'claimed'; it.worker = w.id; w.cur = idx;
+          this.captionNow = 'W' + w.id + ' claims item (' + it.ent + ', ' + it.spec + '): a range of ' +
+            fmt(it.nProv) + ' providers. This item writes only keys tagged (' + it.ent + ', ' + it.spec + ') — no other thread writes those keys.';
+        }
+      }
+      let busy = false;
+      for (const w of this.workers) {
+        if (w.cur < 0) continue;
+        busy = true;
+        const it = this.items[w.cur];
+        if (it.events.length === 0) { it.state = 'done'; w.doneCount++; w.cur = -1; continue; }
+        const ev = it.events.shift();
+        if (ev.keep) {
+          this.keeps.push(ev);
+          w.chips.push(ev);
+          this.captionNow = 'dot(p̂, ĉ) = ' + ev.dot.toFixed(6) + ' > cap − band → the provider ball can touch ' +
+            ev.county + ' → append (' + ev.county + ', ' + ev.spec + ', ' + ev.ent + ') → ' + ev.p +
+          ' to W' + w.id + "'s private buffer. No lock: the key belongs to this thread alone.";
+        } else {
+          this.prunes++;
+          this.captionNow = 'dot(p̂, ĉ) = ' + ev.dot.toFixed(6) + ' ≤ cap − band → the provider ball cannot touch ' +
+            ev.county + ' → discard ' + ev.p + ', count one prune. No haversine call — one dot product decided it.';
+        }
+        this.renderVec(ev);
+      }
+      if (!busy && this.items.every(it => it.state === 'done')) { this.phase = 'merge'; this.mergeIdx = 0; }
+    } else if (this.phase === 'merge') {
+      if (this.mergeIdx < 3) {
+        this.captionNow = 'merge: append thread ' + this.mergeIdx + "'s buffer into reach_index (order fixed: 0, 1, 2).";
+        this.mergeIdx++;
+      } else {
+        // group keeps by key, preserving append order
+        const map = new Map();
+        for (const ev of this.keeps) {
+          const k = ev.county + ' · ' + ev.spec + ' · ' + ev.ent;
+          if (!map.has(k)) map.set(k, []);
+          map.get(k).push(ev.p);
+        }
+        this.groups = Array.from(map.entries()).slice(0, 7);
+        $('#s3-mergecard').style.display = '';
+        $('#s3-index').innerHTML = this.groups.map(([k, ps]) =>
+          '<div class="indexrow"><span class="k">(' + k + ')</span> → <span class="p">[' + ps.join(', ') + ']</span></div>').join('');
+        this.captionNow = 'merge done — deterministic output: same items, same thread order, same lists. One item owned each (ent, spec) range, so every key list kept provider order.';
+        this.phase = 'done'; this.done = true;
+      }
+    }
+    this.renderLanes(); this.renderItems(); this.render();
+    return !this.done;
+  },
+
+  caption() {
+    if (this.captionNow) { const c = this.captionNow; this.captionNow = null; return c; }
+    if (this.phase === 'claim') return '12 work items = (entity × specialty) provider ranges. Workers claim items with next.fetch_add(1) — dynamic, no fixed assignment.';
+    if (this.phase === 'merge') return 'All items done. Merging thread buffers now — plain concatenation, thread 0 then 1 then 2.';
+    return 'reach index built: every later mask lookup loops only the providers that can reach the county. Bench: 69.4M prunes discarded at build time on the MI network.';
+  },
+
+  renderItems() {
+    const g = $('#s3-items');
+    if (g.children.length === 0) {
+      let html = '<div class="itemhead"></div>' + S3_SPECS.map(s => '<div class="itemhead">' + s + '</div>').join('');
+      for (let e = 0; e < S3_ENTS.length; e++) {
+        html += '<div class="itemhead">' + S3_ENTS[e] + '</div>';
+        for (let s = 0; s < S3_SPECS.length; s++) {
+          html += '<div class="itemcell" data-i="' + (e * 3 + s) + '"><div class="in"></div><div class="pc"></div></div>';
+        }
+      }
+      g.innerHTML = html;
+    }
+    this.items.forEach((it) => {
+      const cell = g.children[5 + it.e * 4 + it.s]; // header row, then label + 3 cells per entity row
+      if (!cell) return;
+      cell.className = 'itemcell' + (it.state === 'claimed' ? ' claimed i' + it.worker : it.state === 'done' ? ' i' + it.worker : '');
+      cell.children[0].textContent = it.state === 'claimed' ? 'W' + it.worker : it.state === 'done' ? '✓ done' : 'idle';
+      cell.children[1].textContent = it.state === 'done' ? 'built' : fmt(it.nProv);
+    });
+  },
+
+  renderLanes() {
+    const wrap = $('#s3-lanes');
+    if (wrap.children.length === 0) {
+      wrap.innerHTML = [0, 1, 2].map(w =>
+        '<div class="lane"><div class="lname"><span class="dot" style="background:' + WCOLOR[w] + '"></span>local[' + w + ']</div>' +
+        '<div class="ltags" id="s3-tags-' + w + '">empty</div><div class="chiprow" id="s3-chips-' + w + '"></div></div>').join('');
+    }
+    for (const w of this.workers) {
+      const chips = $('#s3-chips-' + w.id);
+      chips.innerHTML = w.chips.map(ev =>
+        '<span class="keychip e' + S3_ENTS.indexOf(ev.ent) + '" title="' + ev.county + ' · ' + ev.spec + ' · ' + ev.ent + ' → ' + ev.p + '">' +
+        ev.county.slice(0, 3).toUpperCase() + '·' + ev.spec + '·' + ev.ent + '</span>').join('');
+      const tags = Array.from(new Set(w.chips.map(ev => '(' + ev.ent + ', ' + ev.spec + ')')));
+      $('#s3-tags-' + w.id).textContent = tags.length ? 'tags: ' + tags.join(' ') : 'empty';
+    }
+    $('#s3-keeps').textContent = this.keeps.length;
+    $('#s3-prunes').textContent = this.prunes;
+  },
+
+  renderVec(ev) {
+    const svg = $('#s3-vec');
+    const ox = 20, oy = 128, R = 92;
+    const pt = (angDeg, r) => [ox + r * Math.cos(angDeg * Math.PI / 180), oy - r * Math.sin(angDeg * Math.PI / 180)];
+    const disp = dot => (1 - dot) * 300 + 12; // exaggerate small angle gaps
+    const countyA = 12;
+    let out = '<defs>' +
+      '<marker id="arrowg" markerWidth="7" markerHeight="7" refX="5" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6 Z" style="fill:var(--ok)"/></marker>' +
+      '<marker id="arrowr" markerWidth="7" markerHeight="7" refX="5" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6 Z" style="fill:var(--bad)"/></marker>' +
+      '</defs>';
+    if (ev) {
+      const capA = disp(ev.cap), provA = disp(ev.dot);
+      // reach wedge between county ray and threshold ray
+      const [wx1, wy1] = pt(countyA, R), [wx2, wy2] = pt(capA, R);
+      out += '<path d="M ' + ox + ' ' + oy + ' L ' + wx1 + ' ' + wy1 + ' A ' + R + ' ' + R + ' 0 0 0 ' + wx2 + ' ' + wy2 + ' Z" style="fill:color-mix(in srgb, var(--accent) 14%, transparent)"/>';
+      out += '<line x1="' + ox + '" y1="' + oy + '" x2="' + wx2 + '" y2="' + wy2 + '" style="stroke:var(--muted)" stroke-dasharray="4 3" stroke-width="1.5"/>';
+      const [px, py] = pt(provA, R - 6);
+      out += '<line x1="' + ox + '" y1="' + oy + '" x2="' + px + '" y2="' + py + '" style="stroke:' + (ev.keep ? 'var(--ok)' : 'var(--bad)') + '" stroke-width="2.5" marker-end="url(#arrow' + (ev.keep ? 'g' : 'r') + ')"/>';
+      $('#s3-dotread').innerHTML = 'dot(p̂, ĉ) = <b>' + ev.dot.toFixed(6) + '</b> · cap − band = ' + ev.cap.toFixed(6) +
+        ' → <b style="color:' + (ev.keep ? 'var(--ok)' : 'var(--bad)') + '">' + (ev.keep ? 'KEEP — in reach cone' : 'PRUNE') + '</b>';
+    } else {
+      out += '<text x="130" y="80" text-anchor="middle" font-size="11" style="fill:var(--muted)">awaiting first provider event…</text>';
+      $('#s3-dotread').innerHTML = 'keep if dot(p̂, ĉ) &gt; cap − band · band = 1e-12 (≈ 6 µm on the ground)';
+    }
+    const [cx, cy] = pt(countyA, R);
+    out += '<line x1="' + ox + '" y1="' + oy + '" x2="' + cx + '" y2="' + cy + '" style="stroke:var(--accent)" stroke-width="2.5" marker-end="url(#arrowg)"/>';
+    out += '<text x="' + (cx + 4) + '" y="' + (cy - 5) + '" font-size="10" style="fill:var(--accent)">ĉ county centroid</text>';
+    out += '<circle cx="' + ox + '" cy="' + oy + '" r="3" style="fill:var(--ink)"/>';
+    out += '<text x="' + (ox + 6) + '" y="' + (oy + 14) + '" font-size="9" style="fill:var(--muted)">unit vectors · shaded wedge = reach cone (dot &gt; cap)</text>';
+    svg.innerHTML = out;
+  },
+
+  render() {
+    $('#s3-caption').textContent = this.caption();
+  }
+};
+
+/* ---------------- wiring ---------------- */
+const d1 = new Driver(sim1), d2 = new Driver(sim2), d3 = new Driver(sim3);
+window.SIMS = [sim1, sim2, sim3];
+window.DRIVERS = [d1, d2, d3];
+
+sim1.renderBits();
+
+d1.wire({ play: 's1-play', step: 's1-step', reset: 's1-reset', speed: 's1-speed' });
+d2.wire({ play: 's2-play', step: 's2-step', reset: 's2-reset', speed: 's2-speed' });
+d3.wire({ play: 's3-play', step: 's3-step', reset: 's3-reset', speed: 's3-speed' });
+
+$('#s1-mode-p').onclick = () => { d1.pause(); sim1.mode = 'p'; $('#s1-mode-p').classList.add('active'); $('#s1-mode-s').classList.remove('active'); sim1.reset(); };
+$('#s1-mode-s').onclick = () => { d1.pause(); sim1.mode = 's'; $('#s1-mode-s').classList.add('active'); $('#s1-mode-p').classList.remove('active'); sim1.reset(); };
+$('#s2-mode-a').onclick = () => { d2.pause(); sim2.mode = 'a'; $('#s2-mode-a').classList.add('active'); $('#s2-mode-f').classList.remove('active'); sim2.reset(); };
+$('#s2-mode-f').onclick = () => { d2.pause(); sim2.mode = 'f'; $('#s2-mode-f').classList.add('active'); $('#s2-mode-a').classList.remove('active'); sim2.reset(); };
+
+$$('.tabs button').forEach(btn => {
+  btn.onclick = () => {
+    $$('.tabs button').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    ['s1', 's2', 's3'].forEach(id => { $('#' + id).hidden = id !== btn.dataset.sec; });
+    [d1, d2, d3].forEach(d => d.pause());
+  };
+});
+
+/* Deep links: ?sec=s1|s2|s3&mode=p|s|a|f&steps=N&play=1
+   Jumps to a section, pre-runs N simulation steps, optionally autoplays.
+   Used for shareable states and screenshots. */
+(function () {
+  const q = new URLSearchParams(location.search);
+  const sec = ['s1', 's2', 's3'].includes(q.get('sec')) ? q.get('sec') : 's1';
+  const btn = document.querySelector('.tabs button[data-sec="' + sec + '"]');
+  if (btn) btn.click();
+  const sim = sec === 's2' ? sim2 : sec === 's3' ? sim3 : sim1;
+  const drv = sec === 's2' ? d2 : sec === 's3' ? d3 : d1;
+  const mode = q.get('mode');
+  if (sec === 's1' && (mode === 'p' || mode === 's')) $('#' + (mode === 'p' ? 's1-mode-p' : 's1-mode-s')).click();
+  if (sec === 's2' && (mode === 'a' || mode === 'f')) $('#' + (mode === 'a' ? 's2-mode-a' : 's2-mode-f')).click();
+  const steps = parseInt(q.get('steps') || '0', 10);
+  for (let i = 0; i < steps && !sim.done; i++) sim.step();
+  if (q.get('play') === '1') drv.play();
+  /* ?audit=1 — legibility regression check: unhide every section and report
+     elements that spill past the viewport or past a visible-overflow parent.
+     Appends the report as <pre id="audit-out">. */
+  if (q.get('audit') === '1') {
+    const out = [];
+    const vw = document.documentElement.clientWidth;
+    document.querySelectorAll('section').forEach(s => { s.hidden = false; });
+    for (const el of document.querySelectorAll('body *')) {
+      const r = el.getBoundingClientRect();
+      if (!r.width && !r.height) continue;
+      const cs = getComputedStyle(el);
+      if (cs.display === 'none' || cs.position === 'fixed') continue;
+      const tag = el.tagName + '.' + String(el.className).split(' ')[0] + (el.id ? '#' + el.id : '');
+      if (r.right > vw + 1) out.push('viewport ' + tag + ' right=' + Math.round(r.right) + ' vw=' + vw);
+      const p = el.parentElement;
+      if (p && getComputedStyle(p).overflow === 'visible') {
+        const pr = p.getBoundingClientRect();
+        if (r.right > pr.right + 2 && r.width > 4) {
+          out.push('parent ' + tag + ' right=' + Math.round(r.right) +
+            ' parentRight=' + Math.round(pr.right) + ' in ' + p.tagName + '.' + String(p.className).split(' ')[0]);
+        }
+      }
+    }
+    const pre = document.createElement('pre');
+    pre.id = 'audit-out';
+    pre.textContent = 'AUDIT vw=' + vw + ' :: ' + (out.length ? out.join('\n') : 'CLEAN');
+    document.body.appendChild(pre);
+  }
+})();
+</script>
+</body>
+</html>

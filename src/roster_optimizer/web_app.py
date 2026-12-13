@@ -77,6 +77,24 @@ def engine_tour_html_bytes() -> bytes | None:
     return _engine_tour_html
 
 
+# The parallel-sections guide is served at /assets/parallel-sections. Same
+# fixed-name, read-once contract; it lives beside the tour in docs/learning/.
+_parallel_sections_html: bytes | None = None
+_parallel_sections_html_read = False
+
+
+def parallel_sections_html_bytes() -> bytes | None:
+    """docs/learning/parallel_sections.html, or None when the file is not installed."""
+    global _parallel_sections_html, _parallel_sections_html_read
+    if not _parallel_sections_html_read:
+        _parallel_sections_html_read = True
+        try:
+            _parallel_sections_html = (LEARNING_DOCS / "parallel_sections.html").read_bytes()
+        except OSError:
+            _parallel_sections_html = None
+    return _parallel_sections_html
+
+
 def _parse_network_row(row) -> dict:
     net = {
         "id": row[0], "name": row[1], "state": row[2],
@@ -1751,6 +1769,7 @@ const DOC_TABS = [
   { id: 'datalayer', label: 'Data Layer',      render: renderDocDataLayer },
   { id: 'scoring',   label: 'Scoring Engine',  render: renderDocScoring },
   { id: 'tour',      label: 'Engine Tour',     render: renderDocTour },
+  { id: 'parallel',  label: 'Parallel Sections', render: renderDocParallel },
 ];
 // Still the default selection even though the Engine Tour now sits after it.
 let docTab = 'scoring';
@@ -1759,7 +1778,7 @@ function renderDocs() {
   const bar = document.getElementById('doc-tabs');
   const body = document.getElementById('doc-body');
   if (!bar || !body) return;
-  // Deep link: /#docs/scoring · /#docs/hardware · /#docs/datalayer (one-shot)
+  // Deep link: /#docs/<tab id> — scoring · hardware · datalayer · tour · parallel (one-shot)
   const parts = (location.hash || '').split('/');
   if (parts[0] === '#docs' && parts[1]) {
     docTab = parts[1].replace(/[^a-z]/g, '');
@@ -2174,7 +2193,7 @@ function renderDocScoring() {
 
   const partC = part('Part C · What guards correctness')
     + box('The gates that remain', 'Show what still watches the engine after the reference retirement.',
-          'The S3 gate folds an entity in and out and requires the same score as a from-scratch roster. The S8 gates score networks 27 and 28 and require monotonic reach. The S6 gates round-trip the disk bundle and reject corrupt files. The membership, roster and LOB gates guard the contract rules. The suite holds 55 tests. The numpy reference and its parity gates were retired 2026-12-08; the native engine is the only scoring implementation.', null);
+          'The S3 gate folds an entity in and out and requires the same score as a from-scratch roster. The S8 gates score networks 27 and 28 and require monotonic reach. The S6 gates round-trip the disk bundle and reject corrupt files. The membership, roster and LOB gates guard the contract rules. The suite holds 57 tests. The numpy reference and its parity gates were retired 2026-12-08; the native engine is the only scoring implementation.', null);
 
   return partA + partB + partC;
 }
@@ -2190,6 +2209,22 @@ function renderDocTour() {
       <a href="/assets/engine-tour" target="_blank" rel="noopener">Open in a new tab</a>.
     </p>
     <iframe src="/assets/engine-tour" title="Engine Tour" loading="lazy"
+            style="width:100%;height:78vh;min-height:520px;border:1px solid #dfe7e5;border-radius:10px;background:#fff"></iframe>
+  </div>`;
+}
+
+function renderDocParallel() {
+  return `<div class="panel">
+    <div class="panel-title">Parallel Sections · interactive</div>
+    <p style="margin:0 0 10px;font-size:13px;color:#31423f;line-height:1.55">
+      How the engine spends its CPU — one animated diagram per parallel section:
+      coverage scoring (parallel claim + sequential sum, with the serial fallback),
+      the per-county m1n fold, and the reach-index build with its per-thread buffers.
+      Step through them, toggle serial mode, and watch the worker counters move.
+      Source of truth: <code>docs/learning/parallel_sections.html</code>.
+      <a href="/assets/parallel-sections" target="_blank" rel="noopener">Open in a new tab</a>.
+    </p>
+    <iframe src="/assets/parallel-sections" title="Parallel Sections" loading="lazy"
             style="width:100%;height:78vh;min-height:520px;border:1px solid #dfe7e5;border-radius:10px;background:#fff"></iframe>
   </div>`;
 }
@@ -3624,6 +3659,14 @@ class OptimizerHandler(BaseHTTPRequestHandler):
             if data is None:
                 self._send_json(404, {"error": "docs asset not installed",
                                       "path": "docs/learning/engine_tour.html"})
+                return
+            self._send_html(200, data.decode("utf-8"))
+            return
+        if path == "/assets/parallel-sections":
+            data = parallel_sections_html_bytes()
+            if data is None:
+                self._send_json(404, {"error": "docs asset not installed",
+                                      "path": "docs/learning/parallel_sections.html"})
                 return
             self._send_html(200, data.decode("utf-8"))
             return

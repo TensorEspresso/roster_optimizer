@@ -5,10 +5,16 @@ The Scoring Engine tab used to carry a real-network fixture snapshot (network 7
 the single example on the tab, and Part B numbers name their measured scope.
 The Engine Tour sub-tab (added 2026-12-09) embeds docs/learning/engine_tour.html
 at /assets/engine-tour — same fixed-name, read-once contract as the architecture
-diagram; the tour's own gates live with it in docs/learning/.
+diagram; the tour's own gates live with it in docs/learning/. The Parallel
+Sections sub-tab (added 2026-12-13) embeds docs/learning/parallel_sections.html
+at /assets/parallel-sections on the same contract.
 """
 
-from roster_optimizer.web_app import HTML, engine_tour_html_bytes
+from roster_optimizer.web_app import (
+    HTML,
+    engine_tour_html_bytes,
+    parallel_sections_html_bytes,
+)
 
 
 def test_page_carries_one_example():
@@ -37,3 +43,18 @@ def test_engine_tour_asset_is_installed():
     assert data is not None, "docs/learning/engine_tour.html is missing"
     assert b"The Native Scoring Engine" in data
     assert b"__ENGINE_TOUR__" in data, "the served file is not the tour with its simulator"
+
+
+def test_parallel_sections_tab_is_wired():
+    """The Parallel Sections sub-tab exists and points at the fixed-name asset route."""
+    assert "{ id: 'parallel'" in HTML, "DOC_TABS lost the Parallel Sections entry"
+    assert "function renderDocParallel" in HTML, "renderDocParallel is missing"
+    assert 'src="/assets/parallel-sections"' in HTML, "the parallel-sections iframe lost its asset route"
+
+
+def test_parallel_sections_asset_is_installed():
+    """docs/learning/parallel_sections.html is present and is really the guide."""
+    data = parallel_sections_html_bytes()
+    assert data is not None, "docs/learning/parallel_sections.html is missing"
+    assert b"Three Parallel Sections" in data
+    assert b"__PARALLEL_SECTIONS__" in data, "the served file is not the guide with its simulators"

@@ -25,7 +25,7 @@ The native engine owns the **full weighted objective** — coverage, distance, a
 
 ### The web UI
 
-The web UI (`--web`) is a single page with five sidebar sections. **Roster** (default) is the payer-level master: every contracted entity with its line-of-business (LOB) tags, provider counts, specialties and counties, plus a roll-up (entities · providers · counties · specialties · LOBs), an inline LOB pill editor, and Remove per row. **Networks** holds the network definitions: state → county cascade, specialty chips, the radius rule (one global radius, or editable radii per county type — urban / suburban / rural), the per-network objective, saved membership, and the stored score with its staleness flags. **Healthcare Universe** is every entity in the database — national, un-filtered, searchable and paged — with an **Add** button per row that contracts the entity to the payer roster (tags it `commercial` when it carries no LOB). **Optimization** is under construction: the entry carries a `soon` badge, the view says so, and no endpoint behind it is open. **Documentation** holds the Scoring Engine / Hardware Stack / Data Layer explainers and the interactive **Engine Tour** (the `docs/learning/` tour, embedded from `/assets/engine-tour`).
+The web UI (`--web`) is a single page with five sidebar sections. **Roster** (default) is the payer-level master: every contracted entity with its line-of-business (LOB) tags, provider counts, specialties and counties, plus a roll-up (entities · providers · counties · specialties · LOBs), an inline LOB pill editor, and Remove per row. **Networks** holds the network definitions: state → county cascade, specialty chips, the radius rule (one global radius, or editable radii per county type — urban / suburban / rural), the per-network objective, saved membership, and the stored score with its staleness flags. **Healthcare Universe** is every entity in the database — national, un-filtered, searchable and paged — with an **Add** button per row that contracts the entity to the payer roster (tags it `commercial` when it carries no LOB). **Optimization** is under construction: the entry carries a `soon` badge, the view says so, and no endpoint behind it is open. **Documentation** holds the Scoring Engine / Hardware Stack / Data Layer explainers, the interactive **Engine Tour** (the `docs/learning/` tour, embedded from `/assets/engine-tour`), and the **Parallel Sections** guide (how the engine uses the CPU — the `docs/learning/` guide, embedded from `/assets/parallel-sections`).
 
 The Optimization section is tabled (owner decision, 2026-12-02): the roster/network/universe data layer comes first. Its view, its client wiring and the in-process scoring engine it drove are removed; they return as one change from commit `dab823e` (`git show dab823e:src/roster_optimizer/web_app.py`). What was taken out is listed in that commit, and nothing in the working app depends on it.
 
@@ -241,7 +241,7 @@ roster_optimizer/
 │   ├── build_real_database.py # National builder: CMS NPD + QHP → data/roster_real.db
 │   ├── import_county_types.py # Populates counties (urban/suburban/rural from QHP countyclass)
 │   └── bench_scoring_engine.py # Engine phase-timing bench (writes the engine/bench baselines)
-└── tests/                     # 16 files, 55 tests — schema, roster/LOB, network scope/service/staleness, engine gates, markup/terminology
+└── tests/                     # 16 files, 57 tests — schema, roster/LOB, network scope/service/staleness, engine gates, markup/terminology
 ```
 
 ## Development
@@ -249,7 +249,7 @@ roster_optimizer/
 ```bash
 ruff check .                   # Lint (use --fix --unsafe-fixes) — clean as of 2026-12-09
 mypy src/roster_optimizer     # Type check (disallow_untyped_defs = false) — clean as of 2026-12-09
-python -m pytest tests/       # 55 tests — schema, roster/LOB, network scope/service/staleness, engine gates, markup
+python -m pytest tests/       # 57 tests — schema, roster/LOB, network scope/service/staleness, engine gates, markup
 ```
 
 ## License
