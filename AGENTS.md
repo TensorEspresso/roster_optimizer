@@ -15,13 +15,16 @@ call to defer overlapping-network support, O3 needs the entity-identity decision
 component-prefixed deliberately: "Phase 1 / Phase 2" in `search.py` mean the optimizer's
 add-then-swap **search phases**, not plan phases.
 
-**Product model (locked 2026-11-29):** the roster is the payer-level master set of
-contracted entities (each with a *set* of lines of business — the `lobs` column,
-JSON array on `entities`). Networks are derived
-from the roster (geography × specialties × thresholds × objective × target LOB).
-Optimization is done at the roster level — suite-weighted across the network suite,
-with two action economics (add entity = new contract; extend entity = amendment).
-Per-network breakdowns are evidence, not the optimized quantity.
+**Product model (locked 2026-11-29; membership + per-LoB clarified 2026-12-10):** the roster is
+the payer-level master set of **contracted (entity, LoB) pairs** — the contract unit is (entity,
+LoB), not the entity (`entities.lobs` is the held set; per-LoB removal drops one and keeps the
+rest; a provider serves patients regardless of network, the LoB contract is the gate). Networks
+are arrangements of contracted pieces (geography × specialties × thresholds × objective × target
+LOB). **Network membership is chosen, not derived** — the optimizer assigns eligible entities to
+each network, driven by that network's objective (narrow vs. broad). Optimization is collective
+over two layers — roster moves (add / extend / remove an (entity, LoB) contract; extend = the
+cheaper amendment) and membership moves (assign / unassign entity ↔ network) — scored suite-weighted
+as Σ (suite_weight × score) − costs. Per-network scores are the evidence.
 
 **Working app (purity pass 2026-12-02):** the roster table (session `default`) is the
 payer's contracted set, and SQLite answers every request. The web UI is split by sidebar:

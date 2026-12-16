@@ -1,8 +1,9 @@
 # Roster Optimizer — The Plan (single source)
 
-**Updated:** 2026-12-09 — docs-cleanup pass: status conformed to the code (Scoring Engine S1–S9
-shipped 2026-12-08), the chronological record moved to `docs/HISTORY.md`, stale references removed
-(retired files, pre-shelve UI descriptions, old counts).
+**Updated:** 2026-12-10 — product-model clarification (§1.2): the contract unit is **(entity, LoB)**
+and network membership is **chosen, not derived** — driven by each network's objective (narrow vs.
+broad). Prior: 2026-12-09 docs-cleanup pass (status conformed to code, HISTORY split, stale refs
+removed).
 **Status:** Data layer DONE on real national data · five sections built · **Scoring Engine** S1–S9
 DONE (S7b deferred; C++ bench binary open) · **Optimization Engine** O1–O4 = the remaining build
 work · GPU track = separate pillar.
@@ -42,15 +43,24 @@ The C ABI keeps historical field names (`engine_score` = adequacy, `engine_score
 access, `engine_set_objective(…, distance_weight)` = the public access weight) — the drafted code
 rename was not executed; see `docs/HISTORY.md` §3.
 
-### 1.2 The product model (locked 2026-11-29)
-- **Roster:** payer-level master set of **contracted entities**; each entity carries a *set* of
-  lines of business (`entities.lobs`, JSON). Shared across all networks of a payer.
-- **Networks:** derived from the roster — geography × specialties × thresholds × objective ×
-  target LOB(s). A network defines what "good" looks like for a (service class × region × LOB).
-- **Optimizer:** roster-level collective optimization, suite-weighted. Actions: **add** (new
-  contract), **extend** (amend an entity to a new LOB/network — cheaper, preferred at comparable
-  marginal benefit), **remove**. Success = Σ over networks (weight × score) − costs.
-  Per-network breakdowns are evidence, not the optimized quantity.
+### 1.2 The product model (locked 2026-11-29; membership + per-LoB clarified 2026-12-10)
+- **Roster:** payer-level master set of **contracted (entity, LoB) pairs**. The contract unit is
+  (entity, LoB), not the entity: an entity holds a *set* of LoBs (`entities.lobs`, JSON) and each
+  can be added or removed on its own — dropping one LoB keeps the rest. Shared across all networks
+  of a payer. A provider serves patients regardless of network; the LoB contract is the gate.
+- **Networks:** arrangements of contracted pieces — geography × specialties × thresholds ×
+  objective × target LOB(s). A network defines what "good" looks like for a (service class ×
+  region × LOB); payers build several to diversify offerings.
+- **Network membership is CHOSEN, not derived.** The optimizer decides which eligible entities
+  (contracted for the network's target LoB and able to reach its members) serve each network. The
+  choice is set by the network's objective: payers want narrow networks some of the time and broad
+  ones others. (Adequacy/access alone are monotonic in roster size, so "narrow" only becomes
+  optimal with a membership cost, a cap, or a scope difference — an open O3 item.)
+- **Optimizer:** collective optimization over **two decision layers** — **roster moves** (add a new
+  (entity, LoB) contract; **extend** = amend an existing entity into a new LoB, cheaper than a fresh
+  contract; remove a contract) and **membership moves** (assign / unassign an eligible entity ↔ a
+  network). Success = Σ over networks (suite_weight × score) − roster costs. Per-network scores are
+  the evidence; the optimized quantity is the collective objective.
 - **Healthcare Universe:** every entity the payer could contract under the current scope;
   Add-to-roster contracts it (tags `commercial` in this demo). LOBs are contract-level, not
   universe-level.
@@ -367,14 +377,18 @@ national scope reachable at all.
 - **O1 — search mechanics.** Lazy greedy with cached marginal gains + an upper-bound prefilter;
   swaps ranked by `gain(out) − loss(in)`, evaluated exactly only for top-K pairs. Fix the
   quadratic pandas concat per add (`_add_entity`, `search.py:146–152`). **Unlocked** — S3/S4 shipped.
-- **O2 — network-scoped search.** Each network's candidate set and its roster projection
-  (roster ∩ target LOBs); an ad-hoc geography is just a saved network. **Needs:** S7b — or an owner
-  call to defer overlapping-network support — and the shelved UI returns from `dab823e` as one
-  change, plus the O endpoints.
-- **O3 — the collective objective.** `Σ_networks (suite_weight × score) − costs`, with **add /
-  extend / remove** as the move set and extension economics as the distinguishing feature: prefer
-  amending an already-contracted entity to a new LOB over a fresh contract at comparable marginal
-  benefit. **Needs:** the entity-identity decision (§2) settled first, and S7b for per-network views.
+- **O2 — network-scoped search.** Each network's candidate set and the **membership choice** over
+  it — membership is chosen, not derived, so this is subset selection over (roster ∩ target LoB ∩
+  reach), not a pure projection; an ad-hoc geography is just a saved network. **Needs:** S7b — or
+  an owner call to defer overlapping-network support — and the shelved UI returns from `dab823e` as
+  one change, plus the O endpoints.
+- **O3 — the collective objective.** `Σ_networks (suite_weight × score) − costs`, with a **two-layer
+  move set**: roster moves (**add** / **extend** / **remove** an (entity, LoB) contract — extend is
+  the cheaper amendment and the distinguishing feature: prefer amending an already-contracted entity
+  into a new LoB over a fresh contract at comparable marginal benefit) and **membership moves**
+  (assign / unassign an eligible entity ↔ a network, driven by each network's narrow-vs-broad
+  objective). **Needs:** the entity-identity decision (§2), the per-LoB contract representation and
+  the narrow-vs-broad mechanism (§1.2), and S7b for per-network views.
 - **O4 — gates.** Every O1/O3 claim gets a measured baseline in `engine/bench/` (or `runs`), same
   discipline as `gpu/bench/`. A search improvement that changes scores beyond the S8 tolerance is
   a regression, not a win.

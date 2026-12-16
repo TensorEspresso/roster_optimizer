@@ -9,7 +9,7 @@ This repository is the merged product of two projects:
 - **The application** — local web UI that interactively builds a provider roster (`src/roster_optimizer/` + `engine/native/`).
 - **The GPU provider access engine R&D track** — a three-node design (MacBook host + RTX 5090 model inference + RTX 4080 Super worker) that benchmarks naive CPU vs. PyTorch vs. custom CUDA access scoring (`gpu/` + `engine/phase1/`).
 
-**Read `docs/PLAN.md`** — the plan: the roster model (payer-level roster → derived networks → roster-level collective optimizer with add-vs-extend economics), the Scoring Engine record (S1–S9 shipped 2026-12-08) and the remaining Optimization Engine work (O1–O4). The chronological decision log lives in `docs/HISTORY.md`.
+**Read `docs/PLAN.md`** — the plan: the product model (roster = contracted **(entity, LoB)** pairs; networks arrange those pieces per network objective; membership is **chosen, not derived**; a collective optimizer over roster moves — with add-vs-extend economics — and membership moves), the Scoring Engine record (S1–S9 shipped 2026-12-08) and the remaining Optimization Engine work (O1–O4). The chronological decision log lives in `docs/HISTORY.md`.
 
 The app's native engine is its own C++ bitset engine — county-local coverage masks materialized on demand, delta evaluation per candidate. It tackles the same pairwise-distance problem the GPU track benchmarks, but the two are separate pillars (`docs/PLAN.md` §8).
 
