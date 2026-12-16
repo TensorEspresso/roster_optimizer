@@ -119,6 +119,15 @@ double engine_score_weighted_candidate(Engine* e, int entity_idx);
 void engine_stats(Engine* e, long long* out, int n);
 void engine_distance_stats(Engine* e, double* out, int n);
 
+// O1: upper-bound prefilter — the contributor set for candidate pruning.
+//   An entity is touchable iff it has >=1 provider that can reach some cell
+//   (it appears in the build-time reach index). A non-touchable entity has
+//   weighted delta exactly 0 when all metric weights are 0, so the search can
+//   skip it. Returns the number of touchable entities; if out != nullptr and
+//   cap >= that count, writes the 0-based entity indices into out. Pass
+//   out = nullptr to query the count first.
+int engine_touchable_entities(Engine* e, int* out, int cap);
+
 // S6: disk cache. engine_serialize_size returns the byte count the flat
 // buffer needs; engine_serialize writes at most cap bytes and returns the
 // bytes written (0 when cap is too small). engine_deserialize rebuilds an

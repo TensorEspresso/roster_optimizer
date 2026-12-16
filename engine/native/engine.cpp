@@ -166,6 +166,16 @@ struct EngineImpl {
     // providers in reach instead of testing every provider per mask.
     std::unordered_map<uint64_t, std::vector<int>> reach_index;
     static const std::vector<int> kNoProviders;
+    // O1: upper-bound prefilter — lazily computed contributor set. An entity is
+    // touchable iff it appears in any reach_index key (>=1 provider passes the
+    // build-time reach bound for some county/specialty that carries a cell). A
+    // non-touchable entity has weighted delta exactly 0 when all metric weights
+    // are 0 (adequacy and access are both reach-gated), so the search can skip
+    // it without changing the result. Derived from reach_index on first query —
+    // reach_index is serialized (S6), so this survives the disk round-trip with
+    // no format change. Single-threaded (optimizer) use; no lock.
+    std::vector<uint8_t> touchable;
+    bool touchable_ready = false;
     // specialty -> counties that carry a cell of that specialty
     std::vector<std::vector<int>> counties_with_specialty;
     // county bounding boxes (metric-ball centroids)
@@ -1383,6 +1393,34 @@ void engine_distance_stats(Engine* e, double* out, int n) {
     auto* p = (EngineImpl*)e;
     double v[4] = {0.0, 0.0, 0.0, p->raw_distance()};
     for (int i = 0; i < n && i < 4; ++i) out[i] = v[i];
+}
+
+// O1: upper-bound prefilter — the contributor set. An entity is touchable iff
+// it appears in any reach_index key (it has >=1 provider that can reach some
+// cell). A non-touchable entity has weighted delta exactly 0 when all metric
+// weights are 0, so the search can skip it without changing the result.
+// Returns the number of touchable entities; if out != nullptr and cap >= that
+// count, writes the 0-based entity indices into out. Pass out = nullptr to
+// query the count first — the set is computed once and cached, so a follow-up
+// call with a full buffer agrees.
+int engine_touchable_entities(Engine* e, int* out, int cap) {
+    if (!e) return 0;
+    auto* p = (EngineImpl*)e;
+    if (!p->touchable_ready) {
+        p->touchable.assign(size_t(p->entity_count), 0);
+        for (const auto& kv : p->reach_index) {
+            p->touchable[size_t(kv.first % p->entity_count)] = 1;
+        }
+        p->touchable_ready = true;
+    }
+    int count = 0;
+    for (int i = 0; i < p->entity_count; ++i) {
+        if (p->touchable[size_t(i)]) {
+            if (out != nullptr && count < cap) out[count] = i;
+            ++count;
+        }
+    }
+    return count;
 }
 
 // ── S6: disk cache (serialize/deserialize) ──

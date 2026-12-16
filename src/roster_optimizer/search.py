@@ -65,6 +65,9 @@ class NativeScorer:
     def distance_score(self) -> float:
         return self.engine.distance_score()
 
+    def touchable_entities(self) -> set[str]:
+        return self.engine.touchable_entities()
+
 
 
 @dataclass
@@ -106,11 +109,17 @@ class RosterOptimizer:
         self.config = config or OptimizerConfig()
         self.native = NativeScorer(native)
 
-        # Current roster state (entity names)
-        self.roster = initial_roster.copy()
-        self.roster_entities = set(self.roster["entity"].dropna().str.lower().unique())
+        # Current roster state. The entity-name SET is the source of truth;
+        # the provider-row DataFrame is materialized on demand from the pool
+        # (the `roster` property), so the search loop never touches it and
+        # never pays a per-add filter+concat.
+        self.roster_entities = set(initial_roster["entity"].dropna().str.lower().unique())
         all_entities = set(pool["entity"].dropna().str.lower().unique())
         self.outside_entities = all_entities - self.roster_entities
+        self._roster_cache: pd.DataFrame | None = None
+        # O1.2: upper-bound prefilter cache — the engine's contributor set.
+        # Build-time state; fetched at most once per optimizer.
+        self._touchable: set[str] | None = None
 
         # Set the engine's session objective spec from the config, then
         # pre-sync the native engine with the Python-side roster
@@ -122,6 +131,20 @@ class RosterOptimizer:
         self.phases: list[dict] = []
         self._last_additions: list[tuple[str, float]] = []
         self._last_swaps: list[tuple[str, str, float]] = []
+
+    @property
+    def roster(self) -> pd.DataFrame:
+        """Provider rows for the current roster, materialized from the pool.
+
+        The entity-name set is the source of truth; this DataFrame is built
+        on demand and cached, and invalidated on every add/remove, so the
+        search loop never reads it and never pays a per-add filter+concat.
+        Entity matching is case-insensitive — the pool may carry mixed case.
+        """
+        if self._roster_cache is None:
+            keys = self.pool["entity"].astype(str).str.lower()
+            self._roster_cache = self.pool[keys.isin(self.roster_entities)].reset_index(drop=True)
+        return self._roster_cache
 
     def score(self) -> float:
         """Weighted score of the current roster."""
@@ -146,16 +169,13 @@ class RosterOptimizer:
     def _add_entity(self, entity: str) -> None:
         self.roster_entities.add(entity.lower())
         self.outside_entities.discard(entity.lower())
-        entity_df = self.pool[self.pool["entity"] == entity]
-        parts = [self.roster] if len(self.roster) else []
-        parts.append(entity_df)
-        self.roster = pd.concat(parts, ignore_index=True)
+        self._roster_cache = None
         self.native.add(entity)
 
     def _remove_entity(self, entity: str) -> None:
         self.roster_entities.discard(entity.lower())
         self.outside_entities.add(entity.lower())
-        self.roster = self.roster[self.roster["entity"] != entity]
+        self._roster_cache = None
         self.native.remove(entity)
 
     def _set_aside(self, entity: str, aside: bool) -> None:
@@ -169,12 +189,30 @@ class RosterOptimizer:
     # Candidate evaluation
     # ------------------------------------------------------------------
 
+    def _prefilter_active(self) -> bool:
+        """True when the touchable prefilter is exact: no metric term.
+
+        A non-contributor entity has weighted delta exactly 0 only when the
+        objective has no metric component — otherwise adding it shifts the
+        normalized metric sums even with zero geographic reach.
+        """
+        return all(abs(float(w)) < 1e-12 for w in self.config.metric_weights.values())
+
     def _candidates(self) -> list[tuple[str, float]]:
         """(entity, weighted delta) for outside entities whose addition improves the
         weighted score, sorted by delta desc."""
         current_weighted = self._score()
+        outside = self.outside_entities
+        # O1.2: upper-bound prefilter. When the objective has no metric term,
+        # entities outside the engine's contributor set have weighted delta
+        # exactly 0 (adequacy and access are both reach-gated), so evaluating
+        # them is wasted work. Contributor set is build-time state — fetch once.
+        if self._prefilter_active():
+            if self._touchable is None:
+                self._touchable = self.native.touchable_entities()
+            outside = outside & self._touchable
         scored: list[tuple[str, float]] = []
-        for entity in self.outside_entities:
+        for entity in outside:
             if self.native.is_aside(entity):
                 continue
             delta = self.native.weighted_score_candidate(entity) - current_weighted

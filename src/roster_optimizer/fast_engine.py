@@ -97,6 +97,9 @@ def _load_lib():
         lib.engine_stats.restype = None
         lib.engine_distance_stats.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_double), ctypes.c_int]
         lib.engine_distance_stats.restype = None
+        # O1 upper-bound prefilter (additive query; see engine.h).
+        lib.engine_touchable_entities.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int), ctypes.c_int]
+        lib.engine_touchable_entities.restype = ctypes.c_int
         _LIB_CACHE[lib_path] = lib
     return _LIB_CACHE[lib_path]
 
@@ -406,6 +409,26 @@ class NativeEngine:
 
     def aside_entities(self) -> list[str]:
         return [self._entity_list[i] for i in sorted(self._aside)]
+
+    def touchable_entities(self) -> set[str]:
+        """O1 upper-bound prefilter: entity names that can contribute to a cell.
+
+        An entity appears here iff it has >=1 provider that passes the engine's
+        build-time reach bound for some (county, specialty) that carries a cell.
+        When all metric weights are 0, an entity NOT in this set has weighted
+        delta exactly 0 — the search can skip it without changing the result.
+        Computed once per engine and cached on the native side (derived from the
+        reach index, so it survives the S6 disk round-trip).
+        """
+        lib = _load_lib()
+        n = int(lib.engine_touchable_entities(self._handle, None, 0))
+        if n == 0:
+            return set()
+        buf = (ctypes.c_int * n)()
+        wrote = int(lib.engine_touchable_entities(self._handle, buf, n))
+        if wrote != n:
+            raise RuntimeError(f"engine_touchable_entities wrote {wrote} of {n}")
+        return {self._entity_list[i] for i in buf}
 
     # -- S2 diagnostics: materialization caches + distance internals --
     def cache_stats(self) -> dict:
