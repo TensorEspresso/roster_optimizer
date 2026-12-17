@@ -29,11 +29,13 @@ from urllib.parse import parse_qs, urlparse
 
 import pandas as pd
 
+from .config import OptimizerConfig
 from .database import _scope_where, load_members, load_pool, load_thresholds
 from .database import load_payer_roster as _load_payer_roster
 from .fast_engine import NativeEngine
 from .schema import SCHEMA_VERSION, create_schema
 from .scope import derive_scope_from_networks, empty_scope
+from .search import RosterOptimizer
 
 # Docs content assets are fixed-name files in the repo, read once and served
 # from memory. Their names are never taken from the request, so a route cannot
@@ -951,26 +953,26 @@ def _save_disk_bundle(bundle: Path, engine, members, thresholds,
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def _score_network(db_path, network_id: int) -> dict:
-    """Score one network on its own entity set and STORE the result.
+def _acquire_network_engine(db_path, network_id: int):
+    """Load or build the engine for one network, synced to its saved membership.
 
-    One radius rule is applied (never two), cells are restricted to the network's
-    specialty scope, and members/cells are scoped by geography while the provider
-    pool is scoped by state + specialty only — provider county is never a filter.
+    Shared by the scoring pass (_score_network) and the network optimizer
+    (_optimize_network): one acquisition path, one warm-engine cache, one disk
+    bundle key. The engine comes back holding exactly the saved membership
+    (minus members the scoped pool cannot hold) with the network's objective
+    set. A caller that mutates it — the optimizer — must restore that
+    membership before returning: a plan is a proposal, never a side effect on
+    the cached engine.
 
-    The build is reused from the warm-engine cache when the database file
-    (birthtime), county types, scope, specialty filter and radius rule all
-    match; membership deltas since the previous score are applied to the
-    cached engine in place.
+    Returns (ctx, None) on success or (None, error_message) on failure.
     """
-    t0 = time.time()
     conn = sqlite3.connect(str(db_path))
     try:
         net = _load_network(conn, network_id)
     finally:
         conn.close()
     if not net:
-        return {"error": f"no network {network_id}"}
+        return None, f"no network {network_id}"
     geo = _net_geo(net)
     scope: dict = {"states": {str(s).lower() for s in geo}}
     counties = sorted({c for cs in geo.values() for c in cs})
@@ -1088,7 +1090,7 @@ def _score_network(db_path, network_id: int) -> dict:
             try:
                 engine = NativeEngine(members, pool, thresholds)
             except Exception as e:
-                return {"error": f"engine build failed: {e}"}
+                return None, f"engine build failed: {e}"
             _save_disk_bundle(bundle, engine, members, thresholds, radius_text)
         engine.set_objective(weights, access_weight)
         added = sum(1 for nm in names if engine.add(nm))
@@ -1103,6 +1105,53 @@ def _score_network(db_path, network_id: int) -> dict:
         access = round(float(engine.distance_score()), 2)
         weighted = round(float(engine.weighted_score()), 2)
 
+    ctx = {
+        "engine": engine, "pool": pool, "members": members,
+        "thresholds": thresholds, "radius_text": radius_text,
+        "names": names, "mine": mine, "added": added,
+        "weights": weights, "access_weight": access_weight, "radius": radius,
+        "specs": specs, "cache_key": cache_key, "fingerprint": fingerprint,
+        "warm": warm is not None, "net": net,
+        "adequacy": adequacy, "access": access, "weighted": weighted,
+    }
+    return ctx, None
+
+
+def _score_network(db_path, network_id: int) -> dict:
+    """Score one network on its own entity set and STORE the result.
+
+    One radius rule is applied (never two), cells are restricted to the network's
+    specialty scope, and members/cells are scoped by geography while the provider
+    pool is scoped by state + specialty only — provider county is never a filter.
+
+    The build comes from _acquire_network_engine: the warm-engine cache when the
+    database file (birthtime), county types, scope, specialty filter and radius
+    rule all match, else the S6 disk bundle, else a fresh build. Membership
+    deltas since the previous score are applied to the cached engine in place.
+    """
+    t0 = time.time()
+    ctx, err = _acquire_network_engine(db_path, network_id)
+    if err:
+        return {"error": err}
+    engine = ctx["engine"]
+    pool = ctx["pool"]
+    members = ctx["members"]
+    thresholds = ctx["thresholds"]
+    radius_text = ctx["radius_text"]
+    added = ctx["added"]
+    weights = ctx["weights"]
+    access_weight = ctx["access_weight"]
+    radius = ctx["radius"]
+    net = ctx["net"]
+    names = ctx["names"]
+    mine = ctx["mine"]
+    warm = ctx["warm"]
+    adequacy = ctx["adequacy"]
+    access = ctx["access"]
+    weighted = ctx["weighted"]
+    fingerprint = ctx["fingerprint"]
+    cache_key = ctx["cache_key"]
+
     n_cells = sum(len(inner) for cos in thresholds.values() for inner in cos.values())
     out = {
         "network_id": int(network_id), "name": net["name"],
@@ -1113,7 +1162,7 @@ def _score_network(db_path, network_id: int) -> dict:
         "radius_mode": radius["mode"], "radius_text": radius_text,
         "elapsed": round(time.time() - t0, 1),
     }
-    if warm is None:
+    if not warm:
         del engine
     conn = sqlite3.connect(str(db_path))
     try:
@@ -1174,6 +1223,165 @@ def _score_network(db_path, network_id: int) -> dict:
     finally:
         conn.close()
     return out
+
+
+def _optimize_network(db_path, network_id: int, enable_swaps: bool = True,
+                      max_rounds: int = 100, patience: int = 5) -> dict:
+    """O2: the network-scoped membership search. A proposal — writes nothing.
+
+    The candidate set is (payer roster ∩ network target LOBs): membership is
+    chosen from contracted pieces, and a network's LOBs gate which contracted
+    pieces are eligible. Reach is handled inside the search by the engine's
+    touchable prefilter, which is exact whenever the objective has no metric
+    term; with metric weights every candidate is evaluated exactly.
+
+    The search runs on the network's own engine — the same acquisition and warm
+    cache the scoring pass uses — and restores the saved membership before
+    returning, so running a plan never changes a table or a score. The plan
+    reports the weighted score the network would carry after applying it, under
+    the network's own objective; applying is a separate, explicit write.
+    """
+    t0 = time.time()
+    ctx, err = _acquire_network_engine(db_path, network_id)
+    if err:
+        return {"error": err}
+    engine = ctx["engine"]
+    net = ctx["net"]
+
+    # Eligible = payer roster ∩ target LOBs (an empty LOB list gates nothing).
+    conn = sqlite3.connect(str(db_path))
+    try:
+        rows = conn.execute(
+            "SELECT e.name, e.lobs FROM roster r JOIN entities e ON e.id = r.entity_id "
+            "WHERE r.session = 'default'").fetchall()
+    finally:
+        conn.close()
+    targets = {str(x).lower() for x in (net["lobs"] or [])}
+    eligible: set[str] = set()
+    for name, lobs_json in rows:
+        if not name:
+            continue
+        try:
+            lobs = {str(x).lower() for x in json.loads(lobs_json or "[]")}
+        except (ValueError, TypeError):
+            lobs = set()
+        if not targets or (lobs & targets):
+            eligible.add(str(name).lower())
+
+    # Objective — exactly what the scoring pass sets on the engine: metric
+    # column weights plus the access weight as distance_weight (the engine's
+    # adequacy is the remainder). Keys that are not metric columns are ignored
+    # by the engine, so they are dropped here too; that keeps the config's
+    # sum-below-1 validation meaningful and the touchable prefilter exact.
+    cols = set(engine.metric_columns)
+    metric_weights = {k: float(v) for k, v in (ctx["weights"] or {}).items() if k in cols}
+    config = OptimizerConfig(
+        metric_weights=metric_weights,
+        distance_weight=ctx["access_weight"],
+        enable_swaps=enable_swaps,
+        max_rounds=max_rounds,
+        patience=patience,
+        verbosity=0,
+    )
+    # dtype=object keeps the column string-typed when the membership is empty
+    # (a bare pd.DataFrame({"entity": []}) would infer float64 and .str would fail).
+    initial = pd.DataFrame({"entity": pd.Series(list(ctx["names"]), dtype=object)})
+    opt = RosterOptimizer(ctx["pool"], ctx["members"], ctx["thresholds"],
+                          initial, config=config, native=engine,
+                          eligible_entities=eligible)
+    before = set(engine.roster_entities())
+    final = set(before)
+    try:
+        result = opt.optimize()
+        final = set(engine.roster_entities())
+    finally:
+        # A plan is a proposal: put the engine back exactly as it was found,
+        # so the warm cache and the next rescore never see search state.
+        for nm in sorted(final - before):
+            engine.remove(nm)
+        for nm in sorted(before - final):
+            engine.add(nm)
+
+    moves = [{"action": "add", "entity": e, "delta": round(float(d), 4)}
+             for e, d in result.additions]
+    moves += [{"action": "swap", "in": in_e, "out": out_e, "delta": round(float(d), 4)}
+              for in_e, out_e, d in result.swaps]
+    after = round(float(result.score), 2)
+    if metric_weights:
+        # With a metric term the reach skip is not exact (a non-contributor
+        # still shifts the normalized metric sums), so no out-of-reach claim.
+        out_of_reach: list[str] = []
+    else:
+        out_of_reach = sorted(eligible - engine.touchable_entities())
+    return {
+        "network_id": int(network_id), "name": net["name"],
+        "objective": {"weights": ctx["weights"], "access_weight": ctx["access_weight"]},
+        "eligible": sorted(eligible),
+        "start": sorted(ctx["names"]),
+        "final": sorted(final),
+        "moves": moves,
+        "score_before": ctx["weighted"],
+        "score_after": after,
+        "score_delta": round(after - ctx["weighted"], 2),
+        "out_of_reach": out_of_reach,
+        "enable_swaps": bool(enable_swaps),
+        "elapsed": round(time.time() - t0, 1),
+    }
+
+
+def _apply_network_plan(db_path, network_id: int, final: list) -> tuple[bool, str, dict | None]:
+    """Write an optimizer plan's final membership, then rescore. O2.
+
+    `final` is the plan's final membership — entity names, the engine's
+    vocabulary. Every name must be contracted on the payer roster first: the
+    roster is the master set and networks pick members from it (the same gate
+    _network_membership_edit enforces). Name resolution is case-insensitive,
+    exactly as the engine indexes names. One transaction for the membership
+    diff, then the standard scoring pass stores the new score and service rows.
+
+    Returns (ok, message, rescore_result).
+    """
+    conn = sqlite3.connect(str(db_path))
+    try:
+        net = _load_network(conn, network_id)
+        if not net:
+            return False, f"no network {network_id}", None
+        ids: list[int] = []
+        for name in final:
+            text = str(name).strip()
+            if not text:
+                continue
+            row = conn.execute("SELECT id FROM entities WHERE lower(name) = lower(?)",
+                               (text,)).fetchone()
+            if not row:
+                return False, f"unknown entity '{text}'", None
+            eid = int(row[0])
+            on_roster = conn.execute(
+                "SELECT 1 FROM roster WHERE entity_id = ? AND session = 'default'",
+                (eid,)).fetchone()
+            if not on_roster:
+                return False, f"'{text}' is not on the payer roster — contract it first", None
+            ids.append(eid)
+        current = {int(r[0]) for r in conn.execute(
+            "SELECT entity_id FROM network_entities WHERE network_id = ?",
+            (int(network_id),))}
+        target = set(ids)
+        to_add = sorted(target - current)
+        to_remove = sorted(current - target)
+        for eid in to_add:
+            conn.execute("INSERT OR IGNORE INTO network_entities (network_id, entity_id) "
+                         "VALUES (?, ?)", (int(network_id), eid))
+        if to_remove:
+            marks = ",".join("?" * len(to_remove))
+            conn.execute(
+                f"DELETE FROM network_entities WHERE network_id = ? "
+                f"AND entity_id IN ({marks})", [int(network_id), *to_remove])
+        conn.commit()
+    finally:
+        conn.close()
+    msg = f"Applied the plan to '{net['name']}': +{len(to_add)} added, -{len(to_remove)} removed"
+    rescore = _score_network(db_path, int(network_id))
+    return True, msg, rescore
 
 
 def _save_network(db_path, body: dict) -> tuple[int, str | None]:
@@ -1538,7 +1746,7 @@ HTML = """<!DOCTYPE html>
     <nav class="nav">
       <a class="nav-item active" data-view="roster" href="#"><span class="icon">◐</span>Roster</a>
       <a class="nav-item" data-view="networks" href="#"><span class="icon">◎</span>Networks</a>
-      <a class="nav-item" data-view="optimization" href="#"><span class="icon">⚙</span>Optimization<span class="badge">soon</span></a>
+      <a class="nav-item" data-view="optimization" href="#"><span class="icon">⚙</span>Optimization</a>
       <a class="nav-item" data-view="universe" href="#"><span class="icon">⚕</span>Healthcare Universe</a>
       <a class="nav-item" data-view="docs" href="#"><span class="icon">▤</span>Documentation</a>
     </nav>
@@ -1638,23 +1846,21 @@ HTML = """<!DOCTYPE html>
 
   <div class="view" data-view="optimization">
     <div class="panel" style="max-width:880px">
-      <h2 class="panel-title">Under construction</h2>
-      <p class="sub" style="margin:8px 0 16px">The optimization section — a single shared roster,
-      its objectives, the candidate lists and the plan — is switched off while the basics are settled.
-      Nothing in this section runs, and nothing anywhere runs by itself: no optimization, no
-      automatic rescoring.</p>
-      <div class="strip">
-        <div class="s"><div class="v">Roster</div><div class="k">contract entities and LOBs — working</div></div>
-        <div class="s"><div class="v">Networks</div><div class="k">save a definition, score it, stored scores — working</div></div>
-        <div class="s"><div class="v">Universe</div><div class="k">browse every entity — working</div></div>
+      <h2 class="panel-title">Network membership optimization</h2>
+      <p class="sub" style="margin:8px 0 16px">The membership search picks a network's entities from
+      the contracted roster — those holding the network's target LOBs — ordered by each add's weighted
+      gain under the network's own objective. Review the plan, then apply it: applying writes the
+      membership and rescores the network. Nothing runs by itself.</p>
+      <div style="display:flex; gap:12px; align-items:flex-end; flex-wrap:wrap">
+        <div class="sel-group" style="margin:0; flex:1; min-width:240px">
+          <label>Network</label>
+          <select id="optnet-select" style="width:100%; padding:7px 9px; border:1px solid #d8d8d0; border-radius:7px; background:#fff"></select>
+        </div>
+        <label class="tgl" style="margin-bottom:6px"><input type="checkbox" id="optnet-swaps" checked> consider swaps</label>
+        <button id="optnet-run" class="btn" style="margin-bottom:2px">Optimize membership</button>
       </div>
-      <p class="hint" style="margin-top:16px">Two decisions decide what comes back here:
-        <b>one roster</b> — the tab will show and score exactly your contracted list, so Add / Remove
-        there change the contracts themselves instead of a throwaway copy; and the
-        <b>combined score across networks</b> — one number weighted by each network's weight, which needs
-        a rule for an entity that helps more than one network.</p>
-      <p class="hint">A network's own score is unaffected: press <i>Score this network now</i> on a
-      network, and it is stored and reused until its entities, radius rule or objective change.</p>
+      <div id="optnet-status" class="muted" style="font-size:12.5px; margin:12px 0 0"></div>
+      <div id="optnet-plan"></div>
     </div>
   </div><!-- /view[optimization] -->
 
@@ -1706,11 +1912,11 @@ let lobEdit = null;  // { entity, lobs } — inline LOB editor on the Roster pag
 function pct(x) { return (x === null || x === undefined) ? '—' : Number(x).toFixed(2) + '%'; }
 function esc(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
 
-const VIEW_TITLES = { roster: 'Roster', networks: 'Networks', optimization: 'Optimization · under construction', universe: 'Healthcare Universe', docs: 'Documentation' };
+const VIEW_TITLES = { roster: 'Roster', networks: 'Networks', optimization: 'Optimization', universe: 'Healthcare Universe', docs: 'Documentation' };
 const VIEW_SUBS = {
   roster: 'Payer-level master roster · contracted entities × LOBs',
   networks: 'Network definitions — each with its own geography, specialties, radius rule and objective',
-  optimization: 'Under construction — nothing here runs; contract entities on Roster, score networks on Networks',
+  optimization: 'Per-network membership search — pick a network, review the plan, apply it',
   universe: 'The full available universe — every entity the payer could contract from',
   docs: 'How this system is built — diagrams first',
 };
@@ -2333,6 +2539,8 @@ const ACTION_LABELS = {
   '/api/delete_network': 'deleting network',
   '/api/network_membership': 'updating network membership',
   '/api/network_rescore': 'scoring network',
+  '/api/optimize_network': 'optimizing network membership',
+  '/api/apply_network_plan': 'applying membership plan',
   '/api/add_roster': 'contracting entity',
   '/api/remove_roster': 'un-contracting entity',
   '/api/set_lobs': 'saving LOBs',
@@ -2868,6 +3076,7 @@ function renderNetworks() {
     });
     list.appendChild(card);
   }
+  fillOptNetworkSelect();
 }
 
 // ---- network membership: entities contracted INTO one network + its stored score ----
@@ -3186,6 +3395,104 @@ document.getElementById('net-save').addEventListener('click', async () => {
   renderNetworks();
 });
 
+// ── optimization (O2): per-network membership search ──
+let optnetPlan = null;   // the last plan rendered — apply writes exactly this
+
+function fillOptNetworkSelect() {
+  const sel = document.getElementById('optnet-select');
+  if (!sel) return;
+  const prev = sel.value;
+  sel.innerHTML = (state.networks || []).map(n =>
+    `<option value="${n.id}">${esc(n.name)}</option>`).join('');
+  if (prev && [...sel.options].some(o => o.value === prev)) sel.value = prev;
+}
+
+function renderOptPlan(data) {
+  const box = document.getElementById('optnet-plan');
+  const st = document.getElementById('optnet-status');
+  optnetPlan = data;
+  if (!box) return;
+  if (data.error) {
+    if (st) st.textContent = '';
+    box.innerHTML = `<div class="muted" style="margin-top:10px">${esc(data.error)}</div>`;
+    return;
+  }
+  const moves = data.moves || [];
+  const moveHtml = moves.length
+    ? '<table class="payer-table compact" style="font-size:12.5px"><thead><tr>'
+      + '<th>#</th><th>Move</th><th class="num">Δ weighted</th></tr></thead><tbody>'
+      + moves.map((m, i) => m.action === 'add'
+          ? `<tr><td>${i + 1}</td><td><b>Add</b> ${esc(m.entity)}</td><td class="num">+${Number(m.delta).toFixed(2)}</td></tr>`
+          : `<tr><td>${i + 1}</td><td><b>Swap</b> out ${esc(m.out)} → in ${esc(m.in)}</td><td class="num">+${Number(m.delta).toFixed(2)}</td></tr>`).join('')
+      + '</tbody></table>'
+    : `<div class="muted" style="padding:8px 0">No improving move — the current membership is already optimal within the eligible set${data.enable_swaps ? ' (adds + swaps considered)' : ' (adds only)'}.</div>`;
+  const pills = ns => (ns || []).map(n => `<span class="lob-badge">${esc(n)}</span>`).join(' ') || '<span class="muted">empty</span>';
+  const delta = Number(data.score_delta || 0);
+  const reach = (data.out_of_reach || []);
+  box.innerHTML = `
+    <div class="strip" style="margin-top:14px">
+      <div class="s"><div class="v">${(data.start || []).length} → ${(data.final || []).length}</div><div class="k">entities, start → final</div></div>
+      <div class="s"><div class="v">${(data.eligible || []).length}</div><div class="k">eligible (roster ∩ LOBs)</div></div>
+      <div class="s"><div class="v">${moves.length}</div><div class="k">moves proposed</div></div>
+      <div class="s"><div class="v">${delta >= 0 ? '+' : ''}${delta.toFixed(2)}</div><div class="k">weighted score delta</div></div>
+    </div>
+    <h3 style="font-size:13px; margin:18px 0 4px">Plan — ordered moves</h3>
+    ${moveHtml}
+    <h3 style="font-size:13px; margin:18px 0 4px">Starting membership</h3>
+    <div>${pills(data.start)}</div>
+    <h3 style="font-size:13px; margin:18px 0 4px">Final membership</h3>
+    <div>${pills(data.final)}</div>
+    ${reach.length ? `<p class="hint" style="margin-top:12px">${reach.length} eligible ${reach.length === 1 ? 'entity is' : 'entities are'} outside this network's reach — no provider within reach of a member cell: ${reach.map(esc).join(', ')}.</p>` : ''}
+    <p style="margin-top:18px">
+      <span class="muted">weighted ${pct(data.score_before)} → <b>${pct(data.score_after)}</b></span>
+      <button id="optnet-apply" class="btn" style="margin-left:12px" ${moves.length ? '' : 'disabled'}>Apply plan</button>
+    </p>`;
+  if (st) st.textContent = `searched in ${data.elapsed}s`;
+  const applyBtn = document.getElementById('optnet-apply');
+  if (applyBtn) applyBtn.addEventListener('click', applyOptNet);
+}
+
+async function runOptNet() {
+  const sel = document.getElementById('optnet-select');
+  const st = document.getElementById('optnet-status');
+  const box = document.getElementById('optnet-plan');
+  const id = sel ? sel.value : '';
+  if (!id) { if (st) st.textContent = 'Save a network first.'; return; }
+  optnetPlan = null;
+  box.innerHTML = '';
+  if (st) st.textContent = 'searching membership… (the app is busy until it returns)';
+  const data = await api('/api/optimize_network', {
+    id: Number(id),
+    enable_swaps: document.getElementById('optnet-swaps').checked,
+  });
+  renderOptPlan(data.result || data);
+}
+
+async function applyOptNet() {
+  if (!optnetPlan) return;
+  const st = document.getElementById('optnet-status');
+  if (st) st.textContent = 'applying plan + rescore…';
+  const data = await api('/api/apply_network_plan', {
+    id: optnetPlan.network_id,
+    final: optnetPlan.final,
+  });
+  if (!data.ok) {
+    if (st) st.textContent = data.error || data.message || 'apply failed';
+    return;
+  }
+  state.log = data.message || state.log;
+  optnetPlan = null;
+  const box = document.getElementById('optnet-plan');
+  if (box) box.innerHTML = '';
+  const rc = data.rescore || {};
+  if (st) st.textContent = rc.error
+    ? `membership applied, but the rescore failed: ${rc.error}`
+    : `applied + rescored in ${rc.elapsed}s — adequacy ${pct(rc.adequacy)} · access ${pct(rc.access)} · weighted ${pct(rc.weighted)}`;
+  await fetchNetworks();
+}
+
+document.getElementById('optnet-run').addEventListener('click', runOptNet);
+
 refresh();
 fetchNetworks();
 </script>
@@ -3194,13 +3501,17 @@ fetchNetworks();
 """
 
 
-# The Optimization section — live-roster scoring, candidate lists, set-asides and
-# the plan — is tabled (owner decision: the roster/network/universe data layer comes
-# first). Its view, its wiring and the in-process scoring engine it drove live at
-# commit dab823e: git show dab823e:src/roster_optimizer/web_app.py
+# The Optimization section returned with O2 (2026-12-16): per-network membership
+# search (_optimize_network), plan apply (_apply_network_plan) and the two O
+# endpoints, built on the per-network engine model (owner decision 2026-12-09,
+# HISTORY §1; S7b stays deferred behind its triggers). The old shared-roster
+# shape it replaces lived at commit dab823e: git show dab823e:src/roster_optimizer/web_app.py.
 # Networks scoring (_score_network) builds its own engine per network from SQLite
-# (reusing a fingerprint-keyed engine cache between rescores) and is unaffected.
-# What remains here is the data layer: SQLite answers every listing.
+# (reusing a fingerprint-keyed engine cache between rescores); the optimizer
+# shares that acquisition (_acquire_network_engine) and restores the saved
+# membership after every search, so a plan is a proposal and the scoring pass
+# never sees search state. What remains here is the data layer: SQLite answers
+# every listing.
 class _State:
     """In-process app state (single-threaded via a lock)."""
 
@@ -3716,8 +4027,11 @@ class OptimizerHandler(BaseHTTPRequestHandler):
         with self.lock:
             state = self.app_state
 
-            # POST surface = the data layer. Every handler below writes SQLite and
-            # returns; none of them touches an in-process engine.
+            # POST surface = the data layer plus the O2 optimizer. The data
+            # handlers write SQLite and return; /api/optimize_network runs the
+            # membership search on the network's engine and writes nothing (a
+            # plan is a proposal), and /api/apply_network_plan writes the
+            # membership and rescores through the standard scoring pass.
             if path == "/api/network_membership":
                 nid, ent = body.get("id"), body.get("entity")
                 if not nid or not ent:
@@ -3744,6 +4058,39 @@ class OptimizerHandler(BaseHTTPRequestHandler):
                 self._send_json(200 if "error" not in result else 500,
                                 {"result": result,
                                  "detail": _network_detail_safe(db_path, int(nid), state.payer_roster)})
+                return
+            if path == "/api/optimize_network":
+                nid = body.get("id")
+                if not nid:
+                    self._send_json(400, {"error": "missing id"})
+                    return
+                db_path = self.server.app_db_path  # type: ignore[attr-defined]
+                try:
+                    result = _optimize_network(
+                        db_path, int(nid),
+                        enable_swaps=bool(body.get("enable_swaps", True)))
+                except Exception as e:
+                    self._send_json(500, {"error": f"optimization failed: {e}"})
+                    return
+                self._send_json(200 if "error" not in result else 500,
+                                {"result": result})
+                return
+            if path == "/api/apply_network_plan":
+                nid, final = body.get("id"), body.get("final")
+                if not nid or not isinstance(final, list):
+                    self._send_json(400, {"error": "missing id or final membership"})
+                    return
+                db_path = self.server.app_db_path  # type: ignore[attr-defined]
+                try:
+                    ok, msg, rescore = _apply_network_plan(db_path, int(nid), final)
+                except Exception as e:
+                    self._send_json(500, {"error": f"apply failed: {e}"})
+                    return
+                payload = {"ok": ok, "message": msg,
+                           "detail": _network_detail_safe(db_path, int(nid), state.payer_roster)}
+                if rescore is not None:
+                    payload["rescore"] = rescore
+                self._send_json(200 if ok else 400, payload)
                 return
             if path == "/api/add_roster":
                 entity = body.get("entity")

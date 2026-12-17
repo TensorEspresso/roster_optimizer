@@ -1,12 +1,14 @@
 # Roster Optimizer — The Plan (single source)
 
-**Updated:** 2026-12-10 — product-model clarification (§1.2): the contract unit is **(entity, LoB)**
-and network membership is **chosen, not derived** — driven by each network's objective (narrow vs.
-broad). Prior: 2026-12-09 docs-cleanup pass (status conformed to code, HISTORY split, stale refs
-removed).
+**Updated:** 2026-12-17 — **O3 design settled** (owner discussion: cost model, greedy roster-first
+search, entity identity, size penalty, S7b deferral — §5.2). Prior: 2026-12-16 — O1.1/O1.2 search
+mechanics shipped (`a8b182c`) and **O2 network-scoped
+search shipped** (per-network membership optimizer on the per-network engine model; S7b stays
+deferred behind its triggers). Prior: 2026-12-10 product-model clarification (§1.2) — the contract
+unit is **(entity, LoB)** and network membership is **chosen, not derived**.
 **Status:** Data layer DONE on real national data · five sections built · **Scoring Engine** S1–S9
-DONE (S7b deferred; C++ bench binary open) · **Optimization Engine** O1–O4 = the remaining build
-work · GPU track = separate pillar.
+DONE (S7b deferred; C++ bench binary open) · **Optimization Engine** O1.1/O1.2 + O2 shipped
+2026-12-16; O3–O4 = the remaining build work · GPU track = separate pillar.
 
 This document is the ONLY plan. It supersedes every earlier edition (the merged narrative and the
 full chronological log live in `docs/HISTORY.md`; pre-consolidation editions are in git).
@@ -74,14 +76,14 @@ rename was not executed; see `docs/HISTORY.md` §3.
 
 ## 2. Sections
 
-Left sidebar, five sections. All built; Roster and Optimization become network-scoped as the O
-work lands.
+Left sidebar, five sections. All built; the Optimization view is network-scoped (O2 shipped
+2026-12-16). The Roster stays the payer-level master by product model (§1.2).
 
 | Section | What it does today (verified 2026-12-09) | What it waits on |
 |---|---|---|
-| **Roster** | Payer-level master read from the `roster` table: roll-up cards + entity table with LOB badges, inline LOB pill editor (`POST /api/set_lobs`), "X of Y" provider counts (here · total everywhere), Add/Remove round-trips verified against the payer table. | O2 (network-scoped view), O3 (cost terms behind "extend") |
+| **Roster** | Payer-level master read from the `roster` table: roll-up cards + entity table with LOB badges, inline LOB pill editor (`POST /api/set_lobs`), "X of Y" provider counts (here · total everywhere), Add/Remove round-trips verified against the payer table. | O3 (cost terms behind "extend") |
 | **Networks** | Network definition: state→county cascade + specialty chips + radius rule (one global radius / editable radii per county type — urban / suburban / rural) + per-network objective weights; saved membership, the stored score with staleness flags, per-entity service rows. The networks table is the app's only scope source. | S7b only for overlapping suites (deferred); U2 rides the O work |
-| **Optimization** | **Parked** (owner decision 2026-12-02): the sidebar entry carries a `soon` badge, the view says so, and no endpoint behind it is open. Its view, client wiring and the in-process engine it drove live at commit `dab823e` — the optimization UI returns as one change from there, plus the O endpoints. | O1–O4 |
+| **Optimization** | **Live** (O2 shipped 2026-12-16): the per-network membership optimizer. Pick a network, run the scoped search over (roster ∩ target LoB ∩ reach), see the ordered move plan, then Apply to write membership + rescore. Running a plan is a read-only proposal until you Apply (`POST /api/optimize_network`, `POST /api/apply_network_plan`). The old shared-roster UI at `dab823e` stays tabled; O2 uses new `optnet-*` ids. | O3 (collective objective + extension economics), O4 (gates) |
 | **Healthcare Universe** | The whole national universe, **un-scoped**: name/state/specialty/county filters with state→county cascade, roll-up, Add/Remove per row, `out_of_scope` marking; no LOBs by design. Sub-second national search (SQLite-direct). | nothing pending |
 | **Documentation** | In-app sub-tabs — **Scoring Engine** (the provider/member journeys, the measured pair-test and byte budget, toy-example panels as native inline SVG), **Hardware Stack** (topology, three machines, measured timings, as-of stamp), **Data Layer** (source pins → builder → the thirteen-table schema with real counts). Deep links `/#docs` and `/#docs/scoring`; `/docs` 302s there. | build-out paused by owner 2026-12-01; resume when the O work lands new surfaces |
 
@@ -96,9 +98,11 @@ work lands.
 | Server-side tables | Every table in Roster and Universe is server-side paginated + searched (name / specialty / county) with roll-ups from SQL aggregates — these tables hold hundreds of thousands to millions of rows; no full-pool Python renders. |
 | Vocabulary | *members* = people, never entities. User-facing provider counts are **providers within scope** (geography AND specialty), never "rows". Counts in table cells are bare numbers; full lists live in hover tooltips. |
 
-**Open decision (owner):** Add contracts a single org-NPI record; NPD carries ~700 same-named
-"ABILITY NETWORK" org records (site-level org NPIs). Should Add merge the whole same-name family?
-Pending — it defines entity identity for O3.
+**Entity identity (settled 2026-12-17 discussion):** contract a **single org-NPI record**; do
+**not** merge by name. NPD carries ~700 same-named "ABILITY NETWORK" org records (site-level org
+NPIs), and names are fuzzy — same-named records are distinct registrations, so a name merge would
+conflate them. If a family of related sites should count as one, that is an explicit, manual
+grouping, not an automatic match. This defines entity identity for O3.
 
 ---
 
@@ -304,8 +308,8 @@ what became of each row, in `docs/HISTORY.md` §3 — do not "finish" it without
 ### 4.4 Cost model
 The 2026-12-01 measured cost model (pair counts and hot-state bytes per scope) and the six-defect
 list are historical records — `docs/HISTORY.md` §4. All six engine defects were fixed by S1–S9 on
-2026-12-08; the seventh (`search.py`'s quadratic pandas concat per add, `_add_entity`) is **O1's
-work, still open**. Current measured performance: `engine/bench/baseline_2026-12-08.txt` — five
+2026-12-08; the seventh (`search.py`'s quadratic pandas concat per add, `_add_entity`) was fixed
+by **O1.1** on 2026-12-16. Current measured performance: `engine/bench/baseline_2026-12-08.txt` — five
 real networks; candidate deltas 1.5–4.5 ms end-to-end through the Python bridge (the warm
 OR+popcount core is sub-millisecond); add/remove ~0.001–0.010 s; MI statewide build 3.3 s; warm
 switch 0.0 s.
@@ -321,7 +325,7 @@ switch 0.0 s.
 | S5 — providers by reach | build-time reach index; unconditional; `load_pool` never strips geographically | adequacy/access monotonic up on all five networks |
 | S6 — disk cache | serialized build state → `engine/cache/<sha1>/engine.bin` + `meta.pkl`; atomic write; stable hashlib key | `test_s6_disk_cache.py`; MI cold 11.0 s → 3.7 s |
 | S7a — shared pool pickle | one pool pickle per database + process cache | bundle metas ~80 MB → ~204 KB |
-| S7b — per-network views | **DEFERRED** (owner, 2026-12-08) — needs C++ state refactor + memory budget; payoff lands when overlapping suites exist (rides O2/O3) | — |
+| S7b — per-network views | **DEFERRED** (owner, 2026-12-08) — needs C++ state refactor + memory budget; payoff lands when overlapping suites exist (rides O2/O3). O2 ships on the per-network engine model (decision 2026-12-09, HISTORY §1) | — |
 | S8 — gates | warm switch < 1 s, SE-MI build ≤ 15 s, MI statewide ≤ 60 s budgets; reach-pool adequacy ≥ county-scoped | `tests/test_network_scale.py` — green 2026-12-08; see fixture note below |
 | S9 — threading | parallel reach-index build over (entity, specialty) items; lock-free merge, per-key order preserved | MI build 3.84 → 3.31 s; determinism stress gates |
 
@@ -345,7 +349,7 @@ national scope reachable at all.
 
 ---
 
-## 5. Optimization Engine — the remaining work (O1–O4)
+## 5. Optimization Engine — the remaining work (O1 remainder, O3–O4)
 
 *The engine that does the optimization: greedy local search, evaluated through the Scoring Engine.*
 
@@ -374,21 +378,58 @@ national scope reachable at all.
   views (S7b), and cost terms (O3). The real-DB roster currently carries 8 entities.
 
 ### 5.2 The work
-- **O1 — search mechanics.** Lazy greedy with cached marginal gains + an upper-bound prefilter;
-  swaps ranked by `gain(out) − loss(in)`, evaluated exactly only for top-K pairs. Fix the
-  quadratic pandas concat per add (`_add_entity`, `search.py:146–152`). **Unlocked** — S3/S4 shipped.
-- **O2 — network-scoped search.** Each network's candidate set and the **membership choice** over
-  it — membership is chosen, not derived, so this is subset selection over (roster ∩ target LoB ∩
-  reach), not a pure projection; an ad-hoc geography is just a saved network. **Needs:** S7b — or
-  an owner call to defer overlapping-network support — and the shelved UI returns from `dab823e` as
-  one change, plus the O endpoints.
-- **O3 — the collective objective.** `Σ_networks (suite_weight × score) − costs`, with a **two-layer
-  move set**: roster moves (**add** / **extend** / **remove** an (entity, LoB) contract — extend is
-  the cheaper amendment and the distinguishing feature: prefer amending an already-contracted entity
-  into a new LoB over a fresh contract at comparable marginal benefit) and **membership moves**
-  (assign / unassign an eligible entity ↔ a network, driven by each network's narrow-vs-broad
-  objective). **Needs:** the entity-identity decision (§2), the per-LoB contract representation and
-  the narrow-vs-broad mechanism (§1.2), and S7b for per-network views.
+- **O1 — search mechanics.** **O1.1 + O1.2 shipped 2026-12-16** (`a8b182c`): O1.1 roster
+  bookkeeping — the entity-name set is the source of truth, the provider-row DataFrame is
+  materialized from the pool on demand, the quadratic per-add concat is gone, matching is
+  case-insensitive; O1.2 upper-bound prefilter — additive ABI `engine_touchable_entities` exports
+  the reach-index contributor set and `_candidates` skips non-contributors, guarded to metric-free
+  objectives where the skip is exact (IN statewide 261,965 → 20,051 candidates; exactness gate
+  max |delta| 0.000e+00). **Still open from this item:** lazy greedy with cached marginal gains;
+  swaps ranked by `gain(out) − loss(in)`, evaluated exactly only for top-K pairs.
+- **O2 — network-scoped search. SHIPPED 2026-12-16.** The per-network membership optimizer: the
+  candidate set is (payer roster ∩ network target LoB ∩ reach) — subset selection, since membership
+  is chosen, not derived; an ad-hoc geography is just a saved network. Ships on the current
+  per-network engine model (owner decision 2026-12-09, HISTORY §1) — S7b stays deferred behind its
+  three triggers, and networks 32/33 do not overlap. Mechanism: `RosterOptimizer` gained an
+  `eligible_entities` gate; `_score_network`'s engine acquisition was extracted to
+  `_acquire_network_engine` (shared warm cache); `_optimize_network` runs the scoped search and
+  returns a **proposal** (restores the saved membership before returning — writes nothing),
+  `_apply_network_plan` is the sole writer (membership edits + rescore, keeping the roster-master
+  gate). The Optimization view returns under new `optnet-*` ids — the old shared-roster UI at
+  `dab823e` stays tabled. Real-data proof (read-only): net 33 TX 3→5 members (9.78→9.83), net 32 IN
+  5→6 (17.95→18.35), proposal invariant held on both. 5 gate tests (`test_network_optimize.py`);
+  suite 65 → 70.
+- **O3 — the collective objective. Design settled 2026-12-17 (owner discussion); build not started.**
+  Optimize the **whole suite** at once: `Σ_networks (suite_weight × score) − costs`. Search space =
+  the **universe cut by reach** — entities whose providers reach the networks' members (the O1.2
+  touchable prefilter makes the cut), not the contracted roster alone. Two decision layers: roster
+  moves (**add** a new (entity, LoB) contract / **extend** an already-contracted entity into a new
+  LoB / **remove** a contract) and **membership moves** (assign / unassign an eligible entity ↔ a
+  network).
+  - **Cost model (shape owner-confirmed):** contracting has a cost; extending has a cost **lower than
+    a fresh contract** (the "cheaper amendment" — recommended extend = 0.5 × contract); membership is
+    **free**. Costs live on the objective scale (same units as Σ suite_weight × score), so a contract
+    is added only when (objective gain) − (cost) > 0. Removal is free — it never helps under
+    adequacy/access and only becomes a real move once column metrics exist. Exact magnitudes are
+    tuning knobs, to calibrate against real runs.
+  - **Membership is chosen by the objective** — not derived, not cost-gated.
+  - **Search: greedy roster-first.** Add the entity with the largest **net** gain (gain − cost > 0),
+    re-derive membership, repeat. This lifts the existing Phase 1 greedy-add to the suite objective.
+    Joint optimization (moves that only pay off together) is a later upgrade if greedy leaves value on
+    the table.
+  - **Entity identity (resolves §2's open decision):** contract a **single org-NPI record**; do
+    **not** merge by name — names are fuzzy and same-named org records are distinct registrations. A
+    family counted as one is an explicit, manual grouping.
+  - **Narrow-vs-broad:** a per-network **linear size penalty** — subtract λ × (entities in the
+    network); assign an entity only when its score gain beats λ. High λ = narrow, low λ = broad.
+    Shaped into the objective now as a slot; switched on later.
+  - **S7b stays deferred.** The per-network engine is parallel-friendly (independent instances; the
+    CDLL bridge releases the GIL; the server is ThreadingHTTPServer), so a small suite scores each
+    network in parallel with no shared state. Reactivate S7b only when a large, heavily overlapping
+    suite makes scoring slow. (One engine instance is single-threaded by design — parallelism is
+    across networks, not concurrent calls into one instance.)
+  - **Needs (engineering, falls out of O3):** LOB visible to the engine; the per-LoB contract
+    representation in the move set.
 - **O4 — gates.** Every O1/O3 claim gets a measured baseline in `engine/bench/` (or `runs`), same
   discipline as `gpu/bench/`. A search improvement that changes scores beyond the S8 tolerance is
   a regression, not a win.
@@ -402,11 +443,13 @@ rearchitecture. Component IDs (S#/O#/D#/U#) supersede plan-phase numbers; code r
 
 ## 6. Order of operations (2026-12-09)
 
-1. **O1** search mechanics (unlocked) → **O2** network-scoped search (needs the S7b/deferral call)
-   → **O3** collective objective with extension economics (needs entity identity) → **O4** gates.
+1. **O1** search mechanics (O1.1/O1.2 shipped 2026-12-16; lazy greedy + swap ranking open) →
+   **O2** network-scoped search (**shipped 2026-12-16** — per-network engine model) → **O3**
+   collective objective with extension economics (needs entity identity) → **O4** gates.
 2. **D1** builder data-quality check; **D3** refresh/dedup ops as they come due.
-3. **U1/U2** — the network-scoped UI rides the O work: the Optimization view returns from
-   `dab823e` + new endpoints; Networks shows per-network scores as the O surfaces land.
+3. **U1/U2** — the network-scoped UI rides the O work: the Optimization view returned with O2
+   (2026-12-16) under new `optnet-*` ids (not a literal restore of `dab823e`); Networks already
+   shows per-network scores.
 4. Documentation build-out resumes when the O work lands new surfaces (paused by owner 2026-12-01).
 
 Old phase numbers, for anything that still cites them: Phase 1 = done (§7) · Phase 2.0–2.6 → S1–S7 ·

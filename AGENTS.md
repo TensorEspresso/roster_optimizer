@@ -3,14 +3,17 @@
 **Read `docs/PLAN.md` first** — it is the single plan, organized around the app's own shape:
 **Sections · Data layer · Scoring Engine · Optimization Engine** (§1 is the mental model).
 **Done:** the real data layer (CMS NPD universe + CMS QHP membership → `data/roster_real.db`),
-all five sections (Roster, Networks, Optimization, Healthcare Universe, Documentation), and the
+all five sections (Roster, Networks, Optimization, Healthcare Universe, Documentation), the
 Scoring Engine rework **S1–S9** (2026-12-08 — locality, incremental adequacy/access, providers by
 reach, disk cache, shared pool, gates, threading; S7b deferred, the C++ bench binary open; the
-numpy parity reference retired 2026-12-08 — the native engine is the only scoring implementation,
-suite 55). **Next:** Optimization Engine items **O1–O4** (search mechanics → network-scoped
-search → collective objective with extension economics; O2 needs the deferred S7b or an owner
-call to defer overlapping-network support, O3 needs the entity-identity decision), data-layer
-**D1/D3** as due, then documentation. Evidence for the data sources:
+numpy parity reference retired 2026-12-08 — the native engine is the only scoring implementation),
+and the Optimization Engine **O1.1/O1.2 + O2** (2026-12-16 — O1 search mechanics: roster
+bookkeeping + the `engine_touchable_entities` upper-bound prefilter; O2 network-scoped search:
+the per-network membership optimizer, proposal-then-apply, on the per-network engine model),
+suite 70. **Next:** Optimization Engine items **O3–O4** (O3 design settled 2026-12-17 — cost model,
+greedy roster-first, entity identity resolved, size penalty, S7b deferred; build not started; O4
+measured gates), data-layer **D1/D3** as due,
+then documentation. Evidence for the data sources:
 `docs/ASSESSMENT_npd_qhp_data_layer.md`; the decision log: `docs/HISTORY.md`. Work IDs are
 component-prefixed deliberately: "Phase 1 / Phase 2" in `search.py` mean the optimizer's
 add-then-swap **search phases**, not plan phases.
@@ -35,16 +38,19 @@ county type — urban / suburban / rural), per-network objective, saved membersh
 `/api/network_membership`, `/api/network_rescore`). **Healthcare Universe** = every entity in
 the database, national and un-filtered, searchable and paged, with an **Add** button per row
 (`POST /api/add_roster` contracts: tags `commercial` if unset, inserts the roster row).
-**Optimization** = under construction: the sidebar entry carries a `soon` badge, the view says
-so, and it has no open endpoints — its view, wiring and the in-process engine it drove
-live at commit `dab823e`: `git show dab823e:src/roster_optimizer/web_app.py`.
+**Optimization** = live (O2, 2026-12-16): the per-network membership optimizer — pick a network,
+run the scoped search over (roster ∩ target LoB ∩ reach), see the ordered move plan, then Apply
+to write membership + rescore (`POST /api/optimize_network` proposes and writes nothing;
+`POST /api/apply_network_plan` is the sole writer). The old shared-roster UI at `dab823e` stays
+tabled; O2 uses new `optnet-*` ids.
 **Documentation** = Scoring Engine / Hardware Stack / Data Layer / Engine Tour tabs; the
 Engine Tour embeds `docs/learning/engine_tour.html` (the learning tour, beside
 `docs/learning/LEARNING_PLAN.md`) at `/assets/engine-tour`, deep-linked `/#docs/tour`; the
 county-map figure data is an asset (`docs/assets/geo_figure.json` → `/assets/geo-figure.json`). No LOBs by
 design on the Universe page. Nothing is held in memory as a second copy of the tables: no
-working roster, no candidate list, no set-asides, no scoring window. The only engine user is
-`_score_network`, which builds one per network from SQL and stores the result. It may hold a
+working roster, no candidate list, no set-asides, no scoring window. The engine users are
+`_score_network` and `_optimize_network` (both via `_acquire_network_engine`); `_score_network`
+builds one per network from SQL and stores the result. It may hold a
 small LRU of built engines (plus the scope DataFrames that built them) so repeated rescores skip
 load and build — derived state, keyed by database-file birthtime and a fresh county-type read,
 dropped when the database is rebuilt or county types change, never authoritative and never
@@ -67,11 +73,11 @@ falls back to a full recompute. Service rows are independent per entity, so this
   unrunnable scope exits with a hint. The headless CLI optimizer run is retired — pass `--web`.
   See README for the full option list.
 - **Native engine** (only path): requires `engine/native/build/libengine.dylib` (build: `cd engine/native && cmake -B build -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release && cmake --build build`).
-- **Interactive web UI**: `--web` (default port 8765, `--web-port` to change, `--web-host 0.0.0.0` to serve on LAN). Requires the native engine for network scoring only. Sidebar navigation (Roster / Networks / Optimization / Healthcare Universe / Documentation); contracting with Add/Remove on the Universe and Roster pages; LOB editing on the Roster page (inline pill editor → `POST /api/set_lobs` writes `entities.lobs`); the network editor with the state → county cascade, specialty chips, radius modes and per-network weights; "Score this network now" per network; the universe search (q / state / county / specialty / sort, paged, national); and a status line that reports the in-flight write. Nothing is loaded at boot: the boot line says so.
+- **Interactive web UI**: `--web` (default port 8765, `--web-port` to change, `--web-host 0.0.0.0` to serve on LAN). Requires the native engine for network scoring only. Sidebar navigation (Roster / Networks / Optimization / Healthcare Universe / Documentation); contracting with Add/Remove on the Universe and Roster pages; LOB editing on the Roster page (inline pill editor → `POST /api/set_lobs` writes `entities.lobs`); the network editor with the state → county cascade, specialty chips, radius modes and per-network weights; "Score this network now" per network; the per-network membership optimizer (Optimization view: run a scoped plan, then Apply); the universe search (q / state / county / specialty / sort, paged, national); and a status line that reports the in-flight write. Nothing is loaded at boot: the boot line says so.
 - **Build the real (national) database — the data layer**: `python tools/build_real_database.py` — streaming NPD + QHP ingest → `data/roster_real.db` (`--db`, `--sources data/sources`, `--qhp-db`, `--limit` for a partial build, `--keep-staging`). Source archives are SHA256-pinned in `data/sources/`; that set's fingerprint is written to `build_info`. National build ≈ 15 min / 242 MB.
 - **Build the dev database (precursor — footnote)**: `python tools/build_database.py` — generates the synthetic dataset in memory and writes `data/roster.db` (`--output`, `--layout se_michigan|national`, `--seed`/`--entities`/`--members` to vary, `--roster` to seed the roster table — which is the
 roster the app serves — `--lobs`/`--weights` to seed LOBs or override the stored objective). This is a dev convenience, not part of the project — the data layer is the schema, not the generator.
-- **Tests**: `python -m pytest tests/` — 55 tests (schema, roster/LOB round-trips, network scope/service/staleness, county-type radius modes, markup/terminology, docs-page tripwires incl. the Engine Tour tab). Standalone gates — run directly, not collected: `tests/test_s3_union_parity.py` (S3 union), `tests/test_s6_disk_cache.py` (S6 disk cache); `tests/test_network_scale.py` is a manual scale script (re-point its network ids before running — PLAN §4.5)
+- **Tests**: `python -m pytest tests/` — 70 tests (schema, roster/LOB round-trips, network scope/service/staleness, county-type radius modes, markup/terminology, docs-page tripwires incl. the Engine Tour tab, search mechanics + touchable prefilter, network-scoped optimization). Standalone gates — run directly, not collected: `tests/test_s3_union_parity.py` (S3 union), `tests/test_s6_disk_cache.py` (S6 disk cache); `tests/test_network_scale.py` is a manual scale script (re-point its network ids before running — PLAN §4.5)
 - **Lint**: `ruff check .` (selects: E F W I N UP B SIM; use `--fix --unsafe-fixes`)
 - **Type check**: `mypy src/roster_optimizer` (note: `disallow_untyped_defs = false`)
 
@@ -90,11 +96,11 @@ Two pillars in one repo — see `README.md` for the full tree:
 | `main.py` | CLI entry point (argparse; `--db`, `--web`, `--web-host`, `--web-port`) — native engine required |
 | `config.py` | `OptimizerConfig` dataclass with `__post_init__` validation |
 | `database.py` | SQLite loader — `load_all(db)` → `(pool, members, thresholds, initial_roster)`; `load_weights_from(db)` |
-| `fast_engine.py` | ctypes bridge to the native C++ engine (`NativeEngine`): `score()`, `score_candidate()`, `distance_score()`, `weighted_score()`, `weighted_score_candidate()`, the `delta_*` wrappers, `set_objective()`, `add()`/`remove()`/`clear()`, `set_aside()`, `roster_entities()`, `aside_entities()`, `cache_stats()`, `save()`/`load()` (S6 disk cache) |
-| `web_app.py` | Stdlib single-page web UI (`run_web_app`): one `_State` (config + scope) + `HTML` (the whole page as one string) + the request handlers. Every listing is a SQL read at request time; `_score_network` is the only engine user. |
+| `fast_engine.py` | ctypes bridge to the native C++ engine (`NativeEngine`): `score()`, `score_candidate()`, `distance_score()`, `weighted_score()`, `weighted_score_candidate()`, the `delta_*` wrappers, `set_objective()`, `add()`/`remove()`/`clear()`, `set_aside()`, `roster_entities()`, `aside_entities()`, `cache_stats()`, `touchable_entities()` (O1.2 prefilter), `save()`/`load()` (S6 disk cache) |
+| `web_app.py` | Stdlib single-page web UI (`run_web_app`): one `_State` (config + scope) + `HTML` (the whole page as one string) + the request handlers. Every listing is a SQL read at request time; `_score_network` and `_optimize_network` are the engine users (via `_acquire_network_engine`); `_apply_network_plan` is the sole membership writer. |
 | `schema.py` | The 13 table definitions + `SCHEMA_VERSION`; `create_schema` is additive/migrating |
 | `scope.py` | Scope from the networks table (`derive_scope_from_networks`, `empty_scope`, `network_scope_spec`, `scope_hash`) |
-| `search.py` | `RosterOptimizer` — phase 1 (greedy adds), phase 2 (swaps), first-improvement or steepest ascent, native engine only |
+| `search.py` | `RosterOptimizer` — phase 1 (greedy adds), phase 2 (swaps), first-improvement or steepest ascent, native engine only; touchable upper-bound prefilter (O1.2) + `eligible_entities` network gate (O2) |
 
 ## The data layer
 The data layer is the database schema — that is all the app knows about data. Thirteen tables:
@@ -116,7 +122,7 @@ generator (`tools/synthetic_data.py`) is a dev-time precursor, not part of the a
 - **Roster tracking**: Roster maintained as a live DataFrame (append on add, filter on remove) instead of reconstructing from entity set. Eliminates `entity_map` pre-computation.
 - **Member filtering**: members and thresholds are scope-filtered at load time (`load_all`); the pool stays national — providers are scoped by reach, never geographically (S5).
 - **Weighted objectives**: the native engine owns the full weighted formula — `engine_set_objective()` sets the session weights (per tracked metric column + distance_weight), `engine_score_weighted()` / `engine_score_weighted_candidate()` compute it. Columns normalized to 0-100 via pool min/max; the distance objective is radius-normalized — each member contributes max(0, 1 − d/r) against the cell radius r (0-100), no singleton-roster normalization. Running roster metric sums are maintained incrementally on add/remove — a candidate evaluation is a single native call (1.5–4.5 ms end-to-end through the bridge on the five real-data networks — engine/bench/baseline_2026-12-08.txt; the warm OR+popcount core is sub-millisecond). Configured via `OptimizerConfig.metric_weights` + `distance_weight`, the stored `weights` table (build-time default), or per network in the network editor (stored in `networks.weights` and applied when that network is scored). Adequacy is always the remainder: `1.0 - distance_weight - sum(metrics)` — the engine's internal *access* is the public adequacy, and its *distance_weight* is the public access weight.
-- **Answer from the tables**: a request reads SQLite and returns. The only in-process objects allowed are config, the scope label, a memo over immutable build-time counts, and the warm-engine cache plus the service-row validity record inside `_score_network` (a small LRU of built engines + their scope DataFrames, and a per-network inputs-key record; database-file birthtime and county types are the invalidation signals, so score writes never invalidate them). The native engine appears only inside `_score_network`, which loads that network's own rows, scores them and writes `network_scores`. Do not add a second copy of a table to `_State`.
+- **Answer from the tables**: a request reads SQLite and returns. The only in-process objects allowed are config, the scope label, a memo over immutable build-time counts, and the warm-engine cache plus the service-row validity record inside `_score_network` (a small LRU of built engines + their scope DataFrames, and a per-network inputs-key record; database-file birthtime and county types are the invalidation signals, so score writes never invalidate them). The native engine appears only inside `_score_network` and `_optimize_network` (both via `_acquire_network_engine`), which load that network's own rows, score them and write `network_scores`; `_apply_network_plan` is the sole writer of `network_entities`. Do not add a second copy of a table to `_State`.
 - **Python 3.9**: Use `from __future__ import annotations` for `X | None`, `list[X]` syntax.
 - **Ruff isort**: `scripts` is `known-first-party` alongside `roster_optimizer`.
 
@@ -135,7 +141,7 @@ Read `gpu/PROJECT_PLAN.md` for the three-node design and Phase 0–5 milestones 
 - `engine/native/engine.cpp` materializes county-local coverage masks lazily per (entity, cell) into a byte-capped cache; the coverage gate is a squared-chord dot product on build-time unit vectors with an adequacy_reach prune per county (S2, 2026-12-08). No O(members × providers) pass at build.
 - Scoring = OR over in-roster bitsets + popcount; through the Python bridge a candidate delta measures 1.5–4.5 ms end-to-end on the five real-data networks (engine/bench/baseline_2026-12-08.txt).
 - `engine_score_candidate` / `engine_score_distance_candidate` / `engine_score_weighted_candidate` (Python `score_candidate` / `distance_score_candidate` / `weighted_score_candidate`, plus `delta_*` wrappers) give delta evaluation without any rebuild. There is no `swap_score` — a swap evaluates as remove + add.
-- `set_aside(entity, true)` excludes an entity from all scoring — the set-aside state is just a flag, no rebuild. (Library capability: the web app stopped exposing set-asides when the Optimization section was tabled.)
+- `set_aside(entity, true)` excludes an entity from all scoring — the set-aside state is just a flag, no rebuild. (Library capability: the web app does not expose set-asides — O2's per-network optimizer assigns/unassigns membership directly.)
 - The web UI and CLI share the same `NativeEngine` code path (only path — no BallTree fallback).
-- C ABI in `engine/native/engine.h` (22 functions): `engine_build` / `engine_free` / `engine_score` / `engine_score_candidate` / `engine_score_distance` / `engine_score_distance_candidate` / `engine_score_weighted` / `engine_score_weighted_candidate` / `engine_set_objective` / `engine_add` / `engine_remove` / `engine_clear_roster` / `engine_set_aside` / `engine_is_in_roster` / `engine_is_aside` / `engine_entity_count` / `engine_cell_count` / `engine_stats` / `engine_distance_stats` / `engine_serialize_size` / `engine_serialize` / `engine_deserialize`.
+- C ABI in `engine/native/engine.h` (23 functions): `engine_build` / `engine_free` / `engine_score` / `engine_score_candidate` / `engine_score_distance` / `engine_score_distance_candidate` / `engine_score_weighted` / `engine_score_weighted_candidate` / `engine_set_objective` / `engine_add` / `engine_remove` / `engine_clear_roster` / `engine_set_aside` / `engine_is_in_roster` / `engine_is_aside` / `engine_entity_count` / `engine_cell_count` / `engine_stats` / `engine_distance_stats` / `engine_touchable_entities` / `engine_serialize_size` / `engine_serialize` / `engine_deserialize`.
 - Windows: same CMake build, no WSL. The Python bridge (`fast_engine.py`) auto-discovers `libengine.dylib` / `libengine.so` / `engine.dll` under `native/build/`.

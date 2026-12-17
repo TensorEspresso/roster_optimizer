@@ -270,6 +270,59 @@
   full Build/View split stays deferred behind its three triggers (first overlapping network
   pair; suite > ~8 engines or ~2 GB resident; a surface needing ad-hoc geography < 2 s); O2
   ships on the current per-network engine model. Suite stays 53; S6 gates A–H pass.
+- **O1 search mechanics shipped (2026-12-16, `a8b182c`).** Sub-numbered because the O1 spec had
+  three mechanics and two shipped. **O1.1 roster bookkeeping:** the entity-name set is the source
+  of truth and the provider-row DataFrame is materialized from the pool on demand (cached,
+  invalidated on every add/remove) — the seventh defect (the quadratic per-add pandas
+  filter+concat, `_add_entity`) is gone; entity matching is case-insensitive. **O1.2 upper-bound
+  prefilter:** additive ABI `engine_touchable_entities` exports the build-time reach-index
+  contributor set (lazy, cached natively, survives the S6 disk round-trip); `_candidates` skips
+  non-contributors only when every metric weight is 0 — the guard is exactness: a non-contributor's
+  weighted delta is exactly 0 only when the objective has no metric term (a metric weight shifts
+  the normalized sums even with zero geographic reach). Real-data proof, network 32 (IN
+  statewide): 261,965 → 20,051 candidates per sweep (92.3% cut); exactness gate max |delta|
+  0.000e+00. 8 gate tests (`test_search_mechanics.py`, `test_touchable_prefilter.py`); suite
+  57 → 65. **Open from the O1 spec:** lazy greedy with cached marginal gains and top-K swap
+  ranking (`gain(out) − loss(in)`) — the shipped loops still recompute candidates per round and
+  evaluate all swap pairs.
+- **O2 network-scoped search shipped (2026-12-16).** The Optimization section returned from its
+  2026-12-02 parking as the **per-network membership optimizer** (owner decision 2026-12-09: ships
+  on the per-network engine model; S7b stays deferred behind its three triggers — networks 32/33 do
+  not overlap). The candidate set is (payer roster ∩ network target LoB ∩ reach) — subset selection,
+  since membership is chosen, not derived. Mechanism: `RosterOptimizer` gained an `eligible_entities`
+  gate; `_score_network`'s engine acquisition was extracted to `_acquire_network_engine` (shared
+  warm cache, fingerprint-keyed); `_optimize_network` runs the scoped search and returns a
+  **proposal** — it restores the saved membership before returning and writes nothing;
+  `_apply_network_plan` is the sole writer (membership edits + rescore, keeping the roster-master
+  gate: no un-contracted entity, ever). Endpoints `POST /api/optimize_network` and
+  `POST /api/apply_network_plan`. The view returns under new `optnet-*` ids — the old shared-roster
+  UI at `dab823e` stays tabled, so the `TABLED_IDS` guards remain meaningful. Real-data proof
+  (read-only, proposal invariant held on both): net 33 TX 3→5 members (9.78→9.83), net 32 IN 5→6
+  (17.95→18.35). Apply is not exercised against the real DB (it writes). 5 gate tests
+  (`test_network_optimize.py`); the parked-seam markup test became `test_optimization_section_is_live`;
+  suite 65 → 70. **Not in O2:** the collective objective and extension economics (O3, needs the
+  entity-identity decision) and the measured O4 baselines.
+- **O3 design settled (2026-12-17, owner discussion — design only; no code yet).** The owner framed
+  O3 concretely: start from an empty roster and two empty networks (a broad Michigan statewide and a
+  regional one) and optimize the **whole suite** at once, adding entities to the roster to maximize
+  the combined objective. Decisions: **cost model** — contracting costs, extending costs less than a
+  fresh contract (the "cheaper amendment"; recommended extend = 0.5 × contract), membership is free;
+  costs sit on the objective scale (Σ suite_weight × score), so a contract is added only when
+  (gain − cost) > 0; removal is free (it never helps under adequacy/access). Magnitudes are tuning
+  knobs, to calibrate against real runs. **Membership is chosen by the objective** — not derived, not
+  cost-gated. **Search: greedy roster-first** — add the entity with the largest net gain, re-derive
+  membership, repeat (the Phase 1 greedy-add lifted to the suite objective); joint optimization is a
+  later upgrade if greedy leaves value on the table. **Entity identity (closes §2's open decision):**
+  contract a single org-NPI record; do not merge by name (names are fuzzy; ~700 same-named
+  "ABILITY NETWORK" records are distinct registrations); a family counted as one is an explicit,
+  manual grouping. **Narrow-vs-broad:** a per-network linear size penalty — subtract λ × (entities in
+  the network); assign an entity only when its score gain beats λ — shaped into the objective now,
+  switched on later. **S7b stays deferred:** the per-network engine is parallel-friendly (independent
+  instances; the CDLL bridge releases the GIL; ThreadingHTTPServer), so a small suite scores each
+  network in parallel with no shared state; one engine instance is single-threaded by design, so
+  parallelism is across networks, not concurrent calls into one instance. Search space = the universe
+  cut by reach (O1.2 touchable prefilter). Build needs: LOB visible to the engine + the per-LoB
+  contract representation in the move set. Captured in PLAN §5.2 (O3) and §2 (entity identity).
 
 ---
 

@@ -100,6 +100,7 @@ class RosterOptimizer:
         initial_roster: pd.DataFrame,
         config: OptimizerConfig | None = None,
         native: NativeEngine | None = None,
+        eligible_entities: set[str] | None = None,
     ):
         if native is None:
             raise TypeError("RosterOptimizer requires a NativeEngine — no fallback path exists")
@@ -116,6 +117,13 @@ class RosterOptimizer:
         self.roster_entities = set(initial_roster["entity"].dropna().str.lower().unique())
         all_entities = set(pool["entity"].dropna().str.lower().unique())
         self.outside_entities = all_entities - self.roster_entities
+        # O2: a network-scoped search restricts the candidate pool to an
+        # eligible set (payer roster ∩ the network's target LOBs). None keeps
+        # the universe-wide behavior. The intersection with the pool keeps the
+        # candidate list inside the engine's entity index.
+        if eligible_entities is not None:
+            eligible = {str(e).lower() for e in eligible_entities}
+            self.outside_entities &= (all_entities & eligible)
         self._roster_cache: pd.DataFrame | None = None
         # O1.2: upper-bound prefilter cache — the engine's contributor set.
         # Build-time state; fetched at most once per optimizer.

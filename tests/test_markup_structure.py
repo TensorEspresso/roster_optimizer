@@ -9,9 +9,11 @@ Three bug classes these catch, all of which shipped silently at some point:
 2. JS reaching for an element that the markup no longer has. `getElementById(x)` on
    a removed node throws and aborts the rest of the render pass; deleting the
    Optimization card hero and status log without updating `render()` is that shape.
-3. Half of a tabled section left behind. The Optimization section was removed in
-   one move (view, wiring, endpoints); a stray lookup or a restored id re-opens the
-   gap between what the page declares and what its script assumes.
+3. Half of a removed section left behind. The old shared-roster Optimization UI
+   was removed in one move (view, wiring, endpoints); a stray lookup or a restored
+   id re-opens the gap between what the page declares and what its script assumes.
+   O2 returned the section (2026-12-16) as the per-network membership optimizer
+   under new `optnet-*` ids — see test_optimization_section_is_live.
 """
 
 import re
@@ -21,9 +23,11 @@ from roster_optimizer.web_app import HTML
 
 VIEWS = {"roster", "networks", "optimization", "universe", "docs"}
 
-# The tabled Optimization section's elements. They must be absent from the markup
-# AND unreferenced by the client script: a page that reaches for a node it never
-# created is the bug class, in either direction.
+# The old shared-roster Optimization UI's elements (tabled 2026-12-02). They must
+# stay absent from the markup AND unreferenced by the client script: a page that
+# reaches for a node it never created is the bug class, in either direction. O2's
+# per-network optimizer (2026-12-16) uses new `optnet-*` ids, so none of these
+# may reappear.
 TABLED_IDS = [
     "opt-strip", "opt-tabs", "optimize-btn", "optimizing", "objective-rows",
     "scope-rail-lines", "roster-table", "roster-rows", "roster-empty",
@@ -92,12 +96,12 @@ def test_no_static_id_referenced_by_js_is_missing():
 
 
 def test_tabled_section_is_absent_from_markup_and_script():
-    """The Optimization section is tabled: no ids, no lookups, no wiring.
+    """The old shared-roster Optimization UI stays tabled: no ids, no lookups.
 
-    Its code lives at commit dab823e (`git show dab823e:src/roster_optimizer/web_app.py`)
-    and comes back as one change. What must not happen is the current half state:
-    markup gone while the script still wires it, or markup back while the endpoints
-    stay removed.
+    Its code lives at commit dab823e (`git show dab823e:src/roster_optimizer/web_app.py`).
+    O2 returned the section as the per-network membership optimizer under new
+    `optnet-*` ids (test_optimization_section_is_live) — none of the old ids may
+    reappear, in the markup or in the script.
     """
     js = HTML[HTML.rindex("<script>"):]
     present = set(re.findall(r"\bid=[\"']([A-Za-z0-9_-]+)", HTML))
@@ -108,17 +112,24 @@ def test_tabled_section_is_absent_from_markup_and_script():
     assert not wired, f"the script still reaches for tabled elements: {sorted(wired)}"
 
 
-def test_the_section_seam_stays_visible():
-    """Removing the section must not hide the fact that it is coming.
+def test_optimization_section_is_live():
+    """O2 returned the Optimization section (2026-12-16): live view, no parked seam.
 
-    The nav entry (with its "soon" badge) and the panel that says "Under
-    construction" are the user-facing seam: the view is reachable and tells the
-    user so, rather than vanishing from the sidebar.
+    The nav entry lost its "soon" badge and the view is the per-network
+    membership optimizer — a network picker, a run control, a status line and a
+    plan area, all wired by the script. The marker comment that keeps the view
+    divs siblings (test_views_are_siblings_not_nested) must stay.
     """
     nav = re.search(r'<a class="nav-item" data-view="optimization".*?</a>', HTML, re.S)
     assert nav, "no Optimization entry in the sidebar"
-    assert "soon" in nav.group(0), "the sidebar entry lost its badge"
+    assert "soon" not in nav.group(0), "the parked badge is back"
     panel = re.search(r'<div class="view" data-view="optimization">(.*?)</div><!-- /view\[optimization\] -->',
                       HTML, re.S)
     assert panel, "the optimization view div is missing or its marker comment moved"
-    assert "Under construction" in panel.group(1), "the view no longer says what it is"
+    body = panel.group(1)
+    for el_id in ("optnet-select", "optnet-run", "optnet-swaps", "optnet-status", "optnet-plan"):
+        assert f'id="{el_id}"' in body, f"the optimizer view lost #{el_id}"
+    js = HTML[HTML.rindex("<script>"):]
+    for el_id in ("optnet-select", "optnet-run"):
+        assert re.search(rf"getElementById\(\s*['\"]{el_id}['\"]", js), \
+            f"the script no longer wires #{el_id}"
