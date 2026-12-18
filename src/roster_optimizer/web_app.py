@@ -1435,6 +1435,11 @@ def _suite_candidates(db_path, nets: list[SuiteNetwork]) -> list[tuple[str, set[
     entity that cannot reach any network's members can never contribute, so it
     is dropped from the move set. With no reach information available the cut is
     skipped and every uncontracted provider entity is a candidate.
+
+    The LoB a contract is made for is a DECISION, not a pre-existing tag: an
+    uncontracted entity is a candidate for any reachable network, and the
+    optimizer chooses the LoB from the networks' target LoBs. (An entity's own
+    `lobs` record what has already been contracted for; it does not gate this.)
     """
     reach: set[str] = set()
     for sn in nets:
@@ -1443,18 +1448,24 @@ def _suite_candidates(db_path, nets: list[SuiteNetwork]) -> list[tuple[str, set[
         except Exception:
             reach = set()
             break
+    # The LoB universe the optimizer can contract for: the union of every
+    # network's target LoBs. With no targeted network, one "any" move.
+    lob_universe: set[str] = set()
+    for sn in nets:
+        lob_universe |= sn.targets
+    lobs = lob_universe or {""}
     with sqlite3.connect(str(db_path)) as conn:
         rows = conn.execute(
-            "SELECT DISTINCT e.name, e.lobs FROM entities e "
+            "SELECT DISTINCT e.name FROM entities e "
             "JOIN providers p ON p.entity_id = e.id "
             "WHERE e.id NOT IN (SELECT entity_id FROM roster WHERE session='default')"
         ).fetchall()
     out: list[tuple[str, set[str]]] = []
-    for n, lj in rows:
+    for (n,) in rows:
         name = str(n).lower()
         if reach and name not in reach:
             continue
-        out.append((name, {str(x).lower() for x in json.loads(lj or "[]")}))
+        out.append((name, set(lobs)))
     return out
 
 
