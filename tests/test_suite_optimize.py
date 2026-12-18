@@ -26,7 +26,10 @@ from roster_optimizer.suite import CostModel  # noqa: E402
 from roster_optimizer.suite_optimizer import SuiteNetwork, optimize_suite  # noqa: E402
 from roster_optimizer.web_app import (  # noqa: E402
     _acquire_network_engine,
+    _apply_suite_plan,
+    _contracted_map,
     _network_membership_edit,
+    _optimize_suite,
     _save_network,
 )
 
@@ -166,3 +169,77 @@ def test_contract_cost_gates_moves(tmp_path):
     assert result.objective_after == pytest.approx(result.objective_before)
     # and the engine is still untouched
     assert sorted(networks[0].engine.roster_entities()) == initial_roster
+
+
+def test_web_suite_optimize_is_a_proposal(tmp_path):
+    """The /api/optimize_suite path runs the search but writes nothing."""
+    if not _native_available():
+        pytest.skip("native engine library not built")
+    db = tmp_path / "roster.db"
+    _build(db)
+    ids = _seed_roster(db, limit=3)
+    nid = _network(db, "Web proposal")
+    assert _network_membership_edit(db, nid, str(ids[0]), add=True)[0]
+    before = _contracted_map(db)
+
+    res = _optimize_suite(db, {"contract_cost": 0.0, "max_moves": 5})
+    assert "error" not in res, res.get("error")
+    assert len(res["moves"]) >= 1
+    assert res["objective_after"] > res["objective_before"]
+    # proposal: the payer roster is unchanged by running the search
+    assert _contracted_map(db) == before
+    # the plan carries what the UI and the apply writer need
+    assert res["final_membership"]
+    assert all("lobs" in m and "gain" in m for m in res["moves"])
+
+
+def test_web_apply_suite_plan_writes_contracts_and_membership(tmp_path):
+    """The /api/apply_suite_plan path is the sole writer: contracts + membership."""
+    if not _native_available():
+        pytest.skip("native engine library not built")
+    db = tmp_path / "roster.db"
+    _build(db)
+    ids = _seed_roster(db, limit=3)
+    nid = _network(db, "Web apply")
+    assert _network_membership_edit(db, nid, str(ids[0]), add=True)[0]
+    before = len(_contracted_map(db))
+
+    res = _optimize_suite(db, {"contract_cost": 0.0, "max_moves": 5})
+    assert "error" not in res, res.get("error")
+    ok, msg, rescores = _apply_suite_plan(db, {
+        "moves": res["moves"], "final_membership": res["final_membership"]})
+    assert ok, msg
+    # contracts landed on the roster
+    assert len(_contracted_map(db)) == before + len(res["moves"])
+    # membership landed on the network
+    with sqlite3.connect(str(db)) as conn:
+        n_members = conn.execute(
+            "SELECT COUNT(*) FROM network_entities WHERE network_id = ?", (nid,)).fetchone()[0]
+    assert n_members == len(res["final_membership"][str(nid)])
+    assert rescores  # each network was rescored
+
+
+def test_suite_recommends_the_specific_lob(tmp_path):
+    """Per-LoB move set: on a commercial-only network the plan contracts commercial,
+    never an out-of-target LoB such as medicare."""
+    if not _native_available():
+        pytest.skip("native engine library not built")
+    db = tmp_path / "roster.db"
+    _build(db)
+    _seed_roster(db, limit=3)
+    # tag a block of uncontracted entities with commercial + medicare
+    with sqlite3.connect(str(db)) as conn:
+        rows = conn.execute("SELECT id FROM entities ORDER BY id LIMIT 40 OFFSET 5").fetchall()
+        for (eid,) in rows:
+            conn.execute("UPDATE entities SET lobs = ? WHERE id = ?",
+                         (json.dumps(["commercial", "medicare"]), eid))
+    _network(db, "Commercial only", lobs=["commercial"])
+
+    res = _optimize_suite(db, {"contract_cost": 0.0, "max_moves": 6})
+    assert "error" not in res, res.get("error")
+    assert res["moves"], "expected at least one contract on a commercial network"
+    for m in res["moves"]:
+        # a targeted commercial network never contracts medicare; untagged "any" ok
+        assert m["lob"] in ("", "commercial"), m
+    # at least one move names a concrete LoB (the tagged entities drive the plan)
+    assert any(m["lob"] == "commercial" for m in res["moves"])

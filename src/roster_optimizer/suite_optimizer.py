@@ -58,12 +58,14 @@ class SuiteNetwork:
 
 @dataclass
 class SuiteMove:
-    """One roster move in the plan."""
-    action: str                         # "contract"
+    """One roster move in the plan: contract an (entity, LoB) pair."""
+    action: str                         # "contract" (fresh) or "extend" (add a LoB)
     entity: str
-    gain: float                         # net gain = objective delta − cost
-    cost: float
-    score_delta: float                  # Σ suite_weight × per-network score delta
+    lob: str = ""                       # the LoB being contracted for
+    lobs: list[str] = field(default_factory=list)   # [lob], kept for the apply writer
+    gain: float = 0.0                   # net gain = objective delta − cost
+    cost: float = 0.0
+    score_delta: float = 0.0            # Σ suite_weight × per-network score delta
 
 
 @dataclass
@@ -75,6 +77,7 @@ class SuiteResult:
     contracted_before: int = 0
     contracted_after: int = 0
     networks: dict = field(default_factory=dict)   # network_id -> {score_before, score_after}
+    final_membership: dict = field(default_factory=dict)  # network_id -> sorted entity names
     elapsed: float = 0.0
 
 
@@ -164,6 +167,7 @@ def optimize_suite(networks: list[SuiteNetwork],
 
     moves: list[SuiteMove] = []
     candidate_map = {name: set(lobs) for name, lobs in candidates}
+    final_mem: dict[int, list[str]] = {}
 
     try:
         for _ in range(max_moves):
@@ -172,42 +176,55 @@ def optimize_suite(networks: list[SuiteNetwork],
             base = {sn.network_id: sn.engine.weighted_score() for sn in networks}
 
             best_entity: str | None = None
+            best_lob: str | None = None
             best_net = 0.0
             best_move: SuiteMove | None = None
 
+            # Per-LoB move set: consider contracting each uncontracted LoB of each
+            # candidate. A fresh (entity, LoB) costs `contract`; adding a LoB to an
+            # already-contracted entity is the cheaper amendment (`extend`). The gain
+            # counts only the networks this LoB makes the entity eligible for.
             for entity in sorted(candidate_map):
-                if entity in state:
-                    continue
-                e_lobs = candidate_map[entity]
-                score_delta = 0.0
-                for sn in networks:
-                    # Would this entity be eligible for the network if contracted?
-                    if sn.targets and not (e_lobs & sn.targets):
+                have = state.get(entity, set())
+                # An entity with no LOB tags still gets one "any" move: eligible for
+                # networks without a target LoB, never for a targeted one.
+                for lob in sorted(candidate_map[entity]) or [""]:
+                    if lob in have:
                         continue
-                    # Entities outside the engine's own pool index fall back to
-                    # the base score, contributing delta 0 — no guard needed.
-                    delta = sn.engine.weighted_score_candidate(entity) - base[sn.network_id]
-                    score_delta += sn.suite_weight * delta
-                net = score_delta - cost_model.contract
-                if net > best_net:
-                    best_net = net
-                    best_entity = entity
-                    best_move = SuiteMove(action="contract", entity=entity, gain=net,
-                                          cost=cost_model.contract, score_delta=score_delta)
+                    action = "extend" if entity in state else "contract"
+                    cost = cost_model.extend if action == "extend" else cost_model.contract
+                    score_delta = 0.0
+                    for sn in networks:
+                        if sn.targets and lob not in sn.targets:
+                            continue
+                        # Entities outside the engine's own pool index fall back to
+                        # the base score, contributing delta 0 — no guard needed.
+                        delta = sn.engine.weighted_score_candidate(entity) - base[sn.network_id]
+                        score_delta += sn.suite_weight * delta
+                    net = score_delta - cost
+                    if net > best_net:
+                        best_net = net
+                        best_entity = entity
+                        best_lob = lob
+                        best_move = SuiteMove(action=action, entity=entity, lob=lob,
+                                              lobs=[lob] if lob else [], gain=net, cost=cost,
+                                              score_delta=score_delta)
 
-            if best_move is None or best_entity is None:
+            if best_move is None or best_entity is None or best_lob is None:
                 break
 
             # Commit the roster move, then re-derive membership everywhere.
-            state[best_entity] = set(candidate_map[best_entity])
+            state.setdefault(best_entity, set()).add(best_lob)
             for sn in networks:
                 elig = _eligible_for(sn, state)
                 _derive_membership(sn, elig, sorted(sn.engine.roster_entities()),
                                    enable_swaps, max_rounds, patience)
             moves.append(best_move)
-            del candidate_map[best_entity]
+            if state[best_entity] >= candidate_map[best_entity]:
+                del candidate_map[best_entity]
         # Final derived state, captured BEFORE the engines are restored below.
         scores_after = _network_scores(networks)
+        final_mem = {sn.network_id: sorted(sn.engine.roster_entities()) for sn in networks}
     finally:
         # A proposal: put every engine back to the membership it was acquired with.
         for sn in networks:
@@ -222,6 +239,9 @@ def optimize_suite(networks: list[SuiteNetwork],
             "score_before": round(scores_before[sn.network_id][0], 2),
             "score_after": round(scores_after[sn.network_id][0], 2),
             "suite_weight": sn.suite_weight,
+            "members_before": len(sn.saved_membership),
+            "members_after": len(final_mem.get(sn.network_id, [])),
+            "final": final_mem.get(sn.network_id, []),
         }
 
     return SuiteResult(
@@ -231,5 +251,6 @@ def optimize_suite(networks: list[SuiteNetwork],
         contracted_before=len(contracted),
         contracted_after=len(state),
         networks=net_scores,
+        final_membership=final_mem,
         elapsed=round(time.time() - t0, 2),
     )

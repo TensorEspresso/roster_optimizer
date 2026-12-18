@@ -36,6 +36,8 @@ from .fast_engine import NativeEngine
 from .schema import SCHEMA_VERSION, create_schema
 from .scope import derive_scope_from_networks, empty_scope
 from .search import RosterOptimizer
+from .suite import CostModel
+from .suite_optimizer import SuiteNetwork, optimize_suite
 
 # Docs content assets are fixed-name files in the repo, read once and served
 # from memory. Their names are never taken from the request, so a route cannot
@@ -1384,6 +1386,183 @@ def _apply_network_plan(db_path, network_id: int, final: list) -> tuple[bool, st
     return True, msg, rescore
 
 
+# ── O3: the suite optimizer as web endpoints (proposal + apply) ──────────
+
+def _suite_networks(db_path) -> tuple[list[SuiteNetwork], str | None]:
+    """One SuiteNetwork per saved network, engines acquired synced to membership."""
+    conn = sqlite3.connect(str(db_path))
+    try:
+        ids = [int(r[0]) for r in conn.execute(
+            "SELECT id FROM networks WHERE session = 'default' ORDER BY id")]
+    finally:
+        conn.close()
+    nets: list[SuiteNetwork] = []
+    for nid in ids:
+        ctx, err = _acquire_network_engine(db_path, nid)
+        if err:
+            return [], err
+        net = ctx["net"]
+        nets.append(SuiteNetwork(
+            network_id=nid,
+            name=str(net["name"]),
+            engine=ctx["engine"],
+            pool=ctx["pool"],
+            members=ctx["members"],
+            thresholds=ctx["thresholds"],
+            suite_weight=float(net["suite_weight"]),
+            targets={str(x).lower() for x in (net["lobs"] or [])},
+            metric_weights=dict(ctx["weights"]),
+            access_weight=float(ctx["access_weight"]),
+            saved_membership=list(ctx["names"]),
+        ))
+    return nets, None
+
+
+def _contracted_map(db_path) -> dict[str, set[str]]:
+    """{entity name (lower): LOB set} for the contracted payer roster."""
+    with sqlite3.connect(str(db_path)) as conn:
+        rows = conn.execute(
+            "SELECT e.name, e.lobs FROM roster r JOIN entities e ON e.id = r.entity_id "
+            "WHERE r.session = 'default'").fetchall()
+    return {str(n).lower(): {str(x).lower() for x in json.loads(lj or "[]")}
+            for n, lj in rows}
+
+
+def _suite_candidates(db_path, nets: list[SuiteNetwork]) -> list[tuple[str, set[str]]]:
+    """Uncontracted provider entities, cut by the union of each network's reach.
+
+    The reach cut is the O1.2 touchable prefilter applied across the suite: an
+    entity that cannot reach any network's members can never contribute, so it
+    is dropped from the move set. With no reach information available the cut is
+    skipped and every uncontracted provider entity is a candidate.
+    """
+    reach: set[str] = set()
+    for sn in nets:
+        try:
+            reach |= sn.engine.touchable_entities()
+        except Exception:
+            reach = set()
+            break
+    with sqlite3.connect(str(db_path)) as conn:
+        rows = conn.execute(
+            "SELECT DISTINCT e.name, e.lobs FROM entities e "
+            "JOIN providers p ON p.entity_id = e.id "
+            "WHERE e.id NOT IN (SELECT entity_id FROM roster WHERE session='default')"
+        ).fetchall()
+    out: list[tuple[str, set[str]]] = []
+    for n, lj in rows:
+        name = str(n).lower()
+        if reach and name not in reach:
+            continue
+        out.append((name, {str(x).lower() for x in json.loads(lj or "[]")}))
+    return out
+
+
+def _optimize_suite(db_path, body: dict) -> dict:
+    """O3: run the suite optimizer over the whole suite. A proposal — no writes."""
+    nets, err = _suite_networks(db_path)
+    if err:
+        return {"error": err}
+    if not nets:
+        return {"error": "save a network first"}
+    contracted = _contracted_map(db_path)
+    candidates = _suite_candidates(db_path, nets)
+    contract_cost = max(0.0, float(body.get("contract_cost", 1.0)))
+    cost = CostModel(contract=contract_cost, extend=0.5 * contract_cost)
+    result = optimize_suite(
+        nets, contracted, candidates, cost,
+        max_moves=int(body.get("max_moves", 20)),
+        enable_swaps=bool(body.get("enable_swaps", False)),
+    )
+    return {
+        "moves": [{"action": m.action, "entity": m.entity, "lob": m.lob, "lobs": m.lobs,
+                   "gain": round(m.gain, 4), "cost": round(m.cost, 4),
+                   "score_delta": round(m.score_delta, 4)} for m in result.moves],
+        "objective_before": result.objective_before,
+        "objective_after": result.objective_after,
+        "contracted_before": result.contracted_before,
+        "contracted_after": result.contracted_after,
+        "networks": result.networks,
+        "final_membership": {str(k): v for k, v in result.final_membership.items()},
+        "candidate_universe": len(candidates),
+        "network_count": len(nets),
+        "contract_cost": contract_cost,
+        "enable_swaps": bool(body.get("enable_swaps", False)),
+        "elapsed": result.elapsed,
+    }
+
+
+def _apply_suite_plan(db_path, body: dict) -> tuple[bool, str, list]:
+    """Write a suite plan: contract the entities, then set each network's membership.
+
+    One transaction for every write (all-or-nothing): contract each move's
+    entity on the payer roster, then diff each network's membership to the plan's
+    final state. Rescoring happens after the commit, per network; a rescore
+    failure is reported but the membership stays applied (O2 semantics).
+    """
+    moves = body.get("moves") or []
+    final_membership = body.get("final_membership") or {}
+    conn = sqlite3.connect(str(db_path))
+    try:
+        for m in moves:
+            name = str(m.get("entity") or "").strip()
+            if not name:
+                continue
+            row = conn.execute("SELECT id, lobs FROM entities WHERE lower(name) = lower(?)",
+                               (name,)).fetchone()
+            if not row:
+                return False, f"unknown entity '{name}'", []
+            eid, lobs_json = row
+            lobs = {str(x).lower() for x in json.loads(lobs_json or "[]")}
+            want = {str(x).lower() for x in (m.get("lobs") or [])}
+            if not lobs:                      # tag commercial when untagged
+                lobs = {"commercial"}
+            if want and not (lobs & want):    # keep the plan's LOBs visible
+                lobs |= want
+            if not lobs:
+                lobs = {"commercial"}
+            conn.execute("UPDATE entities SET lobs = ? WHERE id = ?",
+                         (json.dumps(sorted(lobs)), eid))
+            conn.execute("INSERT OR IGNORE INTO roster (entity_id, session, role) "
+                         "VALUES (?, 'default', 'member')", (eid,))
+        for nid_s, members in final_membership.items():
+            nid = int(nid_s)
+            net = _load_network(conn, nid)
+            if not net:
+                return False, f"no network {nid}", []
+            ids: list[int] = []
+            for name in members:
+                text = str(name).strip()
+                if not text:
+                    continue
+                row = conn.execute("SELECT id FROM entities WHERE lower(name) = lower(?)",
+                                   (text,)).fetchone()
+                if not row:
+                    return False, f"unknown entity '{text}'", []
+                ids.append(int(row[0]))
+            current = {int(r[0]) for r in conn.execute(
+                "SELECT entity_id FROM network_entities WHERE network_id = ?", (nid,))}
+            target = set(ids)
+            for eid in sorted(target - current):
+                conn.execute("INSERT OR IGNORE INTO network_entities (network_id, entity_id) "
+                             "VALUES (?, ?)", (nid, eid))
+            to_remove = sorted(current - target)
+            if to_remove:
+                marks = ",".join("?" * len(to_remove))
+                conn.execute(
+                    f"DELETE FROM network_entities WHERE network_id = ? "
+                    f"AND entity_id IN ({marks})", [nid, *to_remove])
+        conn.commit()
+    finally:
+        conn.close()
+    msg = (f"Applied the suite plan: {len(moves)} contracts, "
+           f"{len(final_membership)} networks rescored next")
+    rescores = []
+    for nid_s in final_membership:
+        rescores.append(_score_network(db_path, int(nid_s)))
+    return True, msg, rescores
+
+
 def _save_network(db_path, body: dict) -> tuple[int, str | None]:
     """Insert (or update when body['id'] present) a network definition.
 
@@ -1845,6 +2024,25 @@ HTML = """<!DOCTYPE html>
   </div><!-- /view[networks] -->
 
   <div class="view" data-view="optimization">
+    <div class="panel" style="max-width:880px">
+      <h2 class="panel-title">Suite optimization</h2>
+      <p class="sub" style="margin:8px 0 16px">Optimize the whole suite at once. Each round contracts the
+      entity with the largest net gain (score gain − contract cost), then re-derives every network's
+      membership. Costs live on the objective scale, so a contract is only added when its gain beats its
+      cost. Review the plan, then apply: applying writes the contracts and the membership, and rescores
+      each network. Nothing runs by itself.</p>
+      <div style="display:flex; gap:12px; align-items:flex-end; flex-wrap:wrap">
+        <div class="sel-group" style="margin:0">
+          <label>Contract cost</label>
+          <input type="number" id="suite-cost" min="0" step="0.1" value="1" style="width:84px; padding:7px 9px; border:1px solid #d8d8d0; border-radius:7px; background:#fff">
+        </div>
+        <label class="tgl" style="margin-bottom:6px"><input type="checkbox" id="suite-swaps"> consider swaps</label>
+        <button id="suite-run" class="btn" style="margin-bottom:2px">Optimize suite</button>
+      </div>
+      <div id="suite-status" class="muted" style="font-size:12.5px; margin:12px 0 0"></div>
+      <div id="suite-plan"></div>
+    </div>
+
     <div class="panel" style="max-width:880px">
       <h2 class="panel-title">Network membership optimization</h2>
       <p class="sub" style="margin:8px 0 16px">The membership search picks a network's entities from
@@ -2541,6 +2739,8 @@ const ACTION_LABELS = {
   '/api/network_rescore': 'scoring network',
   '/api/optimize_network': 'optimizing network membership',
   '/api/apply_network_plan': 'applying membership plan',
+  '/api/optimize_suite': 'optimizing suite',
+  '/api/apply_suite_plan': 'applying suite plan',
   '/api/add_roster': 'contracting entity',
   '/api/remove_roster': 'un-contracting entity',
   '/api/set_lobs': 'saving LOBs',
@@ -3395,6 +3595,108 @@ document.getElementById('net-save').addEventListener('click', async () => {
   renderNetworks();
 });
 
+// ── optimization (O3): suite optimization ──
+let suitePlan = null;   // the last suite plan rendered — apply writes exactly this
+
+function renderSuitePlan(data) {
+  const box = document.getElementById('suite-plan');
+  const st = document.getElementById('suite-status');
+  suitePlan = data;
+  if (!box) return;
+  if (data.error) {
+    if (st) st.textContent = '';
+    box.innerHTML = `<div class="muted" style="margin-top:10px">${esc(data.error)}</div>`;
+    return;
+  }
+  const moves = data.moves || [];
+  const nets = data.networks || {};
+  const badges = ls => (ls || []).map(l => `<span class="lob-badge">${esc(l)}</span>`).join(' ')
+    || '<span class="lob-badge no-lob">none</span>';
+  const moveHtml = moves.length
+    ? '<table class="payer-table compact" style="font-size:12.5px"><thead><tr>'
+      + '<th>#</th><th>Entity</th><th>Action</th><th>LoB</th><th class="num">Score gain</th><th class="num">Cost</th><th class="num">Net gain</th></tr></thead><tbody>'
+      + moves.map((m, i) => `<tr><td>${i + 1}</td><td><b>${esc(m.entity)}</b></td>`
+        + `<td>${m.action === 'extend' ? '<span class="lob-badge">extend</span>' : '<span class="lob-badge">contract</span>'}</td>`
+        + `<td>${m.lob ? badges([m.lob]) : '<span class="muted">any</span>'}</td>`
+        + `<td class="num">+${Number(m.score_delta).toFixed(2)}</td><td class="num">-${Number(m.cost).toFixed(2)}</td>`
+        + `<td class="num"><b>+${Number(m.gain).toFixed(2)}</b></td></tr>`).join('')
+      + '</tbody></table>'
+    : `<div class="muted" style="padding:8px 0">No contract beats its cost — the roster is already at its optimum under this cost model.</div>`;
+  const netRows = Object.entries(nets).map(([id, n]) => {
+    const d = Number(n.score_after) - Number(n.score_before);
+    return `<tr><td><b>${esc(n.name)}</b></td><td>${Number(n.suite_weight).toFixed(1)}</td>`
+      + `<td>${Number(n.score_before).toFixed(2)} → <b>${Number(n.score_after).toFixed(2)}</b></td>`
+      + `<td class="num">${d >= 0 ? '+' : ''}${d.toFixed(2)}</td>`
+      + `<td>${n.members_before} → ${n.members_after}</td></tr>`;
+  }).join('');
+  const netHtml = netRows
+    ? '<table class="payer-table compact" style="font-size:12.5px"><thead><tr>'
+      + '<th>Network</th><th>Weight</th><th>Weighted score</th><th class="num">Δ</th><th>Entities in network</th></tr></thead><tbody>'
+      + netRows + '</tbody></table>'
+    : '';
+  const pills = id => {
+    const f = (data.final_membership || {})[id] || (nets[id] ? nets[id].final : []) || [];
+    return f.map(n => `<span class="lob-badge">${esc(n)}</span>`).join(' ') || '<span class="muted">empty</span>';
+  };
+  const finalHtml = Object.entries(nets).map(([id, n]) =>
+    `<div style="margin-bottom:8px"><div class="muted" style="font-size:11.5px;margin-bottom:3px">${esc(n.name)}</div><div>${pills(id)}</div></div>`).join('');
+  box.innerHTML = `
+    <div class="strip" style="margin-top:14px">
+      <div class="s"><div class="v">${data.network_count}</div><div class="k">networks in suite</div></div>
+      <div class="s"><div class="v">${data.contracted_before} → ${data.contracted_after}</div><div class="k">contracted entities</div></div>
+      <div class="s"><div class="v">${data.candidate_universe}</div><div class="k">candidate universe (reach-cut)</div></div>
+      <div class="s"><div class="v">${Number(data.objective_before).toFixed(1)} → ${Number(data.objective_after).toFixed(1)}</div><div class="k">collective objective</div></div>
+    </div>
+    <h3 style="font-size:13px; margin:18px 0 4px">Plan — ordered contract moves</h3>
+    ${moveHtml}
+    <h3 style="font-size:13px; margin:18px 0 4px">Per-network outcome</h3>
+    ${netHtml}
+    <h3 style="font-size:13px; margin:18px 0 4px">Final membership</h3>
+    ${finalHtml}
+    <p style="margin-top:18px">
+      <span class="muted">objective ${Number(data.objective_before).toFixed(2)} → <b>${Number(data.objective_after).toFixed(2)}</b></span>
+      <button id="suite-apply" class="btn" style="margin-left:12px" ${moves.length ? '' : 'disabled'}>Apply plan</button>
+    </p>`;
+  if (st) st.textContent = `searched in ${data.elapsed}s`;
+  const applyBtn = document.getElementById('suite-apply');
+  if (applyBtn) applyBtn.addEventListener('click', applySuite);
+}
+
+async function runSuite() {
+  const st = document.getElementById('suite-status');
+  const box = document.getElementById('suite-plan');
+  suitePlan = null;
+  box.innerHTML = '';
+  if (st) st.textContent = 'optimizing suite… (the app is busy until it returns)';
+  const data = await api('/api/optimize_suite', {
+    contract_cost: Number(document.getElementById('suite-cost').value || 0),
+    enable_swaps: document.getElementById('suite-swaps').checked,
+  });
+  renderSuitePlan(data.result || data);
+}
+
+async function applySuite() {
+  if (!suitePlan) return;
+  const st = document.getElementById('suite-status');
+  if (st) st.textContent = 'applying plan + rescore…';
+  const data = await api('/api/apply_suite_plan', {
+    moves: suitePlan.moves,
+    final_membership: suitePlan.final_membership,
+  });
+  if (!data.ok) {
+    if (st) st.textContent = data.error || data.message || 'apply failed';
+    return;
+  }
+  state.log = data.message || state.log;
+  suitePlan = null;
+  const box = document.getElementById('suite-plan');
+  if (box) box.innerHTML = '';
+  if (st) st.textContent = data.message || 'applied';
+  await fetchNetworks();
+}
+
+document.getElementById('suite-run').addEventListener('click', runSuite);
+
 // ── optimization (O2): per-network membership search ──
 let optnetPlan = null;   // the last plan rendered — apply writes exactly this
 
@@ -4092,6 +4394,29 @@ class OptimizerHandler(BaseHTTPRequestHandler):
                     payload["rescore"] = rescore
                 self._send_json(200 if ok else 400, payload)
                 return
+            if path == "/api/optimize_suite":
+                db_path = self.server.app_db_path  # type: ignore[attr-defined]
+                try:
+                    result = _optimize_suite(db_path, body)
+                except Exception as e:
+                    self._send_json(500, {"error": f"suite optimization failed: {e}"})
+                    return
+                self._send_json(200 if "error" not in result else 500,
+                                {"result": result})
+                return
+            if path == "/api/apply_suite_plan":
+                if not isinstance(body.get("final_membership"), dict):
+                    self._send_json(400, {"error": "missing final_membership"})
+                    return
+                db_path = self.server.app_db_path  # type: ignore[attr-defined]
+                try:
+                    ok, msg, rescores = _apply_suite_plan(db_path, body)
+                except Exception as e:
+                    self._send_json(500, {"error": f"apply failed: {e}"})
+                    return
+                self._send_json(200 if ok else 400,
+                                {"ok": ok, "message": msg, "rescores": rescores})
+                return
             if path == "/api/add_roster":
                 entity = body.get("entity")
                 if not entity:
@@ -4128,6 +4453,10 @@ class OptimizerHandler(BaseHTTPRequestHandler):
                             "DELETE FROM roster WHERE entity_id = ? AND session = 'default'",
                             (entity_id,),
                         ).rowcount
+                        # Un-contracting also clears the entity's LOB tags, so an
+                        # uncontracted entity never carries stale contract tags.
+                        conn.execute("UPDATE entities SET lobs = '[]' WHERE id = ?",
+                                     (entity_id,))
                         conn.commit()
                     finally:
                         conn.close()
