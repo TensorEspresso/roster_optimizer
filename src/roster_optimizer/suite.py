@@ -3,10 +3,11 @@
 O3 optimizes a payer's whole network suite at once, not one network at a
 time. The objective is
 
-    objective = Σ_networks (suite_weight × score)  −  costs
+    objective = (Σ_networks suite_weight × score) / (Σ suite_weight)  −  costs
 
-where each score is that network's weighted score and the costs come from the
-roster moves the optimizer makes. Two decision layers (PLAN §1.2 / §5.2):
+a weighted average that keeps the objective on the 0–100 scale of a single
+network (owner decision 2026-12-18), where each score is that network's weighted
+score and the costs come from the roster moves the optimizer makes. Two decision layers (PLAN §1.2 / §5.2):
 
   roster moves       add a new (entity, LoB) contract, extend an already-
                      contracted entity into a new LoB, or remove a contract
@@ -15,7 +16,7 @@ roster moves the optimizer makes. Two decision layers (PLAN §1.2 / §5.2):
 Membership is free. Contracting is not: a fresh (entity, LoB) contract costs
 ``CostModel.contract``; extending an existing entity into a new LoB is the
 cheaper amendment, ``CostModel.extend`` (recommended 0.5 × contract). Costs
-live on the objective scale — the same units as Σ suite_weight × score — so a
+live on the objective scale — the same units as the normalized average — so a
 contract is added only when its objective gain exceeds its cost. Removal is
 free: it never helps under adequacy/access and only becomes a real move once
 column metrics exist.
@@ -44,8 +45,8 @@ class CostModel:
     contract (the "cheaper amendment").
     """
 
-    contract: float = 1.0        # a fresh (entity, LoB) contract
-    extend: float = 0.5          # amending an existing contract into a new LoB
+    contract: float = 0.01       # a fresh (entity, LoB) contract — the app default
+    extend: float = 0.005        # amending an existing contract into a new LoB (0.5 × contract)
     size_penalty: float = 0.0    # λ per assigned entity (0 = off / broad)
 
     def __post_init__(self) -> None:
@@ -77,17 +78,26 @@ def collective_objective(
     cost_model: CostModel,
     network_sizes: dict[int, int] | None = None,
 ) -> float:
-    """Σ (suite_weight × score) − contract cost − size penalties.
+    """(Σ suite_weight × score) / Σ suite_weight − contract cost − size penalties.
+
+    The score part is a weighted average: dividing by Σ suite_weight keeps the
+    objective on the 0–100 scale of a single network, so two networks read like
+    one network and runs stay comparable as the suite grows or shrinks. Costs
+    subtract on that same scale. An all-zero weight set has no average: the
+    score part contributes 0.
 
     network_scores  maps network_id → (weighted_score, suite_weight).
     network_sizes   maps network_id → entities assigned; only consulted when
-                    ``cost_model.size_penalty`` is non-zero (the slot is off by
-                    default, per the design's "shaped in now, switched on
+                    ``cost_model.size_penalty`` is non-zero (the slot is off
+                    by default, per the design's "shaped in now, switched on
                     later").
     """
-    total = 0.0
+    weighted = 0.0
+    weight_sum = 0.0
     for score, suite_weight in network_scores.values():
-        total += suite_weight * score
+        weighted += suite_weight * score
+        weight_sum += suite_weight
+    total = (weighted / weight_sum) if weight_sum > 0 else 0.0
     total -= contract_cost(n_fresh, n_extended, cost_model)
     if network_sizes and cost_model.size_penalty:
         for n in network_sizes.values():

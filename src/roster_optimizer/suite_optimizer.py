@@ -20,11 +20,16 @@ Membership is free; contracting is not, so the loop only adds a contract when
 its objective gain beats ``CostModel.contract``. The whole run is a PROPOSAL:
 engines are restored to the membership they were acquired with before returning,
 exactly as `_optimize_network` does for a single network.
+
+An optional ``on_move`` hook lets a caller watch the plan build: it fires after
+every committed roster move with the move and the collective objective so far
+(the web layer streams it live while the run is in flight).
 """
 
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 import pandas as pd
@@ -65,7 +70,7 @@ class SuiteMove:
     lobs: list[str] = field(default_factory=list)   # [lob], kept for the apply writer
     gain: float = 0.0                   # net gain = objective delta − cost
     cost: float = 0.0
-    score_delta: float = 0.0            # Σ suite_weight × per-network score delta
+    score_delta: float = 0.0            # weight-normalized Σ w × delta (the objective's score part)
 
 
 @dataclass
@@ -142,13 +147,20 @@ def optimize_suite(networks: list[SuiteNetwork],
                    max_moves: int = 20,
                    enable_swaps: bool = False,
                    max_rounds: int = 30,
-                   patience: int = 5) -> SuiteResult:
+                   patience: int = 5,
+                   on_move: Callable[[SuiteMove, float], None] | None = None) -> SuiteResult:
     """Greedy roster-first search over the suite's collective objective. A proposal.
 
     ``contracted`` maps entity name -> held LOB set (the current payer roster).
     ``candidates`` is the (entity, LOB) move set not yet contracted — the caller
     cuts it by reach (the O1.2 touchable prefilter) so this loop never evaluates
     an entity that cannot contribute. Returns a ``SuiteResult``; writes nothing.
+
+    ``on_move(move, objective)`` is an optional progress hook: it fires after
+    each committed roster move — once that round's membership re-derivation is
+    done — with the move and the collective objective so far (costs counted
+    fresh-vs-extend exactly as the final ``objective_after`` counts them). It
+    only observes; the run's proposal semantics are unchanged.
     """
     t0 = time.time()
 
@@ -164,6 +176,9 @@ def optimize_suite(networks: list[SuiteNetwork],
 
     scores_before = _network_scores(networks)
     objective_before = collective_objective(scores_before, 0, 0, cost_model)
+    # The collective objective is the weight-normalized average, so every
+    # move's score part lands on the same 0–100 scale the objective reports.
+    weight_sum = sum(sn.suite_weight for sn in networks)
 
     moves: list[SuiteMove] = []
     candidate_map = {name: set(lobs) for name, lobs in candidates}
@@ -201,6 +216,8 @@ def optimize_suite(networks: list[SuiteNetwork],
                         # the base score, contributing delta 0 — no guard needed.
                         delta = sn.engine.weighted_score_candidate(entity) - base[sn.network_id]
                         score_delta += sn.suite_weight * delta
+                    if weight_sum > 0:
+                        score_delta /= weight_sum
                     net = score_delta - cost
                     if net > best_net:
                         best_net = net
@@ -220,6 +237,13 @@ def optimize_suite(networks: list[SuiteNetwork],
                 _derive_membership(sn, elig, sorted(sn.engine.roster_entities()),
                                    enable_swaps, max_rounds, patience)
             moves.append(best_move)
+            if on_move is not None:
+                # Progress hook: the move committed this round and the collective
+                # objective after the re-derivation above. Counted fresh-vs-extend
+                # exactly as the final objective_after counts them.
+                n_fresh = sum(1 for m in moves if m.action == "contract")
+                on_move(best_move, collective_objective(
+                    _network_scores(networks), n_fresh, len(moves) - n_fresh, cost_model))
             if state[best_entity] >= candidate_map[best_entity]:
                 del candidate_map[best_entity]
         # Final derived state, captured BEFORE the engines are restored below.
@@ -230,7 +254,11 @@ def optimize_suite(networks: list[SuiteNetwork],
         for sn in networks:
             _sync_engine(sn, saved[sn.network_id])
 
-    objective_after = collective_objective(scores_after, len(moves), 0, cost_model)
+    # Final objective: fresh contracts and cheaper extensions counted as such
+    # (the same accounting the on_move hook uses mid-run).
+    n_fresh = sum(1 for m in moves if m.action == "contract")
+    objective_after = collective_objective(scores_after, n_fresh,
+                                           len(moves) - n_fresh, cost_model)
 
     net_scores = {}
     for sn in networks:

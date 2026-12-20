@@ -127,7 +127,7 @@ def test_optimization_section_is_live():
                       HTML, re.S)
     assert panel, "the optimization view div is missing or its marker comment moved"
     body = panel.group(1)
-    for el_id in ("optnet-select", "optnet-run", "optnet-swaps", "optnet-status", "optnet-plan"):
+    for el_id in ("optnet-select", "optnet-run", "optnet-status", "optnet-plan"):
         assert f'id="{el_id}"' in body, f"the optimizer view lost #{el_id}"
     js = HTML[HTML.rindex("<script>"):]
     for el_id in ("optnet-select", "optnet-run"):

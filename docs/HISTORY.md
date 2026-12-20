@@ -323,6 +323,17 @@
   parallelism is across networks, not concurrent calls into one instance. Search space = the universe
   cut by reach (O1.2 touchable prefilter). Build needs: LOB visible to the engine + the per-LoB
   contract representation in the move set. Captured in PLAN §5.2 (O3) and §2 (entity identity).
+- **Collective objective normalized to the 0–100 scale (2026-12-18, owner decision).** The owner
+  asked for the suite objective to "sum to 100": the collective is now the weight-normalized
+  average, (Σ suite_weight × score) / Σ suite_weight − costs, so it sits on the same scale as a
+  single network's weighted score and stays comparable as the suite grows or shrinks; an
+  all-zero weight set contributes 0 for the score part. Costs subtract on that same scale, so the
+  cost knob keeps its meaning. The move ranking inside a run is unchanged (Σw is constant during
+  a run, so the normalization is a monotone rescale); the per-move score part is divided by Σw
+  too, so the plan table and the objective card read on one scale. The trade the owner accepted:
+  no breadth reward — a second network that scores below the first dilutes the average. Gates:
+  `test_collective_objective_is_a_weighted_average` (weights 1/3 on disjoint counties) plus the
+  `collective_objective` unit gates in `test_suite_objective.py`, incl. the zero-weight guard.
 
 ---
 

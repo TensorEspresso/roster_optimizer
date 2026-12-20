@@ -6,6 +6,15 @@
 - it never worsens the collective objective
 - every move contracts a candidate that was not already on the payer roster
 - a contract cost no candidate can clear produces no moves
+- the collective objective is the weight-normalized average (Σ w×score / Σ w)
+  on the 0–100 scale — not a plain sum of the per-network scores
+- the progress hook reports each committed move (the live-plan stream)
+- the web run publishes progress off the request path and stays a proposal
+- a second start while a run is active hands back the active run's id (the UI
+  joins its stream), and the engine gate turns other callers away until the
+  run finishes
+- a continuation run grows the parent plan from its proposal state, and the
+  latest-run endpoint re-attaches a page load to it (skipping applied plans)
 """
 
 from __future__ import annotations
@@ -14,6 +23,7 @@ import json
 import sqlite3
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -22,6 +32,7 @@ REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "src"))
 sys.path.insert(0, str(REPO / "tools"))
 
+from roster_optimizer import web_app  # noqa: E402
 from roster_optimizer.suite import CostModel  # noqa: E402
 from roster_optimizer.suite_optimizer import SuiteNetwork, optimize_suite  # noqa: E402
 from roster_optimizer.web_app import (  # noqa: E402
@@ -31,6 +42,9 @@ from roster_optimizer.web_app import (  # noqa: E402
     _network_membership_edit,
     _optimize_suite,
     _save_network,
+    _suite_latest,
+    _suite_progress,
+    _suite_start_run,
 )
 
 
@@ -243,3 +257,208 @@ def test_suite_recommends_the_specific_lob(tmp_path):
         assert m["lob"] in ("", "commercial"), m
     # at least one move names a concrete LoB (the tagged entities drive the plan)
     assert any(m["lob"] == "commercial" for m in res["moves"])
+
+
+def test_collective_objective_is_a_weighted_average(tmp_path):
+    """The collective objective is (Σ suite_weight × score) / Σ suite_weight −
+    costs, so it stays on the 0–100 scale of a single network and a weight
+    above 1.0 lifts that network's share of it. The live suite's two
+    overlapping networks both carry weight 1.0, which made the average read as
+    a plain sum; this gate pins the weighting so it can never drop out."""
+    if not _native_available():
+        pytest.skip("native engine library not built")
+    db = tmp_path / "roster.db"
+    _build(db)
+    _seed_roster(db, limit=3)
+    # tag a block of uncontracted entities with both LoBs so each network has
+    # candidates, and give the two networks disjoint counties so their engines
+    # are distinct (an identical geography shares the warm engine cache)
+    with sqlite3.connect(str(db)) as conn:
+        rows = conn.execute("SELECT id FROM entities ORDER BY id LIMIT 40 OFFSET 5").fetchall()
+        for (eid,) in rows:
+            conn.execute("UPDATE entities SET lobs = ? WHERE id = ?",
+                         (json.dumps(["commercial", "medicare"]), eid))
+    a = _network(db, "Weighted commercial", lobs=["commercial"], suite_weight=1.0)
+    b = _network(db, "Weighted medicare", lobs=["medicare"], suite_weight=3.0)
+    with sqlite3.connect(str(db)) as conn:
+        conn.execute("UPDATE networks SET counties = ? WHERE id = ?",
+                     (json.dumps(["macomb"]), a))
+
+    res = _optimize_suite(db, {"contract_cost": 0.0, "max_moves": 6})
+    assert "error" not in res, res.get("error")
+    assert res["moves"]
+    sa = res["networks"][a]["score_after"]
+    sb = res["networks"][b]["score_after"]
+    assert res["networks"][b]["suite_weight"] == 3.0
+    assert sb > 0.5, "the weighted network must score to prove the weighting"
+    weighted = (1.0 * sa + 3.0 * sb) / 4.0
+    assert res["objective_after"] == pytest.approx(weighted, abs=0.05)
+    assert res["objective_after"] <= 100.0
+    assert abs(res["objective_after"] - (sa + sb)) > 1.0
+
+
+def test_suite_progress_hook_reports_each_committed_move(tmp_path):
+    """The on_move hook fires once per committed move, in plan order, with a
+    collective objective that never decreases: every commit has net gain > 0,
+    and the membership re-derivation only improves on the candidate estimate."""
+    if not _native_available():
+        pytest.skip("native engine library not built")
+    db = tmp_path / "roster.db"
+    _build(db)
+    ids = _seed_roster(db, limit=3)
+    nid = _network(db, "Progress hook")
+    assert _network_membership_edit(db, nid, str(ids[0]), add=True)[0]
+
+    networks = [_context(db, nid)]
+    initial_roster = sorted(networks[0].engine.roster_entities())
+    seen: list[tuple[str, str, float]] = []
+
+    def on_move(move, objective):
+        seen.append((move.entity, move.lob, objective))
+
+    result = optimize_suite(networks, _contracted(db), _candidates(db),
+                            CostModel(contract=0.0, extend=0.0), on_move=on_move)
+
+    assert len(seen) == len(result.moves) >= 1
+    assert [(e, lob) for e, lob, _ in seen] == [(m.entity, m.lob) for m in result.moves]
+    objs = [o for _, _, o in seen]
+    assert all(b >= a - 1e-9 for a, b in zip(objs, objs[1:]))
+    # the hook does not disturb the proposal invariant
+    assert sorted(networks[0].engine.roster_entities()) == initial_roster
+
+
+def test_web_suite_run_streams_progress_and_stays_a_proposal(tmp_path):
+    """_suite_start_run publishes live progress on a worker thread; the
+    finished record carries the full proposal and the roster is untouched."""
+    if not _native_available():
+        pytest.skip("native engine library not built")
+    db = tmp_path / "roster.db"
+    _build(db)
+    ids = _seed_roster(db, limit=3)
+    nid = _network(db, "Streamed run")
+    assert _network_membership_edit(db, nid, str(ids[0]), add=True)[0]
+    before = _contracted_map(db)
+
+    run_id, err = _suite_start_run(db, {"contract_cost": 0.0, "max_moves": 5})
+    assert err is None and run_id
+    deadline = time.time() + 120
+    rec = None
+    while time.time() < deadline:
+        rec = _suite_progress(run_id)
+        assert rec is not None
+        if rec["finished"]:
+            break
+        time.sleep(0.05)
+    assert rec is not None and rec["finished"] and rec["error"] is None
+    result = rec["result"]
+    assert len(result["moves"]) >= 1
+    assert result["objective_after"] > result["objective_before"]
+    # what streamed matches the final plan exactly
+    assert rec["moves"] == result["moves"]
+    assert rec["objective_now"] is not None
+    # proposal: the payer roster is unchanged by the run
+    assert _contracted_map(db) == before
+
+
+def test_suite_refuses_a_second_run_and_gates_engine_access(tmp_path):
+    """While a run is active: a second start hands back the ACTIVE run's id so
+    the UI joins its live stream instead of starting a second mutator, and
+    _acquire_network_engine turns other callers away — the cached engines
+    never see two mutators. The run's own worker thread is exempt (it is the
+    mutator); the gate opens again once no run is active."""
+    if not _native_available():
+        pytest.skip("native engine library not built")
+    db = tmp_path / "roster.db"
+    _build(db)
+    _seed_roster(db, limit=2)
+    nid = _network(db, "Busy gate")
+
+    with web_app._suite_runs_lock:
+        web_app._suite_runs["fake-run"] = {"run_id": "fake-run", "finished": False}
+    try:
+        run_id, err = _suite_start_run(db, {})
+        assert run_id == "fake-run" and err and "already running" in err
+        # another caller is gated off the shared engine
+        ctx, gate_err = _acquire_network_engine(db, nid)
+        assert ctx is None and gate_err and "suite optimization" in gate_err
+    finally:
+        with web_app._suite_runs_lock:
+            web_app._suite_runs.pop("fake-run", None)
+    # and the gate opens again once no run is active
+    ctx, err = _acquire_network_engine(db, nid)
+    assert err is None and ctx is not None
+
+
+def _wait_run(run_id: str, timeout: float = 120) -> dict:
+    """Poll a run until it finishes; returns its final snapshot."""
+    deadline = time.time() + timeout
+    rec = None
+    while time.time() < deadline:
+        rec = _suite_progress(run_id)
+        assert rec is not None
+        if rec["finished"]:
+            return rec
+        time.sleep(0.05)
+    raise AssertionError(f"run {run_id} did not finish in {timeout}s")
+
+
+def test_suite_continuation_grows_the_plan(tmp_path):
+    """A continuation run searches from the parent plan's proposal state: the
+    parent's moves keep their place, new contracts append, the objective story
+    spans the whole merge from the original baseline, and the roster is still
+    untouched (both runs are proposals)."""
+    if not _native_available():
+        pytest.skip("native engine library not built")
+    db = tmp_path / "roster.db"
+    _build(db)
+    ids = _seed_roster(db, limit=3)
+    nid = _network(db, "Continue net")
+    assert _network_membership_edit(db, nid, str(ids[0]), add=True)[0]
+    before = _contracted_map(db)
+
+    run1, err = _suite_start_run(db, {"contract_cost": 0.0, "max_moves": 1})
+    assert err is None and run1
+    rec1 = _wait_run(run1)
+    assert rec1["finished"] and rec1["error"] is None and rec1["moves"]
+
+    run2, err = _suite_start_run(db, {"contract_cost": 0.0, "max_moves": 3,
+                                      "continue_from": run1})
+    assert err is None and run2
+    rec2 = _wait_run(run2)
+    assert rec2["finished"] and rec2["error"] is None
+    assert rec2["continued_from"] == run1
+    assert rec2["base_moves"] == rec1["moves"]
+    # the merged plan: parent moves keep their place, new ones append
+    assert rec2["result"]["moves"][:len(rec1["moves"])] == rec1["moves"]
+    assert len(rec2["result"]["moves"]) > len(rec1["moves"])
+    # the objective runs from the original baseline across the whole merge
+    assert rec2["result"]["objective_before"] == rec1["result"]["objective_before"]
+    assert rec2["result"]["objective_after"] > rec1["result"]["objective_after"]
+    assert rec2["result"]["run_id"] == run2
+    assert rec2["result"]["final_membership"]
+    # proposal: neither run wrote to the payer roster
+    assert _contracted_map(db) == before
+
+
+def test_suite_latest_returns_the_newest_unapplied_run(tmp_path):
+    """Page-load re-attach: the latest endpoint returns the newest run, and
+    skips it once its plan has been applied."""
+    if not _native_available():
+        pytest.skip("native engine library not built")
+    db = tmp_path / "roster.db"
+    _build(db)
+    _seed_roster(db, limit=2)
+    _network(db, "Latest net")
+    # The registry is module-level and shared across tests: start clean so
+    # "latest" means this test's runs only.
+    with web_app._suite_runs_lock:
+        web_app._suite_runs.clear()
+
+    run1, err = _suite_start_run(db, {"contract_cost": 0.0, "max_moves": 1})
+    assert err is None and run1
+    assert _wait_run(run1)["finished"]
+    latest = _suite_latest()
+    assert latest and latest["run_id"] == run1
+    with web_app._suite_runs_lock:
+        web_app._suite_runs[run1]["applied"] = True
+    assert _suite_latest() is None

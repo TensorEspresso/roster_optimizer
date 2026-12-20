@@ -24,10 +24,10 @@ def test_page_carries_one_example():
 
 
 def test_page_size_tripwire():
-    # 152,837 bytes with the geo literal inlined; ~121,000 without. The six
-    # native toy SVG builders add ~19 KB. The one-example assertions above are
-    # the real guard; this number is the tripwire.
-    assert len(HTML) < 150_000, f"page grew to {len(HTML)} bytes"
+    # 147,630 bytes before the Motivations tab (2026-12-18); that tab adds ~3 KB.
+    # The one-example assertions above are the real guard; this number is the
+    # tripwire against unreviewed growth.
+    assert len(HTML) < 155_000, f"page grew to {len(HTML)} bytes"
 
 
 def test_engine_tour_tab_is_wired():
@@ -58,3 +58,12 @@ def test_parallel_sections_asset_is_installed():
     assert data is not None, "docs/learning/parallel_sections.html is missing"
     assert b"Three Parallel Sections" in data
     assert b"__PARALLEL_SECTIONS__" in data, "the served file is not the guide with its simulators"
+
+
+def test_motivations_tab_is_first_and_wired():
+    """The Motivations page is the first Documentation tab and the default."""
+    assert "{ id: 'motivations'" in HTML, "DOC_TABS lost the Motivations entry"
+    assert "function renderDocMotivations" in HTML, "renderDocMotivations is missing"
+    assert HTML.index("{ id: 'motivations'") < HTML.index("{ id: 'hardware'"), \
+        "the Motivations tab is no longer first in DOC_TABS"
+    assert "let docTab = 'motivations'" in HTML, "the default Documentation tab changed"
