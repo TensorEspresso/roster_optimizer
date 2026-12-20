@@ -2333,7 +2333,7 @@ HTML = """<!DOCTYPE html>
   </div><!-- /view[networks] -->
 
   <div class="view" data-view="optimization">
-    <div class="panel" style="max-width:880px">
+    <div class="panel">
       <h2 class="panel-title">Suite optimization</h2>
       <p class="sub" style="margin:8px 0 16px">Optimize the whole suite at once. Each round proposes one
       contract — the entity with the largest net gain (score gain − contract cost) — and re-derives every
@@ -2358,7 +2358,7 @@ HTML = """<!DOCTYPE html>
       <div id="suite-plan"></div>
     </div>
 
-    <div class="panel" style="max-width:880px">
+    <div class="panel">
       <h2 class="panel-title">Network membership optimization</h2>
       <p class="sub" style="margin:8px 0 16px">The membership search picks a network's entities from
       the contracted roster — those holding the network's target LOBs — ordered by each add's weighted
