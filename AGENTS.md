@@ -10,7 +10,7 @@ numpy parity reference retired 2026-12-08 — the native engine is the only scor
 and the Optimization Engine **O1.1/O1.2 + O2** (2026-12-16 — O1 search mechanics: roster
 bookkeeping + the `engine_touchable_entities` upper-bound prefilter; O2 network-scoped search:
 the per-network membership optimizer, proposal-then-apply, on the per-network engine model),
-suite 70. **Next:** Optimization Engine items **O3–O4** (O3 design settled 2026-12-17 — cost model,
+suite 90. **Next:** Optimization Engine items **O3–O4** (O3 design settled 2026-12-17 — cost model,
 greedy roster-first, entity identity resolved, size penalty, S7b deferred; build not started; O4
 measured gates), data-layer **D1/D3** as due,
 then documentation. Evidence for the data sources:
@@ -27,10 +27,12 @@ LOB). **Network membership is chosen, not derived** — the optimizer assigns el
 each network, driven by that network's objective (narrow vs. broad). Optimization is collective
 over two layers — roster moves (add / extend / remove an (entity, LoB) contract; extend = the
 cheaper amendment) and membership moves (assign / unassign entity ↔ network) — scored suite-weighted
-as Σ (suite_weight × score) − costs. Per-network scores are the evidence.
+as the weight-normalized average (Σ suite_weight × score) / Σ suite_weight − costs, on the 0–100 scale.
+Per-network scores are the evidence.
 
 **Working app (purity pass 2026-12-02):** the roster table (session `default`) is the
-payer's contracted set, and SQLite answers every request. The web UI is split by sidebar:
+payer's contracted set, and SQLite answers every request. The web UI is split by a dark
+top-bar nav (design D, 2026-12-19 — dark canvas, teal accent, light doc paper):
 **Roster** = the payer-level master (LOB badges, provider counts, specialties, counties + a
 roll-up; `POST /api/set_lobs`, Remove per row). **Networks** = the network definition —
 state → county cascade, specialties, radius rule (one global radius / editable radii per
@@ -43,8 +45,7 @@ run the scoped search over (roster ∩ target LoB ∩ reach), see the ordered mo
 to write membership + rescore (`POST /api/optimize_network` proposes and writes nothing;
 `POST /api/apply_network_plan` is the sole writer). The old shared-roster UI at `dab823e` stays
 tabled; O2 uses new `optnet-*` ids.
-**Documentation** = Scoring Engine / Hardware Stack / Data Layer / Engine Tour tabs; the
-Engine Tour embeds `docs/learning/engine_tour.html` (the learning tour, beside
+**Documentation** = Motivations / Scoring Engine / Hardware Stack / Data Layer / Engine Tour tabs; the Motivations page (the three founding motivations, added 2026-12-18) is the first page and the default; the Engine Tour embeds `docs/learning/engine_tour.html` (the learning tour, beside
 `docs/learning/LEARNING_PLAN.md`) at `/assets/engine-tour`, deep-linked `/#docs/tour`; the
 county-map figure data is an asset (`docs/assets/geo_figure.json` → `/assets/geo-figure.json`). No LOBs by
 design on the Universe page. Nothing is held in memory as a second copy of the tables: no
@@ -77,7 +78,7 @@ falls back to a full recompute. Service rows are independent per entity, so this
 - **Build the real (national) database — the data layer**: `python tools/build_real_database.py` — streaming NPD + QHP ingest → `data/roster_real.db` (`--db`, `--sources data/sources`, `--qhp-db`, `--limit` for a partial build, `--keep-staging`). Source archives are SHA256-pinned in `data/sources/`; that set's fingerprint is written to `build_info`. National build ≈ 15 min / 242 MB.
 - **Build the dev database (precursor — footnote)**: `python tools/build_database.py` — generates the synthetic dataset in memory and writes `data/roster.db` (`--output`, `--layout se_michigan|national`, `--seed`/`--entities`/`--members` to vary, `--roster` to seed the roster table — which is the
 roster the app serves — `--lobs`/`--weights` to seed LOBs or override the stored objective). This is a dev convenience, not part of the project — the data layer is the schema, not the generator.
-- **Tests**: `python -m pytest tests/` — 70 tests (schema, roster/LOB round-trips, network scope/service/staleness, county-type radius modes, markup/terminology, docs-page tripwires incl. the Engine Tour tab, search mechanics + touchable prefilter, network-scoped optimization). Standalone gates — run directly, not collected: `tests/test_s3_union_parity.py` (S3 union), `tests/test_s6_disk_cache.py` (S6 disk cache); `tests/test_network_scale.py` is a manual scale script (re-point its network ids before running — PLAN §4.5)
+- **Tests**: `python -m pytest tests/` — 90 tests (schema, roster/LOB round-trips, network scope/service/staleness, county-type radius modes, markup/terminology, docs-page tripwires incl. the Motivations + Engine Tour tabs, search mechanics + touchable prefilter, network-scoped optimization, suite live-progress + continuation/re-attach gates). Standalone gates — run directly, not collected: `tests/test_s3_union_parity.py` (S3 union), `tests/test_s6_disk_cache.py` (S6 disk cache); `tests/test_network_scale.py` is a manual scale script (re-point its network ids before running — PLAN §4.5)
 - **Lint**: `ruff check .` (selects: E F W I N UP B SIM; use `--fix --unsafe-fixes`)
 - **Type check**: `mypy src/roster_optimizer` (note: `disallow_untyped_defs = false`)
 
@@ -97,7 +98,7 @@ Two pillars in one repo — see `README.md` for the full tree:
 | `config.py` | `OptimizerConfig` dataclass with `__post_init__` validation |
 | `database.py` | SQLite loader — `load_all(db)` → `(pool, members, thresholds, initial_roster)`; `load_weights_from(db)` |
 | `fast_engine.py` | ctypes bridge to the native C++ engine (`NativeEngine`): `score()`, `score_candidate()`, `distance_score()`, `weighted_score()`, `weighted_score_candidate()`, the `delta_*` wrappers, `set_objective()`, `add()`/`remove()`/`clear()`, `set_aside()`, `roster_entities()`, `aside_entities()`, `cache_stats()`, `touchable_entities()` (O1.2 prefilter), `save()`/`load()` (S6 disk cache) |
-| `web_app.py` | Stdlib single-page web UI (`run_web_app`): one `_State` (config + scope) + `HTML` (the whole page as one string) + the request handlers. Every listing is a SQL read at request time; `_score_network` and `_optimize_network` are the engine users (via `_acquire_network_engine`); `_apply_network_plan` is the sole membership writer. |
+| `web_app.py` | Stdlib single-page web UI (`run_web_app`): one `_State` (config + scope) + `HTML` (the whole page as one string) + the request handlers. Every listing is a SQL read at request time; `_score_network` and `_optimize_network` are the engine users (via `_acquire_network_engine`); a suite run (`_suite_start_run`) moves the search to a worker thread that streams the plan live (`GET /api/optimize_suite_progress`), continues from a finished plan (`continue_from` grows it from that plan's proposal state), and re-attaches a page load to the last un-applied run (`GET /api/optimize_suite_latest`), while the engine gate keeps the worker the only mutator; `_apply_network_plan` is the sole membership writer. |
 | `schema.py` | The 13 table definitions + `SCHEMA_VERSION`; `create_schema` is additive/migrating |
 | `scope.py` | Scope from the networks table (`derive_scope_from_networks`, `empty_scope`, `network_scope_spec`, `scope_hash`) |
 | `search.py` | `RosterOptimizer` — phase 1 (greedy adds), phase 2 (swaps), first-improvement or steepest ascent, native engine only; touchable upper-bound prefilter (O1.2) + `eligible_entities` network gate (O2) |
@@ -122,7 +123,7 @@ generator (`tools/synthetic_data.py`) is a dev-time precursor, not part of the a
 - **Roster tracking**: Roster maintained as a live DataFrame (append on add, filter on remove) instead of reconstructing from entity set. Eliminates `entity_map` pre-computation.
 - **Member filtering**: members and thresholds are scope-filtered at load time (`load_all`); the pool stays national — providers are scoped by reach, never geographically (S5).
 - **Weighted objectives**: the native engine owns the full weighted formula — `engine_set_objective()` sets the session weights (per tracked metric column + distance_weight), `engine_score_weighted()` / `engine_score_weighted_candidate()` compute it. Columns normalized to 0-100 via pool min/max; the distance objective is radius-normalized — each member contributes max(0, 1 − d/r) against the cell radius r (0-100), no singleton-roster normalization. Running roster metric sums are maintained incrementally on add/remove — a candidate evaluation is a single native call (1.5–4.5 ms end-to-end through the bridge on the five real-data networks — engine/bench/baseline_2026-12-08.txt; the warm OR+popcount core is sub-millisecond). Configured via `OptimizerConfig.metric_weights` + `distance_weight`, the stored `weights` table (build-time default), or per network in the network editor (stored in `networks.weights` and applied when that network is scored). Adequacy is always the remainder: `1.0 - distance_weight - sum(metrics)` — the engine's internal *access* is the public adequacy, and its *distance_weight* is the public access weight.
-- **Answer from the tables**: a request reads SQLite and returns. The only in-process objects allowed are config, the scope label, a memo over immutable build-time counts, and the warm-engine cache plus the service-row validity record inside `_score_network` (a small LRU of built engines + their scope DataFrames, and a per-network inputs-key record; database-file birthtime and county types are the invalidation signals, so score writes never invalidate them). The native engine appears only inside `_score_network` and `_optimize_network` (both via `_acquire_network_engine`), which load that network's own rows, score them and write `network_scores`; `_apply_network_plan` is the sole writer of `network_entities`. Do not add a second copy of a table to `_State`.
+- **Answer from the tables**: a request reads SQLite and returns. The only in-process objects allowed are config, the scope label, a memo over immutable build-time counts, the warm-engine cache plus the service-row validity record inside `_score_network` (a small LRU of built engines + their scope DataFrames, and a per-network inputs-key record; database-file birthtime and county types are the invalidation signals, so score writes never invalidate them), and the suite-run progress registry (the live moves of one in-flight run plus a few finished ones — including merged continuation plans and the re-attach pointer a page load restores; ephemeral derived state, never a table copy, never written back). The native engine appears only inside `_score_network`, `_optimize_network` and the suite-run worker (all via `_acquire_network_engine`, which gates every caller off the shared engines while a suite run is active — the worker thread is the exempt mutator), which load that network's own rows, score them and write `network_scores`; `_apply_network_plan` is the sole writer of `network_entities`. Do not add a second copy of a table to `_State`.
 - **Python 3.9**: Use `from __future__ import annotations` for `X | None`, `list[X]` syntax.
 - **Ruff isort**: `scripts` is `known-first-party` alongside `roster_optimizer`.
 

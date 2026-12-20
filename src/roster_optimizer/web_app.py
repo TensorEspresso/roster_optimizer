@@ -1,6 +1,9 @@
 """Local single-page web UI for the roster optimizer.
 
-Stdlib http.server + vanilla JS. Requests are serialized through one lock.
+Stdlib http.server + vanilla JS. Requests are serialized through one lock;
+the one exception is a suite optimization run, which moves to a worker thread
+and publishes its plan live (the UI polls a progress endpoint) while an engine
+gate keeps the run the only mutator of the cached engines.
 
 State sources: the database. Every listing, contract and LOB edit is a SQLite
 read or write answered at request time. A network score builds its
@@ -8,7 +11,9 @@ NativeEngine from the network's own rows and stores the result
 (`_score_network`); repeated rescores reuse a small fingerprint-keyed engine
 cache — derived state, invalidated by any database write. Nothing else is
 held in memory: no working roster, no candidate list, no scoring window
-sitting between the app and the tables.
+sitting between the app and the tables. The suite-run progress registry (the
+live moves of the in-flight run plus a few finished ones) is the one ephemeral
+exception — derived state, never a copy of any table, never written back.
 """
 
 from __future__ import annotations
@@ -36,7 +41,7 @@ from .fast_engine import NativeEngine
 from .schema import SCHEMA_VERSION, create_schema
 from .scope import derive_scope_from_networks, empty_scope
 from .search import RosterOptimizer
-from .suite import CostModel
+from .suite import CostModel, collective_objective
 from .suite_optimizer import SuiteNetwork, optimize_suite
 
 # Docs content assets are fixed-name files in the repo, read once and served
@@ -968,6 +973,15 @@ def _acquire_network_engine(db_path, network_id: int):
 
     Returns (ctx, None) on success or (None, error_message) on failure.
     """
+    # While a suite optimization run is active, this acquisition path is gated
+    # to the run's own worker thread: the suite holds every network's engine
+    # for the duration of the run, so no other score or membership search may
+    # touch the shared engines. Everyone else gets a clear error and can retry
+    # when the run finishes. (Before the suite run moved to a worker thread,
+    # the request lock guaranteed this by blocking the whole app.) See the
+    # O3 live-progress registry below.
+    if _suite_run_active() and not _suite_worker_thread():
+        return None, "a suite optimization is running — wait for it to finish, then retry"
     conn = sqlite3.connect(str(db_path))
     try:
         net = _load_network(conn, network_id)
@@ -1227,7 +1241,7 @@ def _score_network(db_path, network_id: int) -> dict:
     return out
 
 
-def _optimize_network(db_path, network_id: int, enable_swaps: bool = True,
+def _optimize_network(db_path, network_id: int, enable_swaps: bool = False,
                       max_rounds: int = 100, patience: int = 5) -> dict:
     """O2: the network-scoped membership search. A proposal — writes nothing.
 
@@ -1469,38 +1483,347 @@ def _suite_candidates(db_path, nets: list[SuiteNetwork]) -> list[tuple[str, set[
     return out
 
 
-def _optimize_suite(db_path, body: dict) -> dict:
-    """O3: run the suite optimizer over the whole suite. A proposal — no writes."""
+# ── O3: live progress for a suite optimization run ────────────────────────
+# A suite run is a long search, and a blank panel while it runs tells the
+# user nothing. The run moves to a worker thread that publishes each committed
+# contract into this registry; the UI polls a small progress endpoint and
+# renders the plan as it builds. The registry is ephemeral derived state: it
+# lives for the run and a few finished runs, is never written to the database,
+# and is never a copy of any table. While a run is active,
+# _acquire_network_engine gates every OTHER caller off the shared engines —
+# the worker is the only mutator (the request lock used to guarantee that
+# implicitly, by blocking the whole app for the run's duration).
+
+_SUITE_RUN_HISTORY = 4          # finished runs kept so late pollers resolve
+_suite_runs: dict[str, dict] = {}
+_suite_runs_lock = threading.Lock()
+_suite_run_seq = 0
+_suite_worker_local = threading.local()
+
+
+def _suite_worker_thread() -> bool:
+    """True on the thread that owns the active suite run (its acquisitions pass)."""
+    return bool(getattr(_suite_worker_local, "is_suite_worker", False))
+
+
+def _suite_run_active() -> bool:
+    """True while any suite run has not finished — the engine gate's signal."""
+    with _suite_runs_lock:
+        return any(not r["finished"] for r in _suite_runs.values())
+
+
+def _suite_move_dict(m) -> dict:
+    """One committed move as a JSON-ready dict (progress + result share it)."""
+    return {"action": m.action, "entity": m.entity, "lob": m.lob, "lobs": m.lobs,
+            "gain": round(m.gain, 4), "cost": round(m.cost, 4),
+            "score_delta": round(m.score_delta, 4)}
+
+
+def _suite_prepare(db_path, body: dict):
+    """Everything a suite run needs before the search: networks, roster,
+    candidates, cost model. Returns ((nets, contracted, candidates, cost,
+    contract_cost), error)."""
     nets, err = _suite_networks(db_path)
     if err:
-        return {"error": err}
+        return None, err
     if not nets:
-        return {"error": "save a network first"}
+        return None, "save a network first"
     contracted = _contracted_map(db_path)
     candidates = _suite_candidates(db_path, nets)
-    contract_cost = max(0.0, float(body.get("contract_cost", 1.0)))
+    contract_cost = max(0.0, float(body.get("contract_cost", 0.01)))
     cost = CostModel(contract=contract_cost, extend=0.5 * contract_cost)
-    result = optimize_suite(
-        nets, contracted, candidates, cost,
-        max_moves=int(body.get("max_moves", 20)),
-        enable_swaps=bool(body.get("enable_swaps", False)),
-    )
+    return (nets, contracted, candidates, cost, contract_cost), None
+
+
+def _suite_result_payload(result, candidate_universe: int, network_count: int,
+                          contract_cost: float, enable_swaps: bool) -> dict:
+    """The proposal dict: what the UI renders and the apply writer consumes."""
     return {
-        "moves": [{"action": m.action, "entity": m.entity, "lob": m.lob, "lobs": m.lobs,
-                   "gain": round(m.gain, 4), "cost": round(m.cost, 4),
-                   "score_delta": round(m.score_delta, 4)} for m in result.moves],
+        "moves": [_suite_move_dict(m) for m in result.moves],
         "objective_before": result.objective_before,
         "objective_after": result.objective_after,
         "contracted_before": result.contracted_before,
         "contracted_after": result.contracted_after,
         "networks": result.networks,
         "final_membership": {str(k): v for k, v in result.final_membership.items()},
-        "candidate_universe": len(candidates),
-        "network_count": len(nets),
+        "candidate_universe": candidate_universe,
+        "network_count": network_count,
         "contract_cost": contract_cost,
-        "enable_swaps": bool(body.get("enable_swaps", False)),
+        "enable_swaps": enable_swaps,
         "elapsed": result.elapsed,
     }
+
+
+def _suite_start_run(db_path, body: dict) -> tuple[str | None, str | None]:
+    """Begin a suite optimization run on a worker thread.
+
+    Returns (run_id, None) on a fresh start. When a run is already active it
+    returns (active_run_id, error) — the caller may join that run's live
+    stream instead of starting a second mutator. (None, error) only when a
+    run cannot start at all (no networks saved).
+    """
+    global _suite_run_seq
+    conn = sqlite3.connect(str(db_path))
+    try:
+        n_nets = conn.execute(
+            "SELECT COUNT(*) FROM networks WHERE session = 'default'").fetchone()[0]
+    finally:
+        conn.close()
+    if not n_nets:
+        return None, "save a network first"
+    with _suite_runs_lock:
+        active = next((r["run_id"] for r in _suite_runs.values()
+                       if not r["finished"]), None)
+        if active is not None:
+            return active, "a suite optimization is already running — wait for it to finish"
+        _suite_run_seq += 1
+        run_id = f"suite-{int(time.time())}-{_suite_run_seq}"
+        _suite_runs[run_id] = {
+            "run_id": run_id,
+            "phase": "preparing",          # preparing → searching → done / error
+            "finished": False,
+            "error": None,
+            "t0": time.time(),
+            "network_count": int(n_nets),
+            "candidate_universe": None,
+            "contracted_before": None,
+            "contract_cost": max(0.0, float(body.get("contract_cost", 0.01))),
+            "enable_swaps": bool(body.get("enable_swaps", False)),
+            "objective_before": None,
+            "objective_now": None,
+            "moves": [],
+            "result": None,
+            "continued_from": None,      # parent run id when this is a continuation
+            "base_moves": [],            # the parent plan's moves (live view + re-attach)
+            "applied": False,            # re-attach on page load skips applied plans
+        }
+        # Prune: keep the newest _SUITE_RUN_HISTORY records. Only finished
+        # runs can be dropped — the active one is always the newest.
+        ids = list(_suite_runs)
+        for rid in ids[:-_SUITE_RUN_HISTORY]:
+            if _suite_runs[rid]["finished"]:
+                del _suite_runs[rid]
+    threading.Thread(target=_suite_worker, args=(db_path, body, run_id),
+                     name=f"suite-run-{run_id}", daemon=True).start()
+    return run_id, None
+
+
+def _suite_worker(db_path, body: dict, run_id: str) -> None:
+    """The run body: prepare, search with the progress hook, publish the result.
+
+    The thread marker lets the worker's own engine acquisitions through the
+    _acquire_network_engine gate; every other caller is turned away until the
+    run finishes. A failure anywhere lands in the record as an error — the UI
+    shows it and the run button comes back.
+
+    A continuation run (``continue_from``) starts from the parent plan's
+    proposal state: the parent's contracts overlaid on the roster and the
+    parent's final membership synced onto the engines before the search. The
+    engines still restore to the membership they were ACQUIRED with (the cache
+    truth), so the warm cache never sees the proposal state. The finished
+    record carries the merged plan: parent moves + the new ones.
+    """
+    _suite_worker_local.is_suite_worker = True
+    with _suite_runs_lock:
+        rec = _suite_runs[run_id]
+    try:
+        prepared, err = _suite_prepare(db_path, body)
+        if err:
+            with _suite_runs_lock:
+                rec["error"], rec["phase"], rec["finished"] = err, "error", True
+            return
+        nets, contracted, candidates, cost, contract_cost = prepared
+        max_moves = int(body.get("max_moves", 20))
+        enable_swaps = bool(body.get("enable_swaps", False))
+
+        # Overlay the parent plan: contracts onto the roster, final membership
+        # onto the engines. Cost accounting across the merge counts the parent's
+        # moves as committed too, so the live objective stays coherent.
+        parent = None
+        pres: dict | None = None
+        cont_from = str(body.get("continue_from") or "") or None
+        if cont_from:
+            with _suite_runs_lock:
+                parent = _suite_runs.get(cont_from)
+            if not parent or not parent.get("finished") or not parent.get("result"):
+                with _suite_runs_lock:
+                    rec["error"] = ("the run to continue from is no longer available "
+                                    "— start a fresh suite run")
+                    rec["phase"], rec["finished"] = "error", True
+                return
+            pres = parent["result"]
+            for m in pres["moves"]:
+                contracted.setdefault(m["entity"], set()).add(m["lob"])
+            parent_final = pres.get("final_membership") or {}
+            saved = {sn.network_id: list(sn.saved_membership) for sn in nets}
+            try:
+                for sn in nets:
+                    mem = {n for n in parent_final.get(str(sn.network_id), [])
+                           if n in contracted}
+                    cur = set(sn.engine.roster_entities())
+                    for nm in sorted(cur - mem):
+                        sn.engine.remove(nm)
+                    for nm in sorted(mem - cur):
+                        sn.engine.add(nm)
+            except Exception:
+                # A half-synced engine would poison the warm cache: put it back.
+                for sn in nets:
+                    want = set(saved[sn.network_id])
+                    cur = set(sn.engine.roster_entities())
+                    for nm in sorted(cur - want):
+                        sn.engine.remove(nm)
+                    for nm in sorted(want - cur):
+                        sn.engine.add(nm)
+                raise
+            n_fresh_p = sum(1 for m in pres["moves"] if m["action"] == "contract")
+        else:
+            n_fresh_p = 0
+
+        if parent and pres:
+            base_n = len(pres["moves"])
+
+            def on_move(move, _objective):
+                with _suite_runs_lock:
+                    rec["moves"].append(_suite_move_dict(move))
+                    # Counts span the MERGED move list (parent + new), so the
+                    # fresh/extend split never goes negative across the merge.
+                    n_f = n_fresh_p + sum(1 for m in rec["moves"]
+                                          if m["action"] == "contract")
+                    n_e = (base_n + len(rec["moves"])) - n_f
+                    scores = {sn.network_id: (float(sn.engine.weighted_score()),
+                                              sn.suite_weight) for sn in nets}
+                    rec["objective_now"] = round(
+                        collective_objective(scores, n_f, n_e, cost), 4)
+        else:
+            def on_move(move, objective_now):
+                with _suite_runs_lock:
+                    rec["moves"].append(_suite_move_dict(move))
+                    rec["objective_now"] = round(objective_now, 4)
+
+        # The engines come back objective-ready from acquisition, so the
+        # baseline collective objective is computable before the search starts.
+        scores0 = {sn.network_id: (float(sn.engine.weighted_score()), sn.suite_weight)
+                   for sn in nets}
+        with _suite_runs_lock:
+            rec["candidate_universe"] = len(candidates)
+            rec["contracted_before"] = len(contracted)
+            rec["base_moves"] = [dict(m) for m in pres["moves"]] if pres else []
+            rec["continued_from"] = cont_from
+            rec["objective_before"] = (pres["objective_before"] if pres else
+                                       round(collective_objective(scores0, 0, 0, cost), 4))
+            if pres:
+                rec["objective_now"] = pres["objective_after"]
+            rec["phase"] = "searching"
+
+        result = optimize_suite(nets, contracted, candidates, cost,
+                                max_moves=max_moves, enable_swaps=enable_swaps,
+                                on_move=on_move)
+        with _suite_runs_lock:
+            last_obj = rec["objective_now"]
+        if pres:
+            # The merged plan: the parent's moves keep their place, the new ones
+            # append; the objective runs from the original baseline to the state
+            # the continuation ended in, counting every move's cost.
+            merged_nets = {}
+            for nid, n in result.networks.items():
+                p_net = (pres.get("networks") or {}).get(nid) or {}
+                merged_nets[nid] = {
+                    "name": n["name"],
+                    "score_before": p_net.get("score_before", n["score_before"]),
+                    "score_after": n["score_after"],
+                    "suite_weight": n["suite_weight"],
+                    "members_before": p_net.get("members_before", n["members_before"]),
+                    "members_after": n["members_after"],
+                    "final": n["final"],
+                }
+            payload = {
+                "moves": [dict(m) for m in pres["moves"]]
+                         + [_suite_move_dict(m) for m in result.moves],
+                "objective_before": pres["objective_before"],
+                "objective_after": last_obj if result.moves else pres["objective_after"],
+                "contracted_before": pres["contracted_before"],
+                "contracted_after": result.contracted_after,
+                "networks": merged_nets,
+                "final_membership": {str(k): v for k, v in result.final_membership.items()},
+                "candidate_universe": len(candidates),
+                "network_count": len(nets),
+                "contract_cost": contract_cost,
+                "enable_swaps": enable_swaps,
+                "elapsed": result.elapsed,
+                "continued_from": cont_from,
+            }
+        else:
+            payload = _suite_result_payload(result, len(candidates), len(nets),
+                                            contract_cost, enable_swaps)
+        payload["run_id"] = run_id
+        with _suite_runs_lock:
+            rec["result"] = payload
+            rec["phase"], rec["finished"] = "done", True
+    except Exception as e:
+        with _suite_runs_lock:
+            rec["error"] = f"suite optimization failed: {e}"
+            rec["phase"], rec["finished"] = "error", True
+
+
+def _suite_progress(run_id: str) -> dict | None:
+    """A snapshot of one run's progress, or None for an unknown run."""
+    with _suite_runs_lock:
+        rec = _suite_runs.get(run_id)
+        if rec is None:
+            return None
+        elapsed = (rec["result"]["elapsed"] if rec["finished"] and rec["result"]
+                   else round(time.time() - rec["t0"], 1))
+        return {
+            "run_id": run_id,
+            "phase": rec["phase"],
+            "finished": rec["finished"],
+            "error": rec["error"],
+            "network_count": rec["network_count"],
+            "candidate_universe": rec["candidate_universe"],
+            "contracted_before": rec["contracted_before"],
+            "contract_cost": rec["contract_cost"],
+            "enable_swaps": rec["enable_swaps"],
+            "objective_before": rec["objective_before"],
+            "objective_now": rec["objective_now"],
+            "moves": [dict(m) for m in rec["moves"]],
+            "continued_from": rec.get("continued_from"),
+            "base_moves": [dict(m) for m in rec.get("base_moves") or []],
+            "elapsed": elapsed,
+            "result": rec["result"],
+        }
+
+
+def _suite_latest() -> dict | None:
+    """The run a page load should re-attach to: the active run, else the newest
+    finished run whose plan was never applied. Ephemeral, like the registry."""
+    with _suite_runs_lock:
+        items = list(_suite_runs.values())
+    pick = next((r for r in reversed(items) if not r["finished"]), None)
+    if pick is None:
+        pick = next((r for r in reversed(items) if not r.get("applied")), None)
+    if pick is None:
+        return None
+    return _suite_progress(pick["run_id"])
+
+
+def _optimize_suite(db_path, body: dict) -> dict:
+    """O3: run the suite optimizer over the whole suite, synchronously.
+
+    The web route runs the search on a worker thread with the progress hook
+    (_suite_start_run); this synchronous path stays for the gate tests and any
+    direct caller. A proposal — no writes.
+    """
+    prepared, err = _suite_prepare(db_path, body)
+    if err:
+        return {"error": err}
+    nets, contracted, candidates, cost, contract_cost = prepared
+    result = optimize_suite(
+        nets, contracted, candidates, cost,
+        max_moves=int(body.get("max_moves", 20)),
+        enable_swaps=bool(body.get("enable_swaps", False)),
+    )
+    return _suite_result_payload(result, len(candidates), len(nets), contract_cost,
+                                 bool(body.get("enable_swaps", False)))
 
 
 def _apply_suite_plan(db_path, body: dict) -> tuple[bool, str, list]:
@@ -1669,279 +1992,254 @@ HTML = """<!DOCTYPE html>
 <title>Roster Optimizer</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
-  :root { color-scheme: light; }
+  /* D theme — dark workspace: top-bar nav, dark canvas, teal accent, light doc paper. */
+  :root { color-scheme: dark;
+    --bg:#0a0f1a; --surface:#0f1626; --surface-2:#121b2c; --border:#1e2a3d; --border-soft:#172135;
+    --ink:#e7ecf5; --muted:#93a1b5; --faint:#64748b;
+    --accent:#2dd4bf; --accent-strong:#5eead4; --accent-soft:#0c2b28; --accent-ink:#04211d;
+    --btn:#2dd4bf; --btn-ink:#04211d; --btn-hover:#5eead4;
+    --radius:14px; --row-hover:#121b2c;
+    --com-bg:#0c2b28; --com-ink:#2dd4bf; --med-bg:#16223f; --med-ink:#93b0f5;
+    --warn-bg:#2b1c07; --warn-ink:#f0b45c; --track:#1a2436; }
   * { box-sizing: border-box; }
   body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-         margin: 0; background: #fafaf8; color: #1a1a1a; display: flex; min-height: 100vh; }
+         margin: 0; background: var(--bg); color: var(--ink); min-height: 100vh; }
   h1 { font-size: 20px; margin: 0 0 4px; letter-spacing: -0.2px; }
-  .sub { color: #666; font-size: 13px; margin-bottom: 20px; }
-  .sidebar { width: 244px; flex-shrink: 0; background: #0f1c2e; color: #b8c3d8;
-             position: sticky; top: 0; height: 100vh; overflow-y: auto;
-             display: flex; flex-direction: column; }
-  .sidebar .brand { padding: 22px 20px 16px; border-bottom: 1px solid #22304d; }
-  .sidebar .brand h1 { color: #fff; font-size: 17px; letter-spacing: -0.3px; margin: 0 0 3px; }
-  .sidebar .brand .brand-sub { color: #7f8fa8; font-size: 11px; letter-spacing: 0.4px; text-transform: uppercase; }
-  .sidebar .nav { padding: 12px 0; display: flex; flex-direction: column; gap: 2px; }
-  .sidebar .nav-item { display: flex; align-items: center; gap: 11px; padding: 11px 20px;
-                       color: #b8c3d8; cursor: pointer; text-decoration: none; font-size: 14px;
-                       border-left: 3px solid transparent; user-select: none; }
-  .sidebar .nav-item:hover { background: #1a2a44; color: #fff; }
-  .sidebar .nav-item.active { background: #1e2a4a; color: #5eead4; border-left-color: #5eead4; }
-  .sidebar .nav-item .icon { width: 18px; text-align: center; font-size: 15px; opacity: 0.9; }
-  .sidebar .nav-item .badge { margin-left: auto; font-size: 9.5px; font-weight: 700; letter-spacing: 0.6px;
-                              text-transform: uppercase; color: #8d99ae; background: #2a3a58;
-                              padding: 2px 6px; border-radius: 4px; }
-  .sidebar .nav-item.active .badge { color: #0f1c2e; background: #5eead4; }
-  .sidebar .side-foot { margin-top: auto; padding: 16px 20px; border-top: 1px solid #22304d; font-size: 11px; color: #6d7c96; line-height: 1.5; }
-  .main { flex: 1; min-width: 0; padding: 22px 28px; }
+  .sub { color: var(--muted); font-size: 13px; margin-bottom: 20px; }
+  .docs-link { color: var(--accent); font-weight: 600; text-decoration: none; }
+  .docs-link:hover { text-decoration: underline; }
+  /* top bar */
+  .topbar { display: flex; align-items: center; gap: 18px; background: var(--surface);
+            border-bottom: 1px solid var(--border); padding: 0 20px; height: 54px;
+            position: sticky; top: 0; z-index: 20; }
+  .tb-brand { display: flex; align-items: center; gap: 10px; }
+  .brand-mark { width: 28px; height: 28px; border-radius: 8px; background: var(--accent);
+                color: var(--accent-ink); display: flex; align-items: center; justify-content: center;
+                font-weight: 800; font-size: 13px; flex-shrink: 0; }
+  .tb-name { display: block; font-size: 14px; font-weight: 700; letter-spacing: -0.2px; color: var(--ink); }
+  .tb-sub { display: block; font-size: 10.5px; color: var(--muted); }
+  .tb-nav { display: flex; gap: 2px; height: 100%; margin-left: 6px; }
+  .tb-nav .nav-item { display: flex; align-items: center; gap: 8px; padding: 0 12px; color: var(--muted);
+                      text-decoration: none; font-size: 13px; font-weight: 500;
+                      border-bottom: 2px solid transparent; user-select: none; }
+  .tb-nav .nav-item:hover { color: var(--ink); }
+  .tb-nav .nav-item.active { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
+  .nav-item .icon { width: 16px; height: 16px; opacity: 0.9; flex-shrink: 0; }
+  .nav-item .badge { margin-left: 6px; font-size: 9.5px; font-weight: 700; letter-spacing: 0.5px;
+                     text-transform: uppercase; color: var(--faint); background: var(--surface-2);
+                     padding: 2px 6px; border-radius: 4px; }
+  .tb-foot { margin-left: auto; font-size: 11px; color: var(--faint); white-space: nowrap; }
+  .main { padding: 22px 28px 40px; min-width: 0; }
   .main-head { display: flex; align-items: baseline; gap: 14px; margin-bottom: 16px; }
   .main-head h1 { font-size: 22px; margin: 0; }
-  .main-head .sub { color: #777; font-size: 13px; margin: 0; }
+  .main-head .sub { color: var(--muted); font-size: 13px; margin: 0; }
   .view { display: none; }
   .view.active { display: block; }
-  .soon { background: #fff; border: 1px dashed #d8d8d0; border-radius: 10px; padding: 28px 26px; max-width: 760px; }
-  .soon h2 { font-size: 17px; margin: 0 0 10px; color: #1e2a4a; }
-  .soon p { color: #4a5568; font-size: 13.5px; line-height: 1.65; margin: 0 0 8px; }
-  .soon .hint { display: inline-block; font-size: 11px; font-weight: 700; letter-spacing: 0.9px; text-transform: uppercase;
-                color: #b45309; background: #fff6ea; border-radius: 5px; padding: 4px 10px; margin-bottom: 12px; }
-  .soon a { color: #0e7a6f; font-weight: 600; text-decoration: none; }
-  .soon a:hover { text-decoration: underline; }
   @media (max-width: 900px) {
-    body { flex-direction: column; }
-    .sidebar { width: 100%; height: auto; position: static; }
-    .sidebar .nav { flex-direction: row; flex-wrap: wrap; gap: 4px; }
-    .sidebar .nav-item { border-left: none; border-bottom: 3px solid transparent; padding: 10px 12px; }
-    .sidebar .nav-item.active { border-bottom-color: #5eead4; border-left-color: transparent; }
-    .sidebar .side-foot { display: none; }
+    .topbar { flex-wrap: wrap; height: auto; padding: 10px 16px; }
+    .tb-nav { flex-wrap: wrap; height: auto; }
+    .tb-nav .nav-item { padding: 8px 10px; }
+    .tb-foot { display: none; }
     .main { padding: 16px; }
   }
-  .docs-link { color: #0e7a6f; font-weight: 700; text-decoration: none; }
-  .docs-link:hover { text-decoration: underline; }
+  /* Documentation renders as light paper on the dark canvas — figures are embedded assets. */
   .doc-tabs { display: flex; gap: 8px; flex-wrap: wrap; }
-  .doc-tab { border: 1px solid #cfdcd9; padding: 6px 14px; border-radius: 16px;
-             cursor: pointer; font-size: 13px; background: #f2f7f6; color: #31423f; }
-  .doc-tab.on { background: #0e7a6f; color: #fff; border-color: #0e7a6f; }
+  .doc-tab { border: 1px solid var(--border); padding: 6px 14px; border-radius: 16px;
+             cursor: pointer; font-size: 13px; background: var(--surface); color: var(--muted); }
+  .doc-tab.on { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+  #doc-body { background: #fbfdfd; border: 1px solid var(--border); border-radius: var(--radius);
+              padding: 16px 18px; color: #31423f; }
   .doc-fig { border: 1px solid #dfe7e5; border-radius: 10px; padding: 12px 14px;
              margin-bottom: 14px; background: #fbfdfd; }
   .doc-fig h3 { margin: 0 0 8px; font-size: 12px; color: #0b5d54;
                 text-transform: uppercase; letter-spacing: 0.06em; }
   .doc-fig svg { width: 100%; height: auto; display: block; }
   .hw-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 12px; }
-  .hw-card { border: 1px solid #dfe7e5; border-radius: 10px; padding: 12px 14px; background: #fff; }
+  .hw-card { border: 1px solid #dfe7e5; border-radius: 10px; padding: 12px 14px; background: #fff; color: #101828; }
   .hw-card h4 { margin: 0 0 2px; font-size: 14px; }
   .hw-card .role { font-size: 11.5px; color: #0e7a6f; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; }
   .hw-card .row { font-size: 12.5px; margin: 3px 0; color: #31423f; }
-  .doc-chip { display: inline-block; background: #eef5f4; border: 1px solid #d5e2df;
-              border-radius: 10px; padding: 2px 9px; font-size: 11.5px; margin: 3px 3px 0 0; }
   .doc-note { font-size: 12px; color: #5c6b6a; margin-top: 8px; }
   .doc-prose { font-size: 12.5px; color: #31423f; margin: 8px 0 0; line-height: 1.55; max-width: 880px; }
-  .doc-part { margin: 26px 0 10px; font-size: 13px; font-weight: 700; color: #0b5d54; letter-spacing: 0.04em; text-transform: uppercase; border-bottom: 1px solid #dfe7e5; padding-bottom: 6px; }
+  .doc-part { margin: 26px 0 10px; font-size: 13px; font-weight: 700; color: #0b5d54; letter-spacing: 0.04em;
+              text-transform: uppercase; border-bottom: 1px solid #dfe7e5; padding-bottom: 6px; }
   .doc-body table.payer-table { margin-top: 6px; }
-  .cards { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 20px; }
-  .geo-bar { display: flex; align-items: center; gap: 10px; background: #fff; border: 1px solid #e5e5e0;
-             border-radius: 10px; padding: 10px 14px; margin-bottom: 16px; font-size: 13px; }
-  .geo-bar label { font-size: 11px; color: #777; text-transform: uppercase; letter-spacing: 0.8px; font-weight: 700; }
-  .geo-bar select { font-size: 13px; font-weight: 600; padding: 5px 8px; border-radius: 6px; border: 1px solid #ddd; background: #fafaf8; color: #1e2a4a; cursor: pointer; }
-  .geo-bar select:disabled { opacity: 0.55; cursor: default; }
-  .geo-bar .muted { font-size: 11.5px; }
-  .sel-bar { display: grid; grid-template-columns: 1.35fr 1fr 0.9fr auto; gap: 14px; align-items: start;
-             background: #fff; border: 1px solid #e5e5e0; border-radius: 10px; padding: 12px 14px; margin-bottom: 16px; }
-  .sel-group > label { display: block; font-size: 11px; color: #777; text-transform: uppercase; letter-spacing: 0.8px; font-weight: 700; margin-bottom: 7px; }
-  .sel-checkgrid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 3px 12px; max-height: 150px; overflow-y: auto; padding-right: 4px; }
-  .sel-check { display: flex; align-items: center; gap: 6px; font-size: 12px; color: #1e2a4a; padding: 2px 0; cursor: pointer; }
-  .sel-check input { margin: 0; accent-color: #0f1c2e; }
-  .sel-check .muted { font-size: 10.5px; color: #999; font-variant-numeric: tabular-nums; }
-  .sel-pills { display: flex; flex-wrap: wrap; gap: 5px; }
-  .sel-pill { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; padding: 3px 9px; border-radius: 99px;
-              border: 1px solid #e0e0da; background: #fafaf8; color: #4a5568; cursor: pointer; user-select: none; }
-  .sel-pill input { margin: 0; accent-color: #0f1c2e; }
-  .sel-pill.on { border-color: #0f1c2e; background: #0f1c2e; color: #fff; }
-  .sel-pill.on input { accent-color: #5eead4; }
-  .sel-pill.on .muted { color: #b8c3d8; }
-  .sel-radius .radio-row { display: flex; align-items: center; gap: 7px; font-size: 12px; color: #1e2a4a; padding: 2px 0; cursor: pointer; }
-  .sel-radius .radio-row input[type=number] { width: 62px; padding: 4px 6px; border: 1px solid #ddd; border-radius: 6px; font-size: 12px; }
-  .sel-radius .radio-row input[type=number]:disabled { opacity: 0.45; }
-  .sel-radius .radio-row input[type=radio] { accent-color: #0f1c2e; }
-  .sel-actions { display: flex; flex-direction: column; gap: 6px; justify-content: center; }
-  .sel-actions .btn { padding: 9px 18px; border-radius: 8px; border: none; background: #0f1c2e; color: #fff; font-size: 12.5px; font-weight: 600; cursor: pointer; white-space: nowrap; }
-  .sel-actions .btn:disabled { opacity: 0.5; cursor: default; }
-  .sel-actions .btn.ghost { background: #f1f1ed; color: #333; }
-  @media (max-width: 1000px) { .sel-bar { grid-template-columns: 1fr 1fr; } }
-  @media (max-width: 640px) { .sel-bar { grid-template-columns: 1fr; } }
-  .card { background: #fff; border: 1px solid #e5e5e0; border-radius: 10px; padding: 14px; }
-  .card .n { font-size: 26px; font-weight: 700; letter-spacing: -0.5px; }
-  .card .l { font-size: 11px; color: #777; text-transform: uppercase; letter-spacing: 0.8px; }
-  .panel { background: #fff; border: 1px solid #e5e5e0; border-radius: 10px; padding: 16px; margin-bottom: 16px; }
-  .panel-title { font-size: 13px; text-transform: uppercase; letter-spacing: 0.8px; color: #555; margin: 0 0 12px; }
-  .panel-head { display: flex; gap: 10px; align-items: center; margin: 0 0 14px; flex-wrap: wrap; padding-bottom: 12px; border-bottom: 1px solid #f0f0ec; }
-  button { background: #1e2a4a; color: #fff; border: none; border-radius: 6px; padding: 8px 14px;
-           font-size: 12.5px; font-weight: 600; cursor: pointer; }
-  button:hover { background: #2a3760; }
-  button:disabled { opacity: 0.55; cursor: default; }
-  button.small { padding: 4px 9px; font-size: 11.5px; border-radius: 5px; }
-  button.aside-btn { background: #d97706; }
-  button.aside-btn:hover { background: #b45309; }
-  button.ghost { background: #fff; color: #333; border: 1px solid #ddd; box-shadow: none; }
-  button.ghost:hover { background: #f4f4f1; }
+  #doc-body .payer-table th { color: #667085; border-bottom: 1px solid #e8e0cd; }
+  #doc-body .payer-table td { color: #31423f; border-bottom: 1px solid #f2ecdf; }
+  /* cards, panels, controls */
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px; }
+  .card .n { font-size: 26px; font-weight: 700; letter-spacing: -0.5px; color: var(--ink); }
+  .card .l { font-size: 11.5px; color: var(--muted); }
+  .panel { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+           padding: 16px; margin-bottom: 16px; }
+  .panel-title { font-size: 13.5px; font-weight: 700; color: var(--ink); margin: 0 0 12px; }
+  .panel-head { display: flex; gap: 10px; align-items: center; margin: 0 0 14px; flex-wrap: wrap;
+                padding-bottom: 12px; border-bottom: 1px solid var(--border-soft); }
+  button { background: var(--btn); color: var(--btn-ink); border: none; border-radius: 8px;
+           padding: 8px 14px; font-size: 12.5px; font-weight: 600; cursor: pointer; }
+  button:hover { background: var(--btn-hover); }
+  button:disabled { opacity: 0.45; cursor: default; }
+  button.small { padding: 4px 9px; font-size: 11.5px; border-radius: 6px; }
+  button.ghost { background: var(--surface); color: var(--ink); border: 1px solid var(--border); }
+  button.ghost:hover { background: var(--surface-2); }
   table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
-  th { text-align: left; font-size: 11px; text-transform: uppercase; color: #777; letter-spacing: 0.6px;
-       padding: 0 8px 8px 0; border-bottom: 1px solid #e5e5e0; }
-  td { padding: 7px 8px 7px 0; border-bottom: 1px solid #f0f0ec; vertical-align: middle; }
+  th { text-align: left; font-size: 11px; text-transform: uppercase; color: var(--muted); letter-spacing: 0.4px;
+       padding: 0 8px 8px 0; border-bottom: 1px solid var(--border); }
+  td { padding: 7px 8px 7px 0; border-bottom: 1px solid var(--border-soft); vertical-align: middle; }
   tr:last-child td { border-bottom: none; }
-  .badge { display: inline-block; padding: 2px 8px; background: #eef7f6; color: #0e7a6f; border-radius: 999px;
-           font-size: 11px; font-weight: 600; margin-right: 4px; }
-  .aside-tag { display: inline-block; padding: 2px 8px; background: #fff6ea; color: #d97706; border-radius: 999px;
-               font-size: 11px; font-weight: 600; margin-right: 4px; }
-  .delta.pos { color: #0e7a6f; font-weight: 600; white-space: nowrap; }
-  .delta.zero { color: #999; }
-  .muted { color: #777; font-size: 11.5px; }
-  .sec-h { font-size: 12px; font-weight: 700; color: #333; text-transform: uppercase; letter-spacing: 0.5px; }
-  .sec-h .muted { font-weight: 400; text-transform: none; letter-spacing: 0; font-size: 11.5px; }
-  .obj-row { display: grid; grid-template-columns: minmax(104px, 1fr) minmax(64px, 1.15fr) 44px 20px; gap: 8px; align-items: center; padding: 7px 0; border-bottom: 1px solid #f0f0ec; }
-  .obj-row:last-child { border-bottom: none; }
-  .obj-row.readonly { grid-template-columns: minmax(104px, 1fr) 44px; justify-content: space-between; }
-  .obj-row .obj-label { font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 7px; }
-  .obj-row .obj-label input[type=checkbox] { width: 15px; height: 15px; accent-color: #0e7a6f; }
-  .obj-row .obj-val { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; color: #0e7a6f; font-weight: 700; text-align: right; }
-  .obj-row.readonly .obj-val { color: #0f1c2e; }
-  .obj-row input[type=range] { width: 100%; accent-color: #1e2a4a; }
-  .obj-row.off input[type=range], .obj-row.off .obj-val, .obj-row.off .obj-label { opacity: 0.4; }
-  .payer-roster { background: #fbf9f2; border: 1px solid #ece5d3; border-radius: 12px; padding: 14px 16px; margin-bottom: 16px; }
+  tbody tr:hover td { background: var(--row-hover); }
+  .badge { display: inline-block; padding: 2px 8px; background: var(--com-bg); color: var(--com-ink);
+           border-radius: 999px; font-size: 11px; font-weight: 600; margin-right: 4px; }
+  .delta.pos { color: var(--accent); font-weight: 600; white-space: nowrap; }
+  .delta.zero { color: var(--faint); }
+  .muted { color: var(--muted); font-size: 11.5px; }
+  .payer-roster { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+                  padding: 14px 16px; margin-bottom: 16px; }
   .payer-roster .panel-title { margin-bottom: 10px; }
   .payer-rollup { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 12px; }
-  .payer-rollup .card { flex: 1 1 130px; background: #fff; border-radius: 10px; }
-  .payer-rollup .n { color: #0e7a6f; }
+  .payer-rollup .card { flex: 1 1 130px; background: var(--surface-2); }
+  .payer-rollup .n { color: var(--accent); }
   .payer-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
-  .payer-table th { text-align: left; color: #999; font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.06em; padding: 6px 8px 6px 0; border-bottom: 1px solid #e8e0cd; }
-  .payer-table td { padding: 7px 8px 7px 0; border-bottom: 1px solid #f2ecdf; vertical-align: middle; }
+  .payer-table th { text-align: left; color: var(--muted); font-size: 10.5px; text-transform: uppercase;
+                    letter-spacing: 0.06em; padding: 6px 8px 6px 0; border-bottom: 1px solid var(--border); }
+  .payer-table td { padding: 7px 8px 7px 0; border-bottom: 1px solid var(--border-soft); vertical-align: middle; }
   .payer-table tr:last-child td { border-bottom: none; }
   .universe-toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 10px 0; }
   .universe-toolbar input, .universe-toolbar select {
-    padding: 7px 9px; border: 1px solid #d8d0bd; border-radius: 8px; background: #fff;
-    color: inherit; font: inherit; font-size: 12.5px; min-width: 150px; flex: 1;
-  }
+    padding: 7px 9px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-2);
+    color: var(--ink); font: inherit; font-size: 12.5px; min-width: 150px; flex: 1; }
   .universe-toolbar input[type="search"] { flex: 2; min-width: 200px; }
-  .universe-toolbar .pager-info { font-size: 11.5px; color: #777; white-space: nowrap; }
-  .lob-badge { display: inline-block; background: #eef7f6; color: #0e7a6f; border: 1px solid #b8e2dc; border-radius: 999px; padding: 2px 9px; font-size: 10.5px; font-weight: 600; margin-right: 4px; margin-bottom: 2px; }
-  .lob-badge.no-lob { background: #f5f5f3; color: #999; border-color: #e2e2de; font-weight: 400; }
-  .lob-edit-btn { border: 1px solid transparent; background: none; color: #0e7a6f; font-size: 10.5px; cursor: pointer; padding: 2px 7px; border-radius: 999px; vertical-align: middle; }
-  .lob-edit-btn:hover { border-color: #b8e2dc; background: #eef7f6; }
+  .universe-toolbar .pager-info { font-size: 11.5px; color: var(--muted); white-space: nowrap; }
+  .lob-badge { display: inline-block; background: var(--com-bg); color: var(--com-ink);
+               border: 1px solid #164e48; border-radius: 999px; padding: 2px 9px; font-size: 10.5px;
+               font-weight: 600; margin-right: 4px; margin-bottom: 2px; white-space: nowrap; }
+  .lob-badge.no-lob { background: var(--surface-2); color: var(--faint); border-color: var(--border); font-weight: 400; }
+  .lob-badge.reach { border-style: dashed; color: var(--muted); background: var(--surface-2); }
+  .lob-edit-btn { border: 1px solid transparent; background: none; color: var(--accent); font-size: 10.5px;
+                  cursor: pointer; padding: 2px 7px; border-radius: 999px; vertical-align: middle; }
+  .lob-edit-btn:hover { border-color: #164e48; background: var(--com-bg); }
   .lob-edit { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
-  .lob-pill { border: 1px solid #d5d0c4; background: #faf8f3; color: #8a8577; border-radius: 999px; padding: 2px 9px; font-size: 10.5px; font-weight: 600; cursor: pointer; }
-  .lob-pill.on { background: #0e7a6f; border-color: #0e7a6f; color: #fff; }
-  .net-card { border: 1px solid #e5e5e0; border-radius: 10px; padding: 12px 14px; margin: 10px 0; background: #fcfbf8; }
+  .lob-pill { border: 1px solid var(--border); background: var(--surface-2); color: var(--muted);
+              border-radius: 999px; padding: 2px 9px; font-size: 10.5px; font-weight: 600; cursor: pointer; }
+  .lob-pill.on { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+  .lob-new { border: 1px solid var(--border); border-radius: 6px; padding: 3px 7px; font-size: 11px;
+             width: 110px; background: var(--surface-2); color: var(--ink); }
+  .net-card { border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: var(--radius);
+              padding: 12px 14px; margin: 10px 0; background: var(--surface-2); }
+  .net-card.unscored { border-left-color: var(--warn-ink); }
   .net-card-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 2px; }
-  .lob-new { border: 1px solid #d5d0c4; border-radius: 6px; padding: 3px 7px; font-size: 11px; width: 110px; }
-  .muted.in-scope-note { color: #0e7a6f; font-weight: 600; }
-  .muted.out-scope-note { color: #c2410c; font-weight: 600; }
-  .view-intro { background: #fbf9f2; border: 1px solid #ece5d3; border-radius: 10px; padding: 12px 16px; font-size: 12.5px; line-height: 1.55; color: #4a5568; margin-bottom: 14px; }
-  .obj-total { display: flex; gap: 16px; align-items: center; font-size: 11.5px; color: #777; margin-top: 10px; padding-top: 10px; border-top: 1px dashed #e5e5e0; }
-  .obj-total b { color: #0e7a6f; }
-  .rail .obj-total { display: block; line-height: 1.6; }
-  .obj-off-line { font-size: 11.5px; color: #8a939c; margin-top: 7px; }
-  .obj-off-line button { margin: 0 3px 0 0; }
-  details.sec { border-bottom: 1px solid #f0f0ec; padding-bottom: 12px; margin-bottom: 12px; }
+  details.sec { border-bottom: 1px solid var(--border-soft); padding-bottom: 12px; margin-bottom: 12px; }
   details.sec:last-of-type { border-bottom: none; padding-bottom: 0; margin-bottom: 0; }
-  details.sec summary { list-style: none; cursor: pointer; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 2px 0 8px; user-select: none; }
+  details.sec summary { list-style: none; cursor: pointer; display: flex; align-items: center;
+                        justify-content: space-between; gap: 12px; padding: 2px 0 8px; user-select: none; }
   details.sec summary::-webkit-details-marker { display: none; }
-  details.sec .caret { color: #999; font-size: 11px; transition: transform 0.15s; }
+  details.sec .caret { color: var(--faint); font-size: 11px; transition: transform 0.15s; }
   details.sec:not([open]) .caret { transform: rotate(-90deg); }
-  #roster-empty { padding: 2px 0 6px; }
-  td.num, th.num { width: 34px; min-width: 34px; text-align: center; color: #0e7a6f; font-weight: 700; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; white-space: nowrap; }
-  td.run { color: #55606e; font-size: 11px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; white-space: nowrap; }
-  .swap-out { background: #fff6ea; color: #b45309; padding: 2px 8px; border-radius: 6px; font-size: 11px; font-weight: 600; }
-  .swap-in  { background: #eef7f6; color: #0e7a6f; padding: 2px 8px; border-radius: 6px; font-size: 11px; font-weight: 600; }
-  .swap-arrow { color: #999; margin: 0 6px; font-weight: 700; }
-  #plan-section { border-bottom: 1px solid #f0f0ec; padding-bottom: 12px; margin-bottom: 12px; }
-  #plan-section .sec-h { margin-bottom: 8px; }
-  .final-line { background: #0f1c2e; color: #fff; border-radius: 8px; padding: 10px 14px; font-size: 12px; margin-top: 10px; }
-  .final-line .muted { color: #8d99ae; }
-  .final-line strong { color: #5eead4; }
+  td.num, th.num { width: 34px; min-width: 34px; text-align: right; color: var(--accent); font-weight: 700;
+                   font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; white-space: nowrap; }
+  td.run { color: var(--muted); font-size: 11px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+           white-space: nowrap; }
+  .final-line { background: var(--accent); color: var(--accent-ink); border-radius: 10px; padding: 10px 14px;
+                font-size: 12px; margin-top: 10px; }
+  .final-line .muted { color: rgba(4, 33, 29, 0.75); }
+  .final-line strong { color: var(--accent-ink); font-weight: 800; }
   .row-actions button { margin-right: 6px; }
-  #log { background: #0f1c2e; color: #b8c3d8; border-radius: 8px; padding: 12px 16px; font-size: 11.5px;
-        font-family: ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap;
-        max-height: 180px; overflow: auto; }
-
-  /* U3 design tokens: one metric strip per view, a right rail, compact tables.
-     Lists never sit inline in a table cell again — counts carry the list in title. */
-  .strip { display: flex; flex-wrap: wrap; background: #fff; border: 1px solid #e5e5e0;
-           border-radius: 10px; margin-bottom: 14px; overflow: hidden; }
-  .strip .s { flex: 1 1 0; min-width: 132px; padding: 11px 14px; border-right: 1px solid #eceae4; }
+  #log { background: #060a12; color: var(--muted); border-radius: 8px; padding: 12px 16px; font-size: 11.5px;
+         font-family: ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap;
+         max-height: 180px; overflow: auto; }
+  /* U3 tokens: metric strip, right rail, compact tables */
+  .strip { display: flex; flex-wrap: wrap; background: var(--surface); border: 1px solid var(--border);
+           border-radius: var(--radius); margin-bottom: 14px; overflow: hidden; }
+  .strip .s { flex: 1 1 0; min-width: 132px; padding: 11px 14px; border-right: 1px solid var(--border-soft); }
   .strip .s:last-child { border-right: none; }
-  .strip .v { font-size: 19px; font-weight: 700; letter-spacing: -0.4px; color: #0e7a6f; }
-  .strip .v small { font-size: 11.5px; font-weight: 600; color: #8a939c; }
-  .strip .k { font-size: 11px; color: #55606b; margin-top: 1px; }
+  .strip .v { font-size: 19px; font-weight: 700; letter-spacing: -0.4px; color: var(--accent);
+              font-variant-numeric: tabular-nums; }
+  .strip .v small { font-size: 11.5px; font-weight: 600; color: var(--muted); }
+  .strip .k { font-size: 11px; color: var(--muted); margin-top: 1px; }
   .split { display: grid; grid-template-columns: minmax(0,1fr) 262px; gap: 14px; align-items: start; }
   @media (max-width: 1180px) { .split { grid-template-columns: minmax(0, 1fr); } }
-  /* Wide tables scroll inside their card instead of spilling over the rail or the viewport. */
   .table-scroll { overflow-x: auto; min-width: 0; }
   .rail { display: flex; flex-direction: column; gap: 12px; }
   .rail .panel { margin-bottom: 0; }
-  .rail .panel h3 { font-size: 11.5px; text-transform: uppercase; letter-spacing: .7px;
-                    color: #555; margin: 0 0 8px; }
+  .rail .panel h3 { font-size: 11.5px; font-weight: 700; letter-spacing: .4px; text-transform: uppercase;
+                    color: var(--muted); margin: 0 0 8px; }
   .lines { display: flex; flex-direction: column; gap: 7px; }
   .line { display: flex; justify-content: space-between; gap: 10px; font-size: 12.5px; }
   .line b { font-variant-numeric: tabular-nums; }
-  .hint { font-size: 11.5px; color: #8a939c; margin: 9px 0 0; line-height: 1.5; }
+  .hint { font-size: 11.5px; color: var(--faint); margin: 9px 0 0; line-height: 1.5; }
   .compact td { height: 32px; padding: 7px 8px 7px 0; }
-  .compact th.num, .compact td.num { text-align: right; font-variant-numeric: tabular-nums;
-                                     white-space: nowrap; }
+  .compact th.num, .compact td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
   .compact td.nm { max-width: 250px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .compact th { white-space: nowrap; }
   .compact th.num { white-space: normal; }
   .compact td.num .muted { font-size: 11px; }
   .compact td.num { padding: 6px 8px; }
   .compact td .lob-badge { white-space: nowrap; display: inline-block; margin: 0 3px 2px 0; }
-  .lob-badge.reach { border-style: dashed; color: #8a939c; background: #f4f4f2; }
-  .cnt { border-bottom: 1px dotted #c8ccd0; cursor: help; white-space: nowrap; padding-left: 5px; }
-  .tabs { display: flex; gap: 2px; border-bottom: 1px solid #eceae4; margin-bottom: 12px; }
-  .tabs button { background: none; color: #666; border: none; border-bottom: 2px solid transparent;
+  .cnt { border-bottom: 1px dotted #33415a; cursor: help; white-space: nowrap; padding-left: 5px; }
+  .tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--border); margin-bottom: 12px; }
+  .tabs button { background: none; color: var(--muted); border: none; border-bottom: 2px solid transparent;
                  padding: 7px 12px; font-size: 12px; font-weight: 600; }
-  .tabs button:hover { background: none; color: #0e7a6f; }
-  .tabs button.on { color: #0e7a6f; border-bottom-color: #0e7a6f; }
-  .status { margin-left: auto; font-size: 11.5px; color: #8a939c; display: flex; gap: 8px;
+  .tabs button:hover { background: none; color: var(--accent); }
+  .tabs button.on { color: var(--accent); border-bottom-color: var(--accent); }
+  .status { margin-left: auto; font-size: 11.5px; color: var(--muted); display: flex; gap: 8px;
             align-items: center; white-space: nowrap; }
   .status .dot { width: 7px; height: 7px; border-radius: 99px; background: #16a34a; display: inline-block; }
-  .status b { font-size: 12px; font-weight: 700; letter-spacing: 0.2px; color: #0e7a6f; }
+  .status b { font-size: 12px; font-weight: 700; letter-spacing: 0.2px; color: var(--ink); }
   .status .logline { max-width: 340px; overflow: hidden; text-overflow: ellipsis; }
-  .status.busy .dot { background: #d97706; animation: statusPulse 1.1s ease-in-out infinite; }
-  .status.busy b { color: #b45309; }
-  .status.err .dot { background: #dc2626; }
-  .status.err b { color: #b91c1c; }
+  .status.busy .dot { background: #f0b45c; animation: statusPulse 1.1s ease-in-out infinite; }
+  .status.busy b { color: var(--warn-ink); }
+  .status.err .dot { background: #ef4444; }
+  .status.err b { color: #f87171; }
   @keyframes statusPulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }
-  .infobtn { border: 1px solid #e5e5e0; background: #fff; color: #8a939c; border-radius: 99px;
-             width: 19px; height: 19px; padding: 0; font-size: 11px; line-height: 1; cursor: pointer; }
-  .infobtn:hover { background: #fff; color: #0e7a6f; }
-  .defline { font-size: 12.5px; color: #55606b; margin: 2px 0 6px; }
+  .infobtn { border: 1px solid var(--border); background: var(--surface-2); color: var(--faint);
+             border-radius: 99px; width: 19px; height: 19px; padding: 0; font-size: 11px; line-height: 1;
+             cursor: pointer; }
+  .infobtn:hover { background: var(--surface-2); color: var(--accent); }
+  .defline { font-size: 12.5px; color: var(--muted); margin: 2px 0 6px; }
   .scoreline { display: flex; gap: 16px; align-items: baseline; font-size: 12px; margin-top: 8px;
-               padding-top: 8px; border-top: 1px dashed #eceae4; color: #55606b; flex-wrap: wrap; }
-  .scoreline b { font-size: 15px; font-variant-numeric: tabular-nums; color: #1a1a1a; }
-  .planbar { background: #0f1c2e; color: #dfe6f0; border-radius: 8px; padding: 9px 13px;
-             font-size: 12px; margin-top: 10px; }
-  .planbar b { color: #5eead4; }
-  .tgl { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: #55606b;
-         border: 1px solid #e5e5e0; border-radius: 7px; padding: 5px 9px; background: #fff;
-         cursor: pointer; }
-  .tgl input { margin: 0; }
-  .net-card { border-left: 3px solid #0e7a6f; }
-  .net-card.unscored { border-left-color: #d9b98c; }
+               padding-top: 8px; border-top: 1px dashed var(--border); color: var(--muted); flex-wrap: wrap; }
+  .scoreline b { font-size: 15px; font-variant-numeric: tabular-nums; color: var(--ink); }
+  .planbar { background: var(--accent-soft); color: var(--ink); border: 1px solid #164e48; border-radius: 8px;
+             padding: 9px 13px; font-size: 12px; margin-top: 10px; }
+  .planbar b { color: var(--accent); }
+  /* network editor form */
+  .radio-row { display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--ink); padding: 2px 0; }
+  .radio-row input[type=number] { width: 62px; padding: 4px 6px; border: 1px solid var(--border);
+              border-radius: 6px; font-size: 12px; background: var(--surface-2); color: var(--ink); }
+  .radio-row input[type=number]:disabled { opacity: 0.45; }
+  .radio-row input[type=radio] { accent-color: var(--accent); }
+  /* form controls: one dark recipe for every un-styled input and select */
+  input[type=number], input[type=text], input[type=search], select {
+    background: var(--surface-2); color: var(--ink); border: 1px solid var(--border);
+    border-radius: 8px; padding: 7px 9px; font-size: 12.5px; }
+  select option { background: var(--surface); color: var(--ink); }
+  .sel-group > label { display: block; font-size: 12px; font-weight: 600; color: var(--muted); margin-bottom: 7px; }
+  .sel-pills { display: flex; flex-wrap: wrap; gap: 5px; }
+  .sel-actions { display: flex; flex-direction: column; gap: 6px; justify-content: center; }
+  .sel-actions .btn { padding: 9px 18px; border-radius: 8px; border: none; background: var(--btn);
+                      color: var(--btn-ink); font-size: 12.5px; font-weight: 600; cursor: pointer; white-space: nowrap; }
+  .sel-actions .btn:disabled { opacity: 0.45; cursor: default; }
+  .sel-actions .btn.ghost { background: var(--surface); color: var(--ink); border: 1px solid var(--border); }
+  .net-form .sel-group input[type=text], .net-form .sel-group input[type=number] {
+    background: var(--surface-2); color: var(--ink); border: 1px solid var(--border); border-radius: 8px;
+    padding: 7px 9px; font-size: 12.5px; }
 </style>
 </head>
 <body>
-  <aside class="sidebar">
-    <div class="brand">
-      <h1>Roster Optimizer</h1>
-      <div class="brand-sub">Native C++ · coverage engine</div>
+  <header class="topbar">
+    <div class="tb-brand">
+      <div class="brand-mark">R</div>
+      <div><span class="tb-name">Roster Optimizer</span><span class="tb-sub">Payer network planning</span></div>
     </div>
-    <nav class="nav">
-      <a class="nav-item active" data-view="roster" href="#"><span class="icon">◐</span>Roster</a>
-      <a class="nav-item" data-view="networks" href="#"><span class="icon">◎</span>Networks</a>
-      <a class="nav-item" data-view="optimization" href="#"><span class="icon">⚙</span>Optimization</a>
-      <a class="nav-item" data-view="universe" href="#"><span class="icon">⚕</span>Healthcare Universe</a>
-      <a class="nav-item" data-view="docs" href="#"><span class="icon">▤</span>Documentation</a>
+    <nav class="tb-nav">
+      <a class="nav-item active" data-view="roster" href="#"><svg class="icon" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2.5" y="2.5" width="11" height="11" rx="2"/><path d="M5.5 6h5M5.5 8.5h5M5.5 11h3"/></svg>Roster</a>
+      <a class="nav-item" data-view="networks" href="#"><svg class="icon" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="4" cy="4" r="2"/><circle cx="12" cy="5" r="2"/><circle cx="7" cy="12" r="2"/><path d="M5.6 5.2 10.4 10M6 3.6 10 4.4M4.6 5.8 6.4 10.2"/></svg>Networks</a>
+      <a class="nav-item" data-view="optimization" href="#"><svg class="icon" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11"/><circle cx="6" cy="4.5" r="1.6"/><circle cx="10.5" cy="8" r="1.6"/><circle cx="5" cy="11.5" r="1.6"/></svg>Optimization</a>
+      <a class="nav-item" data-view="universe" href="#"><svg class="icon" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="5.5"/><path d="M2.5 8h11M8 2.5c-4 4-4 7 0 11 4-4 4-7 0-11"/></svg>Healthcare Universe</a>
+      <a class="nav-item" data-view="docs" href="#"><svg class="icon" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 3.5h4.5a1.5 1.5 0 0 1 1.5 1.5v8a1.2 1.2 0 0 0-1.2-1.2H3zM13 3.5H9.5a1.5 1.5 0 0 0-1.5 1.5v8a1.2 1.2 0 0 1 1.2-1.2H13z"/></svg>Documentation</a>
     </nav>
-    <div class="side-foot">Real CMS data — 264,731 entities · 2.17M members<br>Native C++ bitset engine · no cloud dependency</div>
-  </aside>
+    <div class="tb-foot">Real CMS data — 264,731 entities · 2.17M members · native C++ engine</div>
+  </header>
 
   <main class="main">
   <div class="main-head">
@@ -2037,18 +2335,24 @@ HTML = """<!DOCTYPE html>
   <div class="view" data-view="optimization">
     <div class="panel" style="max-width:880px">
       <h2 class="panel-title">Suite optimization</h2>
-      <p class="sub" style="margin:8px 0 16px">Optimize the whole suite at once. Each round contracts the
-      entity with the largest net gain (score gain − contract cost), then re-derives every network's
-      membership. Costs live on the objective scale, so a contract is only added when its gain beats its
-      cost. Review the plan, then apply: applying writes the contracts and the membership, and rescores
-      each network. Nothing runs by itself.</p>
+      <p class="sub" style="margin:8px 0 16px">Optimize the whole suite at once. Each round proposes one
+      contract — the entity with the largest net gain (score gain − contract cost) — and re-derives every
+      network's membership. Costs live on the objective scale, so a contract only enters the plan when its
+      gain beats its cost. The plan builds itself in this panel while the search runs; the search writes
+      nothing. Review the plan, then apply: applying is the step that writes the contracts and the
+      membership, and rescores each network. Until you apply, nothing changes.</p>
       <div style="display:flex; gap:12px; align-items:flex-end; flex-wrap:wrap">
         <div class="sel-group" style="margin:0">
           <label>Contract cost</label>
-          <input type="number" id="suite-cost" min="0" step="0.1" value="1" style="width:84px; padding:7px 9px; border:1px solid #d8d8d0; border-radius:7px; background:#fff">
+          <input type="number" id="suite-cost" min="0" step="0.01" value="0.01" style="width:84px">
         </div>
-        <label class="tgl" style="margin-bottom:6px"><input type="checkbox" id="suite-swaps"> consider swaps</label>
+        <div class="sel-group" style="margin:0">
+          <label>Rounds</label>
+          <input type="number" id="suite-rounds" min="1" max="200" value="20" title="Max contracts proposed per run — restart, or continue from the plan on the panel" style="width:72px">
+        </div>
         <button id="suite-run" class="btn" style="margin-bottom:2px">Optimize suite</button>
+        <button id="suite-continue" class="btn" style="margin-bottom:2px" disabled
+                title="Live once a plan with moves is on the panel: search the Rounds count more proposed contracts from it">Continue plan</button>
       </div>
       <div id="suite-status" class="muted" style="font-size:12.5px; margin:12px 0 0"></div>
       <div id="suite-plan"></div>
@@ -2063,9 +2367,8 @@ HTML = """<!DOCTYPE html>
       <div style="display:flex; gap:12px; align-items:flex-end; flex-wrap:wrap">
         <div class="sel-group" style="margin:0; flex:1; min-width:240px">
           <label>Network</label>
-          <select id="optnet-select" style="width:100%; padding:7px 9px; border:1px solid #d8d8d0; border-radius:7px; background:#fff"></select>
+          <select id="optnet-select" style="width:100%"></select>
         </div>
-        <label class="tgl" style="margin-bottom:6px"><input type="checkbox" id="optnet-swaps" checked> consider swaps</label>
         <button id="optnet-run" class="btn" style="margin-bottom:2px">Optimize membership</button>
       </div>
       <div id="optnet-status" class="muted" style="font-size:12.5px; margin:12px 0 0"></div>
@@ -2131,7 +2434,7 @@ const VIEW_SUBS = {
 };
 
 function showView(name) {
-  document.querySelectorAll('.sidebar .nav-item').forEach(el => {
+  document.querySelectorAll('.nav-item').forEach(el => {
     el.classList.toggle('active', el.dataset.view === name);
   });
   document.querySelectorAll('.view').forEach(el => {
@@ -2143,7 +2446,7 @@ function showView(name) {
   if (sub) sub.textContent = VIEW_SUBS[name] || '';
 }
 
-document.querySelectorAll('.sidebar .nav-item').forEach(el => {
+document.querySelectorAll('.nav-item').forEach(el => {
   el.addEventListener('click', (e) => {
     e.preventDefault();
     showView(el.dataset.view);
@@ -2180,20 +2483,21 @@ document.querySelectorAll('.sidebar .nav-item').forEach(el => {
 // ---- Documentation sub-tabs -------------------------------------------------
 // To add a section: append one entry to DOC_TABS and write its render fn.
 const DOC_TABS = [
+  { id: 'motivations', label: 'Motivations',   render: renderDocMotivations },
   { id: 'hardware',  label: 'Hardware Stack',  render: renderDocHardware },
   { id: 'datalayer', label: 'Data Layer',      render: renderDocDataLayer },
   { id: 'scoring',   label: 'Scoring Engine',  render: renderDocScoring },
   { id: 'tour',      label: 'Engine Tour',     render: renderDocTour },
   { id: 'parallel',  label: 'Parallel Sections', render: renderDocParallel },
 ];
-// Still the default selection even though the Engine Tour now sits after it.
-let docTab = 'scoring';
+// The Motivations page is the first page of the section and the default selection.
+let docTab = 'motivations';
 
 function renderDocs() {
   const bar = document.getElementById('doc-tabs');
   const body = document.getElementById('doc-body');
   if (!bar || !body) return;
-  // Deep link: /#docs/<tab id> — scoring · hardware · datalayer · tour · parallel (one-shot)
+  // Deep link: /#docs/<tab id> — motivations · scoring · hardware · datalayer · tour · parallel (one-shot)
   const parts = (location.hash || '').split('/');
   if (parts[0] === '#docs' && parts[1]) {
     docTab = parts[1].replace(/[^a-z]/g, '');
@@ -2226,6 +2530,69 @@ const T_SUB = 'font-size:11.5px;fill:#5c6b6a';
 const T_BODY = 'font-size:11.5px;fill:#31423f';
 const T_LBL = 'font-size:10.5px;fill:#0e7a6f;font-weight:600';
 
+
+function renderDocMotivations() {
+  // The three founding motivations as a pipeline: each drives one project
+  // decision. Added 2026-12-18 as the first page of the Documentation section.
+  const ACC = ['#e8590c', '#7048e8', '#0e7a6f'];  // hardware · optimization · roster
+  const T_EYE_C = (c) => `font-size:10.5px;font-weight:700;fill:${c};letter-spacing:0.08em`;
+  const badge = (cx, cy, n, c) =>
+    `<circle cx="${cx}" cy="${cy}" r="15" fill="${c}"/>` +
+    `<text x="${cx}" y="${cy + 4}" text-anchor="middle" style="font-size:12px;font-weight:700;fill:#fff">${n}</text>`;
+  const chip = (x, y, c) =>
+    `<g stroke="${c}" stroke-width="2" fill="none" stroke-linecap="round" transform="translate(${x},${y})">` +
+    `<rect x="10" y="10" width="28" height="28" rx="4"/>` +
+    `<rect x="18" y="18" width="12" height="12" rx="2" fill="${c}" fill-opacity="0.25" stroke="none"/>` +
+    `<line x1="16" y1="4" x2="16" y2="10"/><line x1="24" y1="4" x2="24" y2="10"/><line x1="32" y1="4" x2="32" y2="10"/>` +
+    `<line x1="16" y1="38" x2="16" y2="44"/><line x1="24" y1="38" x2="24" y2="44"/><line x1="32" y1="38" x2="32" y2="44"/>` +
+    `<line x1="4" y1="16" x2="10" y2="16"/><line x1="4" y1="24" x2="10" y2="24"/><line x1="4" y1="32" x2="10" y2="32"/>` +
+    `<line x1="38" y1="16" x2="44" y2="16"/><line x1="38" y1="24" x2="44" y2="24"/><line x1="38" y1="32" x2="44" y2="32"/></g>`;
+  const grid = (x, y, c) => {
+    const hollow = [[0, 0], [48, 0], [64, 0], [0, 16], [64, 16], [0, 32], [16, 32], [48, 32], [64, 32]];
+    const filled = [[16, 0], [32, 0], [16, 16], [32, 16], [48, 16], [32, 32]];
+    return `<g transform="translate(${x},${y})">` +
+      hollow.map(([a, b]) => `<circle cx="${a}" cy="${b}" r="4" fill="none" stroke="#c3d2ce" stroke-width="1.5"/>`).join('') +
+      filled.map(([a, b]) => `<circle cx="${a}" cy="${b}" r="4" fill="${c}"/>`).join('') + `</g>`;
+  };
+  const fan = (x, y, c) =>
+    `<g transform="translate(${x},${y})">` +
+    `<rect x="0" y="0" width="120" height="10" rx="3" fill="${c}"/>` +
+    `<line x1="20" y1="10" x2="20" y2="24" stroke="#5c6b6a" stroke-width="1.5"/>` +
+    `<line x1="60" y1="10" x2="60" y2="24" stroke="#5c6b6a" stroke-width="1.5"/>` +
+    `<line x1="100" y1="10" x2="100" y2="24" stroke="#5c6b6a" stroke-width="1.5"/>` +
+    `<rect x="8" y="24" width="28" height="18" rx="3" fill="${c}" fill-opacity="0.5"/>` +
+    `<rect x="46" y="24" width="28" height="18" rx="3" fill="${c}" fill-opacity="0.8"/>` +
+    `<rect x="84" y="24" width="28" height="18" rx="3" fill="${c}" fill-opacity="0.5"/></g>`;
+  const svg = `<svg viewBox="0 0 960 390" role="img" aria-label="Three motivations pipeline">${SVG_DEFS}
+    ${svgArrow(308, 210, 330, 210)}
+    ${svgArrow(628, 210, 650, 210)}
+    ${svgCard(16, 70, 292, 280)}
+    ${badge(46, 104, 1, ACC[0])}
+    ${svgText(70, 109, 'WHY THE STACK', T_EYE_C(ACC[0]))}
+    ${svgText(40, 150, 'Passion for PC Hardware', T_TITLE)}
+    ${chip(138, 178, ACC[0])}
+    ${svgText(40, 266, 'The build is part of the project.', T_SUB)}
+    ${svgText(40, 284, 'Native engine · bitsets · GPU R&amp;D', T_SUB)}
+    ${svgCard(336, 70, 292, 280)}
+    ${badge(366, 104, 2, ACC[1])}
+    ${svgText(390, 109, 'WHY THE ALGORITHM', T_EYE_C(ACC[1]))}
+    ${svgText(360, 146, 'Healthcare network management is a', T_SUB)}
+    ${svgText(360, 170, 'discrete optimization problem', T_TITLE)}
+    ${grid(450, 196, ACC[1])}
+    ${svgText(360, 268, 'The search picks the entities that', T_SUB)}
+    ${svgText(360, 286, 'maximize coverage across networks.', T_SUB)}
+    ${svgCard(656, 70, 292, 280)}
+    ${badge(686, 104, 3, ACC[2])}
+    ${svgText(710, 109, 'WHY THE ARCHITECTURE', T_EYE_C(ACC[2]))}
+    ${svgText(680, 146, 'One master set for all networks', T_SUB)}
+    ${svgText(680, 170, 'Roster-level optimization', T_TITLE)}
+    ${fan(742, 188, ACC[2])}
+    ${svgText(680, 268, 'Contract once; networks arrange it.', T_SUB)}
+    ${svgText(680, 286, 'No separate searches per network.', T_SUB)}
+  </svg>`;
+  const note = `<div class="doc-note">Three founding motivations, each mapped to the decision it drives: the hardware stack, the search algorithm, and the roster-first architecture.</div>`;
+  return fig('Why this project — the three motivations', svg) + note;
+}
 
 function renderDocScoring() {
   // =============================================================== STEP 0 · the journey
@@ -2731,9 +3098,35 @@ function renderDocDataLayer() {
       `<td>${what}</td><td style="white-space:nowrap;color:#999;">${n}</td></tr>`).join('')).join('');
   const table = `<table class="payer-table"><thead><tr><th>Table</th><th>What it holds</th><th>Rows</th></tr></thead>` +
     `<tbody>${body}</tbody></table>`;
+  // Where the universe comes from: two public sources, pinned at build time.
+  const sources = [
+    ['CMS NPD — National Provider Directory',
+     'Four pinned archives (01-Organization, 02-Location, 06-Practitioner, ' +
+     '07-PractitionerRole), SHA256-checked under data/sources/',
+     'entities + providers — the universe'],
+    ['CMS QHP membership sample',
+     'The attached population-sample database: members with county and home ' +
+     'point, ZIP centroids, and the county class (CMS 5-tier, mapped to ' +
+     'urban / suburban / rural)',
+     'members; the provider geocoding fallback; counties'],
+    ['Build-time defaults',
+     'Metric weights and the county × specialty grid, chosen when the ' +
+     'database is built',
+     'weights; cells'],
+  ];
+  const srcTable = `<table class="payer-table"><thead><tr><th>Source</th>` +
+    `<th>What the build takes from it</th><th>Feeds</th></tr></thead><tbody>` +
+    sources.map(([s, what, feeds]) =>
+      `<tr><td style="color:#0b5d54;font-weight:600;">${s}</td><td>${what}</td>` +
+      `<td style="font-family:ui-monospace,Menlo,monospace;color:#0b5d54;white-space:nowrap;">${feeds}</td></tr>`).join('') +
+    `</tbody></table>`;
   return `<div class="doc-fig"><h3>The data layer — one SQLite file</h3>` +
     `<div class="doc-note">Purpose: where the data lives and what each table is, in plain terms.</div>` +
     table +
+    `<h3 style="margin-top:20px;">Where the data comes from</h3>` +
+    `<div class="doc-note">Two public sources, pinned at build time; every table ` +
+    `downstream is derived from them. The source set's fingerprint is recorded in build_info.</div>` +
+    srcTable +
     `<div class="doc-note">Everything lives in a single SQLite file, <b>data/roster_real.db</b> (schema v10). ` +
     `The app reads and writes it with plain SQL — no database server, no ORM. The universe tables come from ` +
     `pinned public sources and never change; the contract tables are what you edit; the derived tables are ` +
@@ -3607,32 +4000,39 @@ document.getElementById('net-save').addEventListener('click', async () => {
 });
 
 // ── optimization (O3): suite optimization ──
-let suitePlan = null;   // the last suite plan rendered — apply writes exactly this
+let suitePlan = null;      // the last suite plan rendered — apply writes exactly this
+let suiteRunning = false;  // a run is in flight: the button waits, the panel streams
+let suiteTimer = null;     // the live-run poll timer
+
+function suiteMoveTable(moves) {
+  const badges = ls => (ls || []).map(l => `<span class="lob-badge">${esc(l)}</span>`).join(' ')
+    || '<span class="lob-badge no-lob">none</span>';
+  return '<table class="payer-table compact" style="font-size:12.5px"><thead><tr>'
+    + '<th>#</th><th>Entity</th><th>Action</th><th>LoB</th><th class="num">Score gain</th><th class="num">Cost</th><th class="num">Net gain</th></tr></thead><tbody>'
+    + moves.map((m, i) => `<tr><td>${i + 1}</td><td><b>${esc(m.entity)}</b></td>`
+      + `<td>${m.action === 'extend' ? '<span class="lob-badge">extend</span>' : '<span class="lob-badge">contract</span>'}</td>`
+      + `<td>${m.lob ? badges([m.lob]) : '<span class="muted">any</span>'}</td>`
+      + `<td class="num">+${Number(m.score_delta).toFixed(2)}</td><td class="num">-${Number(m.cost).toFixed(2)}</td>`
+      + `<td class="num"><b>+${Number(m.gain).toFixed(2)}</b></td></tr>`).join('')
+    + '</tbody></table>';
+}
 
 function renderSuitePlan(data) {
   const box = document.getElementById('suite-plan');
   const st = document.getElementById('suite-status');
-  suitePlan = data;
+  suitePlan = data.error ? null : data;
   if (!box) return;
   if (data.error) {
     if (st) st.textContent = '';
     box.innerHTML = `<div class="muted" style="margin-top:10px">${esc(data.error)}</div>`;
+    updateContinueBtn();
     return;
   }
   const moves = data.moves || [];
   const nets = data.networks || {};
-  const badges = ls => (ls || []).map(l => `<span class="lob-badge">${esc(l)}</span>`).join(' ')
-    || '<span class="lob-badge no-lob">none</span>';
   const moveHtml = moves.length
-    ? '<table class="payer-table compact" style="font-size:12.5px"><thead><tr>'
-      + '<th>#</th><th>Entity</th><th>Action</th><th>LoB</th><th class="num">Score gain</th><th class="num">Cost</th><th class="num">Net gain</th></tr></thead><tbody>'
-      + moves.map((m, i) => `<tr><td>${i + 1}</td><td><b>${esc(m.entity)}</b></td>`
-        + `<td>${m.action === 'extend' ? '<span class="lob-badge">extend</span>' : '<span class="lob-badge">contract</span>'}</td>`
-        + `<td>${m.lob ? badges([m.lob]) : '<span class="muted">any</span>'}</td>`
-        + `<td class="num">+${Number(m.score_delta).toFixed(2)}</td><td class="num">-${Number(m.cost).toFixed(2)}</td>`
-        + `<td class="num"><b>+${Number(m.gain).toFixed(2)}</b></td></tr>`).join('')
-      + '</tbody></table>'
-    : `<div class="muted" style="padding:8px 0">No contract beats its cost — the roster is already at its optimum under this cost model.</div>`;
+    ? suiteMoveTable(moves)
+    : `<div class="muted" style="padding:8px 0">No proposed contract beats its cost — the roster is already at its optimum under this cost model.</div>`;
   const netRows = Object.entries(nets).map(([id, n]) => {
     const d = Number(n.score_after) - Number(n.score_before);
     return `<tr><td><b>${esc(n.name)}</b></td><td>${Number(n.suite_weight).toFixed(1)}</td>`
@@ -3654,9 +4054,9 @@ function renderSuitePlan(data) {
   box.innerHTML = `
     <div class="strip" style="margin-top:14px">
       <div class="s"><div class="v">${data.network_count}</div><div class="k">networks in suite</div></div>
-      <div class="s"><div class="v">${data.contracted_before} → ${data.contracted_after}</div><div class="k">contracted entities</div></div>
+      <div class="s"><div class="v">${data.contracted_before} → ${data.contracted_after}</div><div class="k">contracted entities if applied</div></div>
       <div class="s"><div class="v">${data.candidate_universe}</div><div class="k">candidate universe (reach-cut)</div></div>
-      <div class="s"><div class="v">${Number(data.objective_before).toFixed(1)} → ${Number(data.objective_after).toFixed(1)}</div><div class="k">collective objective</div></div>
+      <div class="s" title="Weighted average on 0–100: Σ (weight × score) / Σ weights − contract costs"><div class="v">${Number(data.objective_before).toFixed(1)} → ${Number(data.objective_after).toFixed(1)}</div><div class="k">collective objective</div></div>
     </div>
     <h3 style="font-size:13px; margin:18px 0 4px">Plan — ordered contract moves</h3>
     ${moveHtml}
@@ -3668,22 +4068,187 @@ function renderSuitePlan(data) {
       <span class="muted">objective ${Number(data.objective_before).toFixed(2)} → <b>${Number(data.objective_after).toFixed(2)}</b></span>
       <button id="suite-apply" class="btn" style="margin-left:12px" ${moves.length ? '' : 'disabled'}>Apply plan</button>
     </p>`;
-  if (st) st.textContent = `searched in ${data.elapsed}s`;
+  if (st) st.textContent = data.continued_from
+    ? `continuation of ${data.continued_from} — searched in ${data.elapsed}s`
+    : `searched in ${data.elapsed}s`;
   const applyBtn = document.getElementById('suite-apply');
   if (applyBtn) applyBtn.addEventListener('click', applySuite);
+  updateContinueBtn();
+}
+
+// The Continue button lives with the top controls: live only while a
+// finished, un-applied plan with at least one move sits on the panel.
+function updateContinueBtn() {
+  const btn = document.getElementById('suite-continue');
+  if (!btn) return;
+  const ok = !suiteRunning && !!suitePlan && !!suitePlan.run_id
+    && (suitePlan.moves || []).length > 0;
+  btn.disabled = !ok;
+  btn.title = ok ? 'Search the Rounds count more proposed contracts from this plan'
+                 : 'Available once a plan with moves is on the panel';
+}
+
+function renderSuiteProgress(rec, baseMoves) {
+  const box = document.getElementById('suite-plan');
+  const st = document.getElementById('suite-status');
+  if (!box) return;
+  // A continuation shows the parent plan first, then appends the new moves.
+  const base = (rec.base_moves && rec.base_moves.length) ? rec.base_moves
+    : (baseMoves || []);
+  const moves = base.concat(rec.moves || []);
+  const obj = rec.objective_before != null && rec.objective_now != null
+    ? `${Number(rec.objective_before).toFixed(1)} → <b>${Number(rec.objective_now).toFixed(1)}</b>`
+    : (rec.objective_now != null ? `<b>${Number(rec.objective_now).toFixed(1)}</b>` : '—');
+  if (st) st.textContent = rec.phase === 'preparing'
+    ? 'preparing — loading the networks and cutting the candidate set…'
+    : (rec.continued_from
+      ? `continuing ${rec.continued_from} — ${moves.length} contract${moves.length === 1 ? '' : 's'} in the plan · ${rec.elapsed}s elapsed`
+      : `searching — ${moves.length} contract${moves.length === 1 ? '' : 's'} added to the plan · ${rec.elapsed}s elapsed`);
+  box.innerHTML = `
+    <div class="strip" style="margin-top:14px">
+      <div class="s"><div class="v">${rec.network_count}</div><div class="k">networks in suite</div></div>
+      <div class="s"><div class="v">${moves.length}</div><div class="k">contracts in plan</div></div>
+      <div class="s"><div class="v">${rec.candidate_universe == null ? '…' : rec.candidate_universe}</div><div class="k">candidate universe (reach-cut)</div></div>
+      <div class="s" title="Weighted average on 0–100: Σ (weight × score) / Σ weights − contract costs"><div class="v">${obj}</div><div class="k">collective objective (live)</div></div>
+    </div>
+    <h3 style="font-size:13px; margin:18px 0 4px">Plan — builds as each contract clears its cost</h3>
+    ${moves.length ? suiteMoveTable(moves)
+      : '<div class="muted" style="padding:8px 0">Searching… the first contract appears here the moment its gain beats its cost.</div>'}
+    <p class="muted" style="margin-top:10px; font-size:12px">The app stays responsive while this runs — this panel refreshes as the search adds each move to the plan. The full report (per-network outcome, final membership, Apply) lands when the search ends.</p>`;
+}
+
+async function startSuiteRun(body, baseMoves) {
+  if (suiteRunning) return;
+  const box = document.getElementById('suite-plan');
+  if (!baseMoves) { suitePlan = null; if (box) box.innerHTML = ''; }
+  suiteRunning = true;
+  const btn = document.getElementById('suite-run');
+  if (btn) { btn.disabled = true; btn.textContent = 'Optimizing…'; }
+  const cb = document.getElementById('suite-continue');
+  if (cb) cb.disabled = true;
+  pendingAction = 'optimizing suite'; paintStatus(state.log || '');
+  let start;
+  try {
+    const res = await fetch('/api/optimize_suite', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(body)});
+    start = await res.json();
+  } catch (e) {
+    start = { error: 'could not reach the server' };
+  }
+  if (!start.run) {
+    renderSuitePlan({ error: start.error || 'the suite optimization could not start' });
+    finishSuiteRun();
+    return;
+  }
+  if (start.already_running) {
+    // A run is already in flight (another tab, or a click before a reload):
+    // join its live stream instead of starting a second one.
+    const st0 = document.getElementById('suite-status');
+    if (st0) st0.textContent = 'joining the run already in progress…';
+  }
+  watchSuiteRun(start.run, baseMoves || []);
+}
+
+function watchSuiteRun(runId, baseMoves) {
+  // Poll the live run: the plan renders as it builds, and the finished record
+  // carries the full proposal the Apply button writes.
+  const poll = async () => {
+    let rec;
+    try {
+      const r = await fetch('/api/optimize_suite_progress?run=' + encodeURIComponent(runId));
+      rec = await r.json();
+    } catch (e) {
+      rec = null;                          // a transient blip: keep polling
+    }
+    if (!rec) { suiteTimer = setTimeout(poll, 1200); return; }
+    if (rec.error && rec.finished === undefined) {
+      // a terminal refusal without a finished flag — e.g. 404 unknown run
+      // after a server restart: stop polling and show it.
+      renderSuitePlan({ error: rec.error });
+      finishSuiteRun();
+      return;
+    }
+    if (rec.finished) {
+      renderSuitePlan(rec.error ? { error: rec.error } : (rec.result || rec));
+      finishSuiteRun();
+      return;
+    }
+    renderSuiteProgress(rec, baseMoves);
+    pendingAction = 'optimizing suite'; paintStatus(state.log || '');
+    suiteTimer = setTimeout(poll, 600);
+  };
+  poll();
+}
+
+function suiteRounds() {
+  return Math.max(1, Math.min(200, Number(document.getElementById('suite-rounds').value || 20)));
 }
 
 async function runSuite() {
-  const st = document.getElementById('suite-status');
-  const box = document.getElementById('suite-plan');
-  suitePlan = null;
-  box.innerHTML = '';
-  if (st) st.textContent = 'optimizing suite… (the app is busy until it returns)';
-  const data = await api('/api/optimize_suite', {
-    contract_cost: Number(document.getElementById('suite-cost').value || 0),
-    enable_swaps: document.getElementById('suite-swaps').checked,
-  });
-  renderSuitePlan(data.result || data);
+  await startSuiteRun({
+    contract_cost: Number(document.getElementById('suite-cost').value || 0.01),
+    max_moves: suiteRounds(),
+  }, null);
+}
+
+// Continue the displayed plan: search the Rounds count MORE contracts from
+// where the parent plan left off; the merged plan keeps the parent's moves
+// and appends new ones.
+async function continueSuite() {
+  if (suiteRunning || !suitePlan || !suitePlan.run_id) return;
+  const n = suiteRounds();
+  const base = (suitePlan.moves || []).slice();
+  // Show the parent plan at once, then let the new contracts append to it.
+  renderSuiteProgress({
+    phase: 'searching', moves: [], objective_before: suitePlan.objective_before,
+    objective_now: suitePlan.objective_after, network_count: suitePlan.network_count,
+    candidate_universe: suitePlan.candidate_universe,
+    continued_from: suitePlan.run_id, elapsed: 0,
+  }, base);
+  await startSuiteRun({
+    contract_cost: Number(document.getElementById('suite-cost').value || 0.01),
+    continue_from: suitePlan.run_id, max_moves: n,
+  }, base);
+}
+
+// Page load: re-attach to the last run so a refresh restores the plan
+// instead of blanking the panel. Active run → join and stream; finished
+// un-applied run → render it with Apply and the continue control.
+async function attachLatestSuiteRun() {
+  let rec;
+  try {
+    const r = await fetch('/api/optimize_suite_latest');
+    rec = await r.json();
+  } catch (e) {
+    return;
+  }
+  if (!rec || !rec.run_id) return;
+  if (rec.finished) {
+    if (rec.error) return;
+    renderSuitePlan(rec.result || rec);
+    const st = document.getElementById('suite-status');
+    if (st) st.textContent = 'restored the last run — searched in ' + rec.elapsed + 's';
+    return;
+  }
+  suiteRunning = true;
+  const btn = document.getElementById('suite-run');
+  if (btn) { btn.disabled = true; btn.textContent = 'Optimizing…'; }
+  pendingAction = 'optimizing suite'; paintStatus(state.log || '');
+  const st0 = document.getElementById('suite-status');
+  if (st0) st0.textContent = 'joining the run already in progress…';
+  watchSuiteRun(rec.run_id, rec.base_moves || []);
+}
+attachLatestSuiteRun();
+
+function finishSuiteRun() {
+  suiteRunning = false;
+  if (suiteTimer) { clearTimeout(suiteTimer); suiteTimer = null; }
+  const btn = document.getElementById('suite-run');
+  if (btn) { btn.disabled = false; btn.textContent = 'Optimize suite'; }
+  updateContinueBtn();
+  pendingAction = null;
+  paintStatus(state.log || '');
 }
 
 async function applySuite() {
@@ -3693,6 +4258,7 @@ async function applySuite() {
   const data = await api('/api/apply_suite_plan', {
     moves: suitePlan.moves,
     final_membership: suitePlan.final_membership,
+    run_id: suitePlan.run_id || null,
   });
   if (!data.ok) {
     if (st) st.textContent = data.error || data.message || 'apply failed';
@@ -3702,11 +4268,13 @@ async function applySuite() {
   suitePlan = null;
   const box = document.getElementById('suite-plan');
   if (box) box.innerHTML = '';
+  updateContinueBtn();
   if (st) st.textContent = data.message || 'applied';
   await fetchNetworks();
 }
 
 document.getElementById('suite-run').addEventListener('click', runSuite);
+document.getElementById('suite-continue').addEventListener('click', continueSuite);
 
 // ── optimization (O2): per-network membership search ──
 let optnetPlan = null;   // the last plan rendered — apply writes exactly this
@@ -3776,7 +4344,6 @@ async function runOptNet() {
   if (st) st.textContent = 'searching membership… (the app is busy until it returns)';
   const data = await api('/api/optimize_network', {
     id: Number(id),
-    enable_swaps: document.getElementById('optnet-swaps').checked,
   });
   renderOptPlan(data.result || data);
 }
@@ -4298,6 +4865,25 @@ class OptimizerHandler(BaseHTTPRequestHandler):
             with self.lock:
                 self._send_json(200, self.app_state.state_json())
             return
+        if path == "/api/optimize_suite_latest":
+            # Re-attach on page load: the newest run (active, or the newest
+            # finished un-applied one) so a refresh restores the last plan
+            # instead of blanking the panel. Outside the request lock, like
+            # the progress poll — it reads only the ephemeral registry.
+            self._send_json(200, _suite_latest() or {})
+            return
+        if path == "/api/optimize_suite_progress":
+            # Live progress for a suite run. Deliberately OUTSIDE the request
+            # lock: the poll must keep flowing while other handlers work. It
+            # reads only the ephemeral run registry, under the registry lock.
+            qs = parse_qs(urlparse(self.path).query)
+            run_id = (qs.get("run") or [""])[0]
+            payload = _suite_progress(run_id)
+            if payload is None:
+                self._send_json(404, {"error": f"unknown run '{run_id}'"})
+            else:
+                self._send_json(200, payload)
+            return
         if path == "/api/universe":
             qs = parse_qs(urlparse(self.path).query)
             with self.lock:
@@ -4381,7 +4967,7 @@ class OptimizerHandler(BaseHTTPRequestHandler):
                 try:
                     result = _optimize_network(
                         db_path, int(nid),
-                        enable_swaps=bool(body.get("enable_swaps", True)))
+                        enable_swaps=bool(body.get("enable_swaps", False)))
                 except Exception as e:
                     self._send_json(500, {"error": f"optimization failed: {e}"})
                     return
@@ -4407,13 +4993,21 @@ class OptimizerHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/optimize_suite":
                 db_path = self.server.app_db_path  # type: ignore[attr-defined]
-                try:
-                    result = _optimize_suite(db_path, body)
-                except Exception as e:
-                    self._send_json(500, {"error": f"suite optimization failed: {e}"})
+                # Start a run on a worker thread and answer immediately — the
+                # search publishes its plan live at /api/optimize_suite_progress
+                # instead of holding the request (and the whole app) for its
+                # duration. The response carries no proposal: that lands in the
+                # finished run record.
+                run_id, err = _suite_start_run(db_path, body)
+                if err and not run_id:
+                    self._send_json(400, {"error": err})
                     return
-                self._send_json(200 if "error" not in result else 500,
-                                {"result": result})
+                payload = {"run": run_id}
+                if err:
+                    # One run at a time: hand back the ACTIVE run's id so the
+                    # UI joins its live stream instead of showing a dead end.
+                    payload["already_running"] = True
+                self._send_json(200, payload)
                 return
             if path == "/api/apply_suite_plan":
                 if not isinstance(body.get("final_membership"), dict):
@@ -4425,6 +5019,13 @@ class OptimizerHandler(BaseHTTPRequestHandler):
                 except Exception as e:
                     self._send_json(500, {"error": f"apply failed: {e}"})
                     return
+                if ok and body.get("run_id"):
+                    # Mark the run applied so a later page load does not
+                    # re-attach to a plan that is already in the tables.
+                    with _suite_runs_lock:
+                        r = _suite_runs.get(str(body["run_id"]))
+                        if r is not None:
+                            r["applied"] = True
                 self._send_json(200 if ok else 400,
                                 {"ok": ok, "message": msg, "rescores": rescores})
                 return

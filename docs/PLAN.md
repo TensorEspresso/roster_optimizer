@@ -61,7 +61,7 @@ rename was not executed; see `docs/HISTORY.md` §3.
 - **Optimizer:** collective optimization over **two decision layers** — **roster moves** (add a new
   (entity, LoB) contract; **extend** = amend an existing entity into a new LoB, cheaper than a fresh
   contract; remove a contract) and **membership moves** (assign / unassign an eligible entity ↔ a
-  network). Success = Σ over networks (suite_weight × score) − roster costs. Per-network scores are
+  network). Success = weight-normalized average (Σ suite_weight × score / Σ suite_weight) − roster costs. Per-network scores are
   the evidence; the optimized quantity is the collective objective.
 - **Healthcare Universe:** every entity the payer could contract under the current scope;
   Add-to-roster contracts it (tags `commercial` in this demo). LOBs are contract-level, not
@@ -76,7 +76,7 @@ rename was not executed; see `docs/HISTORY.md` §3.
 
 ## 2. Sections
 
-Left sidebar, five sections. All built; the Optimization view is network-scoped (O2 shipped
+Top bar, five sections. All built; the Optimization view is network-scoped (O2 shipped
 2026-12-16). The Roster stays the payer-level master by product model (§1.2).
 
 | Section | What it does today (verified 2026-12-09) | What it waits on |
@@ -400,7 +400,8 @@ national scope reachable at all.
   5→6 (17.95→18.35), proposal invariant held on both. 5 gate tests (`test_network_optimize.py`);
   suite 65 → 70.
 - **O3 — the collective objective. Design settled 2026-12-17 (owner discussion); build not started.**
-  Optimize the **whole suite** at once: `Σ_networks (suite_weight × score) − costs`. Search space =
+  Optimize the **whole suite** at once: `(Σ_networks suite_weight × score) / Σ suite_weight − costs`
+  (the weight-normalized average, on the 0–100 scale). Search space =
   the **universe cut by reach** — entities whose providers reach the networks' members (the O1.2
   touchable prefilter makes the cut), not the contracted roster alone. Two decision layers: roster
   moves (**add** a new (entity, LoB) contract / **extend** an already-contracted entity into a new
@@ -408,7 +409,7 @@ national scope reachable at all.
   network).
   - **Cost model (shape owner-confirmed):** contracting has a cost; extending has a cost **lower than
     a fresh contract** (the "cheaper amendment" — recommended extend = 0.5 × contract); membership is
-    **free**. Costs live on the objective scale (same units as Σ suite_weight × score), so a contract
+    **free**. Costs live on the objective scale (same units as the normalized average), so a contract
     is added only when (objective gain) − (cost) > 0. Removal is free — it never helps under
     adequacy/access and only becomes a real move once column metrics exist. Exact magnitudes are
     tuning knobs, to calibrate against real runs.
