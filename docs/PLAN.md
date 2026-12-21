@@ -31,7 +31,7 @@ App: Roster Optimizer
 ├── Data layer SQLite: CMS NPD (entities, providers) · QHP (members) ·
 │              derived threshold cells · app state (roster, runs, networks)
 ├── Scoring Engine     Adequacy Score · Access Score → Weighted Score
-└── Optimization Engine  greedy local search; evaluates through the Scoring Engine
+└── Optimization Engine  steepest-ascent local search; evaluates through the Scoring Engine
 ```
 
 Everything in this document hangs off that shape: §2 sections, §3 data layer, §4 Scoring Engine,
@@ -351,7 +351,7 @@ national scope reachable at all.
 
 ## 5. Optimization Engine — the remaining work (O1 remainder, O3–O4)
 
-*The engine that does the optimization: greedy local search, evaluated through the Scoring Engine.*
+*The engine that does the optimization: steepest-ascent local search, evaluated through the Scoring Engine.*
 
 ### 5.1 How it works today (verified 2026-12-09)
 - **One search space, not two.** The Universe in scope is the search space; the **Roster is the
@@ -362,7 +362,9 @@ national scope reachable at all.
   the move set (engine `set_aside`; the web app stopped exposing set-asides when Optimization was
   tabled).
 - **Ascent only** — no descent; there is nothing to minimize until cost terms exist (O3).
-- **Shipped default is `first_improvement`**, not `steepest` (`config.py`). `max_rounds 100`,
+- **Shipped default is `steepest`** — steepest-ascent local search (`config.py`, changed
+  2026-12-21): each phase evaluates the whole neighborhood and commits the best move; ties
+  break by entity name. `first_improvement` remains an optional variant. `max_rounds 100`,
   `patience 5`, `time_budget None`, `distance_weight 0.0` (bounded `[0,1)`).
 - **Swaps exist but are off by default** (`enable_swaps=False`, `swap_only=False`). The old blocker
   — `engine_remove` triggering a full recompute — is gone (S3/S4 made remove ~0.006 s), but swap
@@ -375,7 +377,9 @@ national scope reachable at all.
   the C ABI (`engine.cpp`'s only "lob" hits are "global" substrings). `entities.lobs` (JSON) is
   read only by the Networks page overlap calc. So "extend an existing roster member into another
   LOB" is **not yet expressible as a move**: it needs LOB visible to the engine, per-network score
-  views (S7b), and cost terms (O3). The real-DB roster currently carries 8 entities.
+  views (S7b), and cost terms (O3). The real-DB roster is empty as of 2026-12-21
+(verified live: 0 contracted rows, 2 saved networks, 0 network memberships); an
+earlier 2026-12-17 note recorded 8 contracted entities, since cleared.
 
 ### 5.2 The work
 - **O1 — search mechanics.** **O1.1 + O1.2 shipped 2026-12-16** (`a8b182c`): O1.1 roster
@@ -414,7 +418,7 @@ national scope reachable at all.
     adequacy/access and only becomes a real move once column metrics exist. Exact magnitudes are
     tuning knobs, to calibrate against real runs.
   - **Membership is chosen by the objective** — not derived, not cost-gated.
-  - **Search: greedy roster-first.** Add the entity with the largest **net** gain (gain − cost > 0),
+  - **Search: steepest-ascent roster-first (greedy).** Add the entity with the largest **net** gain (gain − cost > 0),
     re-derive membership, repeat. This lifts the existing Phase 1 greedy-add to the suite objective.
     Joint optimization (moves that only pay off together) is a later upgrade if greedy leaves value on
     the table.

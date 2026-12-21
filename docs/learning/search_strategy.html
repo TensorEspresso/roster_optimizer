@@ -1,0 +1,367 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>Steepest-Ascent Local Search — how the optimizer works</title>
+<!-- __SEARCH_STRATEGY__ -->
+<style>
+  /* Palette matches the app / engine tour (light theme, teal accent). The app
+     serves this file at /assets/search-strategy inside the Documentation view. */
+  body { margin: 0; background: #fbfdfd; color: #31423f;
+         font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+  .shell { max-width: 920px; margin: 0 auto; padding: 18px 20px 40px; }
+  header { border-bottom: 1px solid #dfe7e5; padding-bottom: 12px; margin-bottom: 6px; }
+  h1 { font-size: 22px; margin: 0 0 4px; color: #0b5d54; }
+  .sub { color: #5c6b6a; font-size: 13px; margin: 0; }
+  h2 { font-size: 15px; margin: 26px 0 8px; color: #0b5d54;
+       text-transform: uppercase; letter-spacing: 0.05em; }
+  p, li { font-size: 13.5px; line-height: 1.55; }
+  ul { padding-left: 20px; margin: 6px 0; }
+  .card { border: 1px solid #dfe7e5; border-radius: 10px; background: #fff; padding: 12px 14px; margin: 10px 0; }
+  .note { border-left: 3px solid #0e7a6f; padding: 8px 12px; background: rgba(14,122,111,0.06);
+          border-radius: 0 8px 8px 0; font-size: 13px; margin: 10px 0; }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px;
+         background: rgba(49,66,63,0.06); padding: 1px 4px; border-radius: 4px; }
+  .lref { font-size: 11px; color: #5c6b6a; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  table { width: 100%; border-collapse: collapse; margin: 8px 0; }
+  th, td { border-bottom: 1px solid #dfe7e5; padding: 7px 9px; text-align: left; font-size: 12.5px; vertical-align: top; }
+  th { color: #5c6b6a; font-weight: 600; }
+  .flow { display: flex; flex-wrap: wrap; gap: 8px; align-items: stretch; }
+  .step { flex: 1 1 180px; border: 1px solid #dfe7e5; border-radius: 8px; padding: 10px 12px; background: #fff; }
+  .step .n { display: inline-block; width: 20px; height: 20px; line-height: 20px; text-align: center;
+             border-radius: 50%; background: #0e7a6f; color: #fff; font-size: 12px; font-weight: 700; margin-bottom: 6px; }
+  .step b { display: block; font-size: 13px; margin-bottom: 4px; }
+  .step span { font-size: 12px; color: #5c6b6a; line-height: 1.45; display: block; }
+  .arrow { align-self: center; color: #0e7a6f; font-size: 18px; }
+  .legend { display: flex; gap: 18px; flex-wrap: wrap; margin-top: 8px; font-size: 12px; color: #5c6b6a; }
+  .legend .sw { display: inline-block; width: 18px; height: 0; border-top: 3px solid #0e7a6f;
+                vertical-align: middle; margin-right: 6px; }
+  .legend .sw.dash { border-top-style: dashed; }
+  svg { display: block; width: 100%; height: auto; }
+  footer { border-top: 1px solid #dfe7e5; margin-top: 26px; padding-top: 10px;
+           font-size: 11.5px; color: #5c6b6a; line-height: 1.6; }
+</style>
+</head>
+<body>
+<div class="shell">
+
+<header>
+  <h1>Steepest-Ascent Local Search</h1>
+  <p class="sub">How the Roster Optimizer searches — the loop, the selection rule, the suite&#8217;s
+  two nested loops, the trap it can fall into, and what sits beyond it.</p>
+</header>
+
+<h2>1 · The algorithm at a glance</h2>
+<div class="note">
+  The optimizer runs <b>steepest-ascent local search</b> — <code>search_mode='steepest'</code>,
+  the shipped default (<span class="lref">config.py</span>). Three properties define it:
+  <ul>
+    <li><b>Local search</b> — it only considers states one move away: add one entity
+    (Phase 1) or swap one entity (Phase 2). No standalone removals.</li>
+    <li><b>Steepest ascent</b> — each round evaluates the whole neighborhood and commits
+    the best improving move.</li>
+    <li><b>Greedy</b> — it never accepts a move that lowers the score. No backtracking,
+    no memory of past states.</li>
+  </ul>
+  Determinism: candidates sort by delta, ties break by entity name, so a plan is a pure
+  function of the database state (<span class="lref">search.py — _candidates()</span>).
+</div>
+
+<h2>2 · The loop</h2>
+<div class="card">
+  <div class="flow">
+    <div class="step"><span class="n">1</span><b>Current roster</b>
+      <span>A set of contracted entities, synced into the native engine.</span></div>
+    <div class="arrow">&#8594;</div>
+    <div class="step"><span class="n">2</span><b>Evaluate the neighborhood</b>
+      <span>Phase 1: one add per entity. Phase 2: one swap per pair. The touchable
+      prefilter drops zero-delta entities first.</span></div>
+    <div class="arrow">&#8594;</div>
+    <div class="step"><span class="n">3</span><b>Commit the best delta</b>
+      <span>Steepest ascent: the largest improving delta wins. Nothing negative is
+      ever accepted.</span></div>
+    <div class="arrow">&#8594;</div>
+    <div class="step"><span class="n">4</span><b>Loop or stop</b>
+      <span>Apply the move, repeat. Stop when no move improves, patience runs out,
+      or the budget ends.</span></div>
+  </div>
+  <p style="margin:10px 0 0;font-size:12.5px;color:#5c6b6a"><b>Stop condition:</b> a local
+  optimum — no single add and no single swap improves the score. The search never
+  backtracks and never forgets.</p>
+</div>
+
+<h2>3 · Steepest ascent, layer by layer</h2>
+<table>
+  <tr><th>Layer</th><th>Neighborhood</th><th>Selection rule</th><th>Cost per candidate</th></tr>
+  <tr>
+    <td><b>Phase 1 — additions</b><br><span class="lref">search.py</span></td>
+    <td>every eligible outside entity</td>
+    <td>evaluate all, commit the largest delta</td>
+    <td>one engine delta call (1.5&#8211;4.5 ms on the real-data networks)</td>
+  </tr>
+  <tr>
+    <td><b>Phase 2 — swaps</b><br><span class="lref">search.py · off by default in the app</span></td>
+    <td>(insider, outsider) pairs</td>
+    <td>steepest: scan every pair, commit the best.
+    <code>first_improvement</code> (optional): commit the first improving pair.</td>
+    <td>a pair = remove + add + score</td>
+  </tr>
+  <tr>
+    <td><b>Suite layer — contracts</b><br><span class="lref">suite_optimizer.py</span></td>
+    <td>every uncontracted (entity, LoB) pair</td>
+    <td>commit the largest net gain (score gain &#8722; contract cost &gt; 0), then
+    re-derive every network&#8217;s membership &mdash; the nested loops are §4</td>
+    <td>per-network delta calls</td>
+  </tr>
+</table>
+<p style="font-size:12.5px;color:#5c6b6a;margin:6px 0 0">Phase 1 selects identically under
+both modes: the candidate list arrives delta-sorted, so the &#8220;first&#8221; improving
+candidate is the best one. The modes differ only in Phase 2.</p>
+
+<h2>4 · The suite loop — outer and inner</h2>
+<div class="note">
+  The suite optimizer (<span class="lref">suite_optimizer.py</span>) nests two loops with two
+  cost structures: the <b>outer loop decides what to pay for</b> (contracts, 0.01 each) and the
+  <b>inner loop decides what to use for free</b> (network membership). The inner loop&#8217;s
+  output becomes the next outer round&#8217;s baseline.
+</div>
+<div class="card">
+  <div class="flow">
+    <div class="step"><span class="n">1</span><b>Scan — exact deltas</b>
+      <span>One native delta call per candidate &#215; eligible network: &#8220;what if E joined each
+      eligible network&#8217;s current membership&#8221;. Networks score independently, so the weighted
+      sum of per-network deltas is exactly the delta of adding E to all eligible networks at
+      once.</span></div>
+    <div class="arrow">&#8594;</div>
+    <div class="step"><span class="n">2</span><b>Commit — the contracted set</b>
+      <span>The largest net gain (weighted delta &#8722; contract cost) above 0 wins; ties break by
+      scan order (name-sorted). A move is an (entity, LoB) pair; commit grows the contracted set
+      only — membership is not touched here.</span></div>
+    <div class="arrow">&#8594;</div>
+    <div class="step"><span class="n">3</span><b>Inner loop — membership</b>
+      <span>Fires once per network after each commit: the O2 steepest-ascent additions-only search
+      over eligible = contracted &#8745; target LoBs, starting from the current membership. A
+      contracted entity stays out if adding it does not improve the network.</span></div>
+    <div class="arrow">&#8594;</div>
+    <div class="step"><span class="n">4</span><b>New baseline — re-scan</b>
+      <span>The inner loop&#8217;s output resets the scan; the next round re-evaluates every candidate
+      against it. Stop when no net gain exceeds 0, or the Rounds budget runs out.</span></div>
+  </div>
+</div>
+<div class="note">
+  <b>What &#8220;commit&#8221; does not mean.</b> The scan&#8217;s deltas are exact, not a heuristic — the
+  heuristic is the one-step greedy selection (no lookahead). The baseline is the <i>current</i>
+  membership, not a re-derived one, so the inner loop can make a contract&#8217;s true value higher
+  than the scan&#8217;s estimate. And Apply never re-runs the loops: it writes the proposal and
+  rescores.
+</div>
+<div class="card">
+  <svg viewBox="0 0 900 1130" role="img" aria-label="One click of Run suite optimization, toy state: three rounds of scan, commit and inner membership search across two empty networks, ending in a stop and a proposal">
+    <defs>
+      <marker id="ar" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0,0 L10,5 L0,10 z" fill="#0e7a6f"/>
+      </marker>
+    </defs>
+
+    <text x="10" y="24" font-size="15" font-weight="700" fill="#0b5d54">One click of “Run suite optimization” — toy state</text>
+    <text x="10" y="42" font-size="11.5" fill="#5c6b6a">Two empty networks · W1 weight 0.6, W2 0.4 · roster empty (no contracted entities) · contract cost 0.01 · Rounds cap 10</text>
+
+    <!-- ROUND 1 -->
+    <rect x="10" y="58" width="880" height="24" rx="6" fill="#eef6f4" stroke="#dfe7e5"/>
+    <text x="20" y="74" font-size="11.5" font-weight="700" fill="#0b5d54">ROUND 1 · scan on empty membership</text>
+    <rect x="10" y="90" width="880" height="128" rx="8" fill="#fff" stroke="#dfe7e5"/>
+    <text x="20" y="108" font-size="11" font-weight="700" fill="#5c6b6a">SCAN · one native delta call per candidate × eligible network</text>
+    <text x="20" y="124" font-size="10.5" fill="#5c6b6a">cand</text>
+    <text x="300" y="124" font-size="10.5" fill="#5c6b6a">W1 Δ</text>
+    <text x="430" y="124" font-size="10.5" fill="#5c6b6a">W2 Δ</text>
+    <text x="560" y="124" font-size="10.5" fill="#5c6b6a">net</text>
+    <text x="680" y="124" font-size="10.5" fill="#5c6b6a">verdict</text>
+    <rect x="16" y="130" width="868" height="18" rx="4" fill="#0e7a6f" fill-opacity="0.10"/>
+    <text x="20" y="143" font-size="11" fill="#31423f">A</text>
+    <text x="300" y="143" font-size="11" fill="#31423f">+0.90</text>
+    <text x="430" y="143" font-size="11" fill="#5c6b6a">—</text>
+    <text x="560" y="143" font-size="11" font-weight="700" fill="#0b5d54">+0.53</text>
+    <text x="680" y="143" font-size="11" font-weight="700" fill="#0b5d54">WIN</text>
+    <text x="20" y="162" font-size="11" fill="#31423f">B</text>
+    <text x="300" y="162" font-size="11" fill="#31423f">+0.30</text>
+    <text x="430" y="162" font-size="11" fill="#31423f">+0.20</text>
+    <text x="560" y="162" font-size="11" fill="#31423f">+0.25</text>
+    <text x="20" y="181" font-size="11" fill="#31423f">C</text>
+    <text x="300" y="181" font-size="11" fill="#31423f">−0.05</text>
+    <text x="430" y="181" font-size="11" fill="#31423f">+0.30</text>
+    <text x="560" y="181" font-size="11" fill="#31423f">+0.08</text>
+    <text x="20" y="200" font-size="11" fill="#31423f">D</text>
+    <text x="300" y="200" font-size="11" fill="#31423f">+0.01</text>
+    <text x="430" y="200" font-size="11" fill="#31423f">−0.02</text>
+    <text x="560" y="200" font-size="11" fill="#b42318">−0.01</text>
+    <text x="680" y="200" font-size="11" fill="#b42318">✗ cost</text>
+    <text x="20" y="213" font-size="10" fill="#5c6b6a">net = 0.6·ΔW1 + 0.4·ΔW2 − cost</text>
+    <line x1="60" y1="226" x2="60" y2="252" stroke="#0e7a6f" stroke-width="2" marker-end="url(#ar)"/>
+    <text x="72" y="244" font-size="11.5" fill="#31423f">commit: contract A — payer pays 0.01</text>
+    <rect x="10" y="258" width="880" height="118" rx="8" fill="#fff" stroke="#dfe7e5"/>
+    <text x="20" y="276" font-size="11" font-weight="700" fill="#0e7a6f">INNER LOOP · fires once per network after the commit (free)</text>
+    <rect x="18" y="284" width="428" height="84" rx="6" fill="#fbfdfd" stroke="#dfe7e5"/>
+    <text x="28" y="300" font-size="11" font-weight="700" fill="#31423f">W1 (weight 0.6)</text>
+    <text x="28" y="316" font-size="10.5" fill="#5c6b6a">eligible: {A}</text>
+    <text x="28" y="331" font-size="10.5" fill="#31423f">membership: { } → {A}</text>
+    <text x="28" y="346" font-size="10.5" fill="#5c6b6a">search adds A (+0.90) — steepest, adds-only</text>
+    <rect x="454" y="284" width="428" height="84" rx="6" fill="#fbfdfd" stroke="#dfe7e5"/>
+    <text x="464" y="300" font-size="11" font-weight="700" fill="#31423f">W2 (weight 0.4)</text>
+    <text x="464" y="316" font-size="10.5" fill="#5c6b6a">eligible: { } — A’s LoB is not a W2 target</text>
+    <text x="464" y="331" font-size="10.5" fill="#31423f">membership: { } → { }</text>
+    <text x="464" y="346" font-size="10.5" fill="#5c6b6a">no-op: nothing to add</text>
+    <line x1="450" y1="380" x2="450" y2="398" stroke="#0e7a6f" stroke-width="2" marker-end="url(#ar)"/>
+    <text x="462" y="394" font-size="10.5" fill="#5c6b6a">new baseline → next scan</text>
+
+    <!-- ROUND 2 -->
+    <rect x="10" y="404" width="880" height="24" rx="6" fill="#eef6f4" stroke="#dfe7e5"/>
+    <text x="20" y="420" font-size="11.5" font-weight="700" fill="#0b5d54">ROUND 2 · scan on baseline {A} / { }</text>
+    <rect x="10" y="436" width="880" height="128" rx="8" fill="#fff" stroke="#dfe7e5"/>
+    <text x="20" y="454" font-size="11" font-weight="700" fill="#5c6b6a">SCAN · re-scans every candidate on the new baseline</text>
+    <text x="20" y="470" font-size="10.5" fill="#5c6b6a">cand</text>
+    <text x="300" y="470" font-size="10.5" fill="#5c6b6a">W1 Δ</text>
+    <text x="430" y="470" font-size="10.5" fill="#5c6b6a">W2 Δ</text>
+    <text x="560" y="470" font-size="10.5" fill="#5c6b6a">net</text>
+    <text x="680" y="470" font-size="10.5" fill="#5c6b6a">verdict</text>
+    <text x="20" y="488" font-size="11" fill="#5c6b6a">A</text>
+    <text x="300" y="488" font-size="11" fill="#5c6b6a">—</text>
+    <text x="430" y="488" font-size="11" fill="#5c6b6a">—</text>
+    <text x="560" y="488" font-size="11" fill="#5c6b6a">—</text>
+    <text x="680" y="488" font-size="11" fill="#5c6b6a">contracted</text>
+    <rect x="16" y="494" width="868" height="18" rx="4" fill="#0e7a6f" fill-opacity="0.10"/>
+    <text x="20" y="507" font-size="11" fill="#31423f">B</text>
+    <text x="300" y="507" font-size="11" fill="#31423f">+0.10</text>
+    <text x="430" y="507" font-size="11" fill="#31423f">+0.20</text>
+    <text x="560" y="507" font-size="11" font-weight="700" fill="#0b5d54">+0.13</text>
+    <text x="680" y="507" font-size="11" font-weight="700" fill="#0b5d54">WIN</text>
+    <text x="20" y="526" font-size="11" fill="#31423f">C</text>
+    <text x="300" y="526" font-size="11" fill="#31423f">+0.05</text>
+    <text x="430" y="526" font-size="11" fill="#31423f">+0.10</text>
+    <text x="560" y="526" font-size="11" fill="#31423f">+0.06</text>
+    <text x="20" y="545" font-size="11" fill="#31423f">D</text>
+    <text x="300" y="545" font-size="11" fill="#31423f">−0.01</text>
+    <text x="430" y="545" font-size="11" fill="#31423f">−0.02</text>
+    <text x="560" y="545" font-size="11" fill="#b42318">−0.02</text>
+    <text x="680" y="545" font-size="11" fill="#b42318">✗ cost</text>
+    <text x="20" y="558" font-size="10" fill="#5c6b6a">B’s W1 Δ shrank 0.30 → 0.10 — A already covers part of B’s value</text>
+    <line x1="60" y1="572" x2="60" y2="598" stroke="#0e7a6f" stroke-width="2" marker-end="url(#ar)"/>
+    <text x="72" y="590" font-size="11.5" fill="#31423f">commit: contract B — payer pays 0.01</text>
+    <rect x="10" y="604" width="880" height="118" rx="8" fill="#fff" stroke="#dfe7e5"/>
+    <text x="20" y="622" font-size="11" font-weight="700" fill="#0e7a6f">INNER LOOP · fires once per network after the commit (free)</text>
+    <rect x="18" y="630" width="428" height="84" rx="6" fill="#fbfdfd" stroke="#dfe7e5"/>
+    <text x="28" y="646" font-size="11" font-weight="700" fill="#31423f">W1 (weight 0.6)</text>
+    <text x="28" y="662" font-size="10.5" fill="#5c6b6a">eligible: {A, B}</text>
+    <text x="28" y="677" font-size="10.5" fill="#31423f">membership: {A} → {A,B}</text>
+    <text x="28" y="692" font-size="10.5" fill="#5c6b6a">search adds B (+0.10) — re-derived from current members</text>
+    <rect x="454" y="630" width="428" height="84" rx="6" fill="#fbfdfd" stroke="#dfe7e5"/>
+    <text x="464" y="646" font-size="11" font-weight="700" fill="#31423f">W2 (weight 0.4)</text>
+    <text x="464" y="662" font-size="10.5" fill="#5c6b6a">eligible: {B}</text>
+    <text x="464" y="677" font-size="10.5" fill="#31423f">membership: { } → {B}</text>
+    <text x="464" y="692" font-size="10.5" fill="#5c6b6a">search adds B (+0.20) — re-derived from current members</text>
+    <line x1="450" y1="726" x2="450" y2="744" stroke="#0e7a6f" stroke-width="2" marker-end="url(#ar)"/>
+    <text x="462" y="738" font-size="10.5" fill="#5c6b6a">new baseline → next scan</text>
+
+    <!-- ROUND 3 -->
+    <rect x="10" y="748" width="880" height="24" rx="6" fill="#eef6f4" stroke="#dfe7e5"/>
+    <text x="20" y="764" font-size="11.5" font-weight="700" fill="#0b5d54">ROUND 3 · scan on baseline {A,B} / {B}</text>
+    <rect x="10" y="780" width="880" height="106" rx="8" fill="#fff" stroke="#dfe7e5"/>
+    <text x="20" y="798" font-size="11" font-weight="700" fill="#5c6b6a">SCAN · nothing left that pays for itself</text>
+    <text x="20" y="814" font-size="10.5" fill="#5c6b6a">cand</text>
+    <text x="300" y="814" font-size="10.5" fill="#5c6b6a">W1 Δ</text>
+    <text x="430" y="814" font-size="10.5" fill="#5c6b6a">W2 Δ</text>
+    <text x="560" y="814" font-size="10.5" fill="#5c6b6a">net</text>
+    <text x="680" y="814" font-size="10.5" fill="#5c6b6a">verdict</text>
+    <text x="20" y="832" font-size="11" fill="#31423f">C</text>
+    <text x="300" y="832" font-size="11" fill="#31423f">−0.02</text>
+    <text x="430" y="832" font-size="11" fill="#31423f">+0.03</text>
+    <text x="560" y="832" font-size="11" fill="#b42318">−0.01</text>
+    <text x="680" y="832" font-size="11" fill="#b42318">✗ cost</text>
+    <text x="20" y="851" font-size="11" fill="#31423f">D</text>
+    <text x="300" y="851" font-size="11" fill="#31423f">−0.03</text>
+    <text x="430" y="851" font-size="11" fill="#31423f">−0.01</text>
+    <text x="560" y="851" font-size="11" fill="#b42318">−0.02</text>
+    <text x="680" y="851" font-size="11" fill="#b42318">✗ cost</text>
+    <text x="20" y="868" font-size="10" fill="#5c6b6a">no candidate’s net &gt; 0 → the outer loop stops here</text>
+    <rect x="18" y="894" width="864" height="26" rx="6" fill="none" stroke="#b42318"/>
+    <text x="30" y="911" font-size="11.5" fill="#b42318">STOP — nothing beats cost; the inner loop never fires this round</text>
+    <rect x="10" y="928" width="880" height="60" rx="8" fill="none" stroke="#dfe7e5" stroke-dasharray="4 3"/>
+    <text x="450" y="952" font-size="11.5" fill="#5c6b6a" text-anchor="middle">INNER LOOP — not reached</text>
+    <text x="450" y="968" font-size="10.5" fill="#5c6b6a" text-anchor="middle">no commit this round, so no membership search runs</text>
+
+    <!-- FINAL STATE -->
+    <rect x="10" y="1000" width="880" height="96" rx="8" fill="#fff" stroke="#0e7a6f"/>
+    <text x="20" y="1018" font-size="11.5" font-weight="700" fill="#0b5d54">FINAL STATE — proposal (nothing written until Apply)</text>
+    <text x="20" y="1036" font-size="11" fill="#31423f">contracted: {A, B} — 0.02 paid across 2 commits</text>
+    <text x="20" y="1052" font-size="11" fill="#31423f">W1 membership: {A, B} · W2 membership: {B}</text>
+    <text x="20" y="1068" font-size="11" fill="#31423f">suite score = 0.6·S(W1) + 0.4·S(W2) − 0.02 · plan: [contract A (+0.53), contract B (+0.13)]</text>
+    <text x="20" y="1084" font-size="11" fill="#5c6b6a">2 commits × 2 networks = 4 inner searches · Apply writes and rescores; no loops run on Apply</text>
+    <text x="10" y="1116" font-size="10.5" fill="#5c6b6a">outer loop = pay (contracts) · inner loop = free (membership) · scan deltas are exact native calls (ms each)</text>
+  </svg>
+</div>
+<div class="note">
+  <b>The quality lever inside the inner loop.</b> It stops at its own local optimum — swaps are
+  off, budget 30 rounds with patience 5 — and additions-only means a member can never leave. The
+  outer loop inherits that state: every later ranking is measured against it. A post-run
+  verification gate (does any add or swap still improve each network?) would turn this from a
+  suspicion into a measured gap.
+</div>
+
+<h2>5 · The landscape trap</h2>
+<div class="card">
+  <svg viewBox="0 0 900 300" role="img" aria-label="Score landscape: greedy search stops at a local peak; a non-greedy search crosses the valley to the global peak">
+    <line x1="40" y1="270" x2="880" y2="270" stroke="#dfe7e5" stroke-width="1.5"/>
+    <line x1="40" y1="270" x2="40" y2="20" stroke="#dfe7e5" stroke-width="1.5"/>
+    <text x="14" y="150" font-size="12" fill="#5c6b6a" transform="rotate(-90 14 150)">score</text>
+    <text x="800" y="292" font-size="12" fill="#5c6b6a">search steps</text>
+    <path d="M 60 250 C 120 205, 175 132, 230 120 C 285 108, 345 208, 405 232 C 470 256, 565 150, 680 62 C 745 18, 810 42, 865 92"
+          fill="none" stroke="#5c6b6a" stroke-width="2.5"/>
+    <path d="M 60 250 C 120 205, 175 132, 230 120" fill="none" stroke="#0e7a6f" stroke-width="3.5"/>
+    <circle cx="60" cy="250" r="5" fill="#0e7a6f"/>
+    <circle cx="138" cy="180" r="5" fill="#0e7a6f"/>
+    <circle cx="196" cy="132" r="5" fill="#0e7a6f"/>
+    <circle cx="230" cy="120" r="7" fill="#0e7a6f" stroke="#fff" stroke-width="2"/>
+    <text x="230" y="96" font-size="13" font-weight="700" fill="#0b5d54" text-anchor="middle">local optimum — search stops</text>
+    <text x="230" y="112" font-size="11" fill="#5c6b6a" text-anchor="middle">no single add or swap helps from here</text>
+    <path d="M 230 120 C 300 160, 350 225, 405 232 C 470 245, 570 140, 680 62"
+          fill="none" stroke="#0e7a6f" stroke-width="2.5" stroke-dasharray="7 6" opacity="0.75"/>
+    <circle cx="680" cy="62" r="7" fill="none" stroke="#0e7a6f" stroke-width="3"/>
+    <text x="680" y="38" font-size="13" font-weight="700" fill="#0b5d54" text-anchor="middle">global peak</text>
+    <text x="405" y="258" font-size="11.5" fill="#5c6b6a" text-anchor="middle">valley = a move that lowers the score first</text>
+    <text x="470" y="180" font-size="12" fill="#0e7a6f" opacity="0.9">non-greedy: accept the worse move</text>
+    <text x="60" y="240" font-size="11.5" fill="#5c6b6a">start roster</text>
+  </svg>
+  <div class="legend">
+    <span><span class="sw"></span>greedy path — best improving move each step</span>
+    <span><span class="sw dash"></span>non-greedy path — crosses a valley (annealing, tabu, GRASP)</span>
+  </div>
+</div>
+<p>Greedy is fast, deterministic and plan-shaped, but it cannot cross a valley: two entities
+that only pay off <i>together</i> each have a delta of zero or less alone, so the search
+never contracts either. Phase 2 swaps mitigate bad picks — one swap deep.</p>
+
+<h2>6 · Greedy vs non-greedy</h2>
+<table>
+  <tr><th>Property</th><th>Greedy hill-climb (ours)</th><th>Non-greedy (annealing / tabu / GRASP)</th></tr>
+  <tr><td>Accepts worse moves</td><td><b>Never</b> — delta must be &gt; 0</td>
+      <td>Yes — by probability, memory, or randomization</td></tr>
+  <tr><td>Memory of past states</td><td>None</td><td>Tabu list, temperature, or population</td></tr>
+  <tr><td>Determinism</td><td><b>Same plan every run</b></td><td>Random — needs a fixed seed</td></tr>
+  <tr><td>Score during the run</td><td>Monotonic — never drops</td><td>Can drop, then climb higher</td></tr>
+  <tr><td>Output shape</td><td><b>Ordered move plan</b> — review, then Apply</td>
+      <td>Final state; plan shape is secondary</td></tr>
+  <tr><td>Evaluation cost</td><td>Low — prefilter + millisecond deltas</td><td>Higher — more evaluations per run</td></tr>
+  <tr><td>Result quality</td><td>Local optimum</td><td>Can approach the global optimum</td></tr>
+</table>
+
+<footer>
+  Source of truth: <code>docs/learning/search_strategy.html</code> · code:
+  <span class="lref">src/roster_optimizer/search.py</span>,
+  <span class="lref">src/roster_optimizer/suite_optimizer.py</span>,
+  <span class="lref">src/roster_optimizer/config.py</span>
+</footer>
+
+</div>
+</body>
+</html>

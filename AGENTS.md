@@ -10,8 +10,8 @@ numpy parity reference retired 2026-12-08 — the native engine is the only scor
 and the Optimization Engine **O1.1/O1.2 + O2** (2026-12-16 — O1 search mechanics: roster
 bookkeeping + the `engine_touchable_entities` upper-bound prefilter; O2 network-scoped search:
 the per-network membership optimizer, proposal-then-apply, on the per-network engine model),
-suite 90. **Next:** Optimization Engine items **O3–O4** (O3 design settled 2026-12-17 — cost model,
-greedy roster-first, entity identity resolved, size penalty, S7b deferred; build not started; O4
+suite 92. **Next:** Optimization Engine items **O3–O4** (O3 design settled 2026-12-17 — cost model,
+steepest-ascent roster-first, entity identity resolved, size penalty, S7b deferred; build not started; O4
 measured gates), data-layer **D1/D3** as due,
 then documentation. Evidence for the data sources:
 `docs/ASSESSMENT_npd_qhp_data_layer.md`; the decision log: `docs/HISTORY.md`. Work IDs are
@@ -45,8 +45,8 @@ run the scoped search over (roster ∩ target LoB ∩ reach), see the ordered mo
 to write membership + rescore (`POST /api/optimize_network` proposes and writes nothing;
 `POST /api/apply_network_plan` is the sole writer). The old shared-roster UI at `dab823e` stays
 tabled; O2 uses new `optnet-*` ids.
-**Documentation** = Motivations / Scoring Engine / Hardware Stack / Data Layer / Engine Tour tabs; the Motivations page (the three founding motivations, added 2026-12-18) is the first page and the default; the Engine Tour embeds `docs/learning/engine_tour.html` (the learning tour, beside
-`docs/learning/LEARNING_PLAN.md`) at `/assets/engine-tour`, deep-linked `/#docs/tour`; the
+**Documentation** = Motivations / Hardware Stack / Data Layer / Scoring Engine / Search Strategy / Engine Tour / Parallel Sections tabs; the Motivations page (the three founding motivations, added 2026-12-18) is the first page and the default; the Engine Tour embeds `docs/learning/engine_tour.html` (the learning tour, beside
+`docs/learning/LEARNING_PLAN.md`) at `/assets/engine-tour`, deep-linked `/#docs/tour`; the Search Strategy explainer embeds `docs/learning/search_strategy.html` (steepest-ascent local search) at `/assets/search-strategy`, deep-linked `/#docs/search`; the
 county-map figure data is an asset (`docs/assets/geo_figure.json` → `/assets/geo-figure.json`). No LOBs by
 design on the Universe page. Nothing is held in memory as a second copy of the tables: no
 working roster, no candidate list, no set-asides, no scoring window. The engine users are
@@ -78,7 +78,7 @@ falls back to a full recompute. Service rows are independent per entity, so this
 - **Build the real (national) database — the data layer**: `python tools/build_real_database.py` — streaming NPD + QHP ingest → `data/roster_real.db` (`--db`, `--sources data/sources`, `--qhp-db`, `--limit` for a partial build, `--keep-staging`). Source archives are SHA256-pinned in `data/sources/`; that set's fingerprint is written to `build_info`. National build ≈ 15 min / 242 MB.
 - **Build the dev database (precursor — footnote)**: `python tools/build_database.py` — generates the synthetic dataset in memory and writes `data/roster.db` (`--output`, `--layout se_michigan|national`, `--seed`/`--entities`/`--members` to vary, `--roster` to seed the roster table — which is the
 roster the app serves — `--lobs`/`--weights` to seed LOBs or override the stored objective). This is a dev convenience, not part of the project — the data layer is the schema, not the generator.
-- **Tests**: `python -m pytest tests/` — 90 tests (schema, roster/LOB round-trips, network scope/service/staleness, county-type radius modes, markup/terminology, docs-page tripwires incl. the Motivations + Engine Tour tabs, search mechanics + touchable prefilter, network-scoped optimization, suite live-progress + continuation/re-attach gates). Standalone gates — run directly, not collected: `tests/test_s3_union_parity.py` (S3 union), `tests/test_s6_disk_cache.py` (S6 disk cache); `tests/test_network_scale.py` is a manual scale script (re-point its network ids before running — PLAN §4.5)
+- **Tests**: `python -m pytest tests/` — 92 tests (schema, roster/LOB round-trips, network scope/service/staleness, county-type radius modes, markup/terminology, docs-page tripwires incl. the Motivations + Engine Tour + Search Strategy tabs, search mechanics + touchable prefilter, network-scoped optimization, suite live-progress + continuation/re-attach gates). Standalone gates — run directly, not collected: `tests/test_s3_union_parity.py` (S3 union), `tests/test_s6_disk_cache.py` (S6 disk cache); `tests/test_network_scale.py` is a manual scale script (re-point its network ids before running — PLAN §4.5)
 - **Lint**: `ruff check .` (selects: E F W I N UP B SIM; use `--fix --unsafe-fixes`)
 - **Type check**: `mypy src/roster_optimizer` (note: `disallow_untyped_defs = false`)
 
@@ -88,7 +88,7 @@ Two pillars in one repo — see `README.md` for the full tree:
 - **GPU R&D track**: `gpu/` (three-node plan, phase0 bring-up, reference baselines, diagrams) + `engine/phase1/` (Phase 1 CPU ground-truth reference)
 
 ## Architecture
-`src/roster_optimizer/` — deterministic two-phase local search with configurable strategy. No LLM, pure algorithmic.
+`src/roster_optimizer/` — deterministic two-phase steepest-ascent local search with a configurable mode. No LLM, pure algorithmic.
 
 | File | Purpose |
 |---|---|
@@ -101,7 +101,7 @@ Two pillars in one repo — see `README.md` for the full tree:
 | `web_app.py` | Stdlib single-page web UI (`run_web_app`): one `_State` (config + scope) + `HTML` (the whole page as one string) + the request handlers. Every listing is a SQL read at request time; `_score_network` and `_optimize_network` are the engine users (via `_acquire_network_engine`); a suite run (`_suite_start_run`) moves the search to a worker thread that streams the plan live (`GET /api/optimize_suite_progress`), continues from a finished plan (`continue_from` grows it from that plan's proposal state), and re-attaches a page load to the last un-applied run (`GET /api/optimize_suite_latest`), while the engine gate keeps the worker the only mutator; `_apply_network_plan` is the sole membership writer. |
 | `schema.py` | The 13 table definitions + `SCHEMA_VERSION`; `create_schema` is additive/migrating |
 | `scope.py` | Scope from the networks table (`derive_scope_from_networks`, `empty_scope`, `network_scope_spec`, `scope_hash`) |
-| `search.py` | `RosterOptimizer` — phase 1 (greedy adds), phase 2 (swaps), first-improvement or steepest ascent, native engine only; touchable upper-bound prefilter (O1.2) + `eligible_entities` network gate (O2) |
+| `search.py` | `RosterOptimizer` — two-phase steepest-ascent local search: phase 1 (greedy adds), phase 2 (swaps); `search_mode='steepest'` default (ties break by entity name), `first_improvement` optional; native engine only; touchable upper-bound prefilter (O1.2) + `eligible_entities` network gate (O2) |
 
 ## The data layer
 The data layer is the database schema — that is all the app knows about data. Thirteen tables:
@@ -118,8 +118,8 @@ generator (`tools/synthetic_data.py`) is a dev-time precursor, not part of the a
 - **Weights** (SQLite `weights` table): one row per metric — e.g. efficiency 0.15, effectiveness 0.15. Values in [0, 1], sum < 1.0. Adequacy (coverage) takes the remainder; per network the live objective is `networks.weights` (column keys + `access`), applied when that network is scored.
 
 ## Key Patterns
-- **Two-phase search**: Phase 1 adds entities greedily until convergence. Phase 2 swaps entities at fixed roster size. No standalone removals (never improve pure access).
-- **Search modes**: `first_improvement` (default) accepts first improving candidate. `steepest` evaluates all, picks best. First-improvement is faster due to ranked candidate order.
+- **Two-phase search**: steepest-ascent local search — Phase 1 adds entities greedily until convergence; Phase 2 swaps entities at fixed roster size. No standalone removals (never improve pure access).
+- **Search modes**: `steepest` (default) — steepest-ascent local search: each phase evaluates the whole neighborhood and commits the best improving move; ties break by entity name, so plans are deterministic across restarts. `first_improvement` is an optional variant; Phase 1 candidates arrive delta-sorted, so both modes select identically there — the modes differ only in Phase 2 (swaps).
 - **Roster tracking**: Roster maintained as a live DataFrame (append on add, filter on remove) instead of reconstructing from entity set. Eliminates `entity_map` pre-computation.
 - **Member filtering**: members and thresholds are scope-filtered at load time (`load_all`); the pool stays national — providers are scoped by reach, never geographically (S5).
 - **Weighted objectives**: the native engine owns the full weighted formula — `engine_set_objective()` sets the session weights (per tracked metric column + distance_weight), `engine_score_weighted()` / `engine_score_weighted_candidate()` compute it. Columns normalized to 0-100 via pool min/max; the distance objective is radius-normalized — each member contributes max(0, 1 − d/r) against the cell radius r (0-100), no singleton-roster normalization. Running roster metric sums are maintained incrementally on add/remove — a candidate evaluation is a single native call (1.5–4.5 ms end-to-end through the bridge on the five real-data networks — engine/bench/baseline_2026-12-08.txt; the warm OR+popcount core is sub-millisecond). Configured via `OptimizerConfig.metric_weights` + `distance_weight`, the stored `weights` table (build-time default), or per network in the network editor (stored in `networks.weights` and applied when that network is scored). Adequacy is always the remainder: `1.0 - distance_weight - sum(metrics)` — the engine's internal *access* is the public adequacy, and its *distance_weight* is the public access weight.

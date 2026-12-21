@@ -1,9 +1,10 @@
-"""O3.2: the suite optimizer — greedy roster-first search over the collective objective.
+"""O3.2: the suite optimizer — steepest-ascent roster-first search over the collective objective.
 
 This module owns the SEARCH; it does not touch SQLite or the warm-engine cache.
 The caller (web_app `_optimize_suite`) acquires one engine per network, builds
 ``SuiteNetwork`` contexts, and hands them here. The suite optimizer then runs the
-greedy roster-first loop from PLAN §5.2:
+steepest-ascent roster-first loop from PLAN §5.2 — each round evaluates every
+candidate contract and commits the largest net gain:
 
     add the entity with the largest NET gain (gain − contract cost > 0),
     re-derive membership, repeat.
@@ -149,7 +150,7 @@ def optimize_suite(networks: list[SuiteNetwork],
                    max_rounds: int = 30,
                    patience: int = 5,
                    on_move: Callable[[SuiteMove, float], None] | None = None) -> SuiteResult:
-    """Greedy roster-first search over the suite's collective objective. A proposal.
+    """Steepest-ascent roster-first search over the suite's collective objective. A proposal.
 
     ``contracted`` maps entity name -> held LOB set (the current payer roster).
     ``candidates`` is the (entity, LOB) move set not yet contracted — the caller

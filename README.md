@@ -1,6 +1,6 @@
 # Roster Optimizer
 
-Deterministic provider roster optimization via two-phase local search.
+Deterministic provider roster optimization via two-phase steepest-ascent local search.
 
 Given a pool of candidate contracting entities, a member population, and distance-based access thresholds per county/specialty, find the roster that maximizes member access to adequate care.
 
@@ -17,7 +17,7 @@ The app's native engine is its own C++ bitset engine — county-local coverage m
 
 ## Approach
 
-Two-phase local search on the native C++ engine:
+Two-phase steepest-ascent local search on the native C++ engine:
 
 - **Native C++ engine** (only path): county-local coverage bitsets materialized on demand (byte-capped cache), squared-chord coverage gate, adequacy_reach prune — a warm candidate scores in milliseconds. `engine/native/` builds `libengine.dylib` via CMake; Python talks to it through `fast_engine.py` (ctypes); `tools/bench_scoring_engine.py` times every phase per network.
 
@@ -25,16 +25,17 @@ The native engine owns the **full weighted objective** — coverage, distance, a
 
 ### The web UI
 
-The web UI (`--web`) is a single page with five top-bar sections. **Roster** (default) is the payer-level master: every contracted entity with its line-of-business (LOB) tags, provider counts, specialties and counties, plus a roll-up (entities · providers · counties · specialties · LOBs), an inline LOB pill editor, and Remove per row. **Networks** holds the network definitions: state → county cascade, specialty chips, the radius rule (one global radius, or editable radii per county type — urban / suburban / rural), the per-network objective, saved membership, and the stored score with its staleness flags. **Healthcare Universe** is every entity in the database — national, un-filtered, searchable and paged — with an **Add** button per row that contracts the entity to the payer roster (tags it `commercial` when it carries no LOB). **Optimization** is live: the per-network membership optimizer (O2, 2026-12-16), described below. **Documentation** opens on the **Motivations** page (the three founding motivations, 2026-12-18), then holds the Scoring Engine / Hardware Stack / Data Layer explainers, the interactive **Engine Tour** (the `docs/learning/` tour, embedded from `/assets/engine-tour`), and the **Parallel Sections** guide (how the engine uses the CPU — the `docs/learning/` guide, embedded from `/assets/parallel-sections`).
+The web UI (`--web`) is a single page with five top-bar sections. **Roster** (default) is the payer-level master: every contracted entity with its line-of-business (LOB) tags, provider counts, specialties and counties, plus a roll-up (entities · providers · counties · specialties · LOBs), an inline LOB pill editor, and Remove per row. **Networks** holds the network definitions: state → county cascade, specialty chips, the radius rule (one global radius, or editable radii per county type — urban / suburban / rural), the per-network objective, saved membership, and the stored score with its staleness flags. **Healthcare Universe** is every entity in the database — national, un-filtered, searchable and paged — with an **Add** button per row that contracts the entity to the payer roster (tags it `commercial` when it carries no LOB). **Optimization** is live: the per-network membership optimizer (O2, 2026-12-16), described below. **Documentation** opens on the **Motivations** page (the three founding motivations, 2026-12-18), then holds the Scoring Engine / Hardware Stack / Data Layer explainers, the **Search Strategy** explainer (steepest-ascent local search — the `docs/learning/` guide, embedded from `/assets/search-strategy`), the interactive **Engine Tour** (the `docs/learning/` tour, embedded from `/assets/engine-tour`), and the **Parallel Sections** guide (how the engine uses the CPU — the `docs/learning/` guide, embedded from `/assets/parallel-sections`).
 
 The Optimization section is **live** (O2 shipped 2026-12-16): the per-network membership optimizer — pick a network, run the scoped search over (roster ∩ target LoB ∩ reach), see the ordered move plan, then Apply to write membership and rescore. Running a plan is a read-only proposal until you Apply (`POST /api/optimize_network`, `POST /api/apply_network_plan`). The old shared-roster Optimization UI (tabled 2026-12-02) stays removed; it lived at commit `dab823e` (`git show dab823e:src/roster_optimizer/web_app.py`), and O2's view uses new `optnet-*` ids rather than restoring it.
 
 A network is scored on its own terms: `/api/network_rescore` loads that network's geography, specialty scope and radius rule from the tables, builds its `NativeEngine` (or reuses a cached one), and stores the result in `network_scores` with a membership hash. The stored score is reused until the membership, the radius rule or the objective changes — the UI says which of the three moved. A small LRU keeps built engines warm so repeated rescores skip load and build — derived state keyed by database-file birthtime and a fresh county-type read, dropped on rebuild or a county-type change; the app otherwise boots with no frames loaded, and the listing pages are SQL reads answered per request.
 
-The optimizer search (two-phase local search: greedy additions, then fixed-roster-size
-swaps) lives in `search.py` as a library. The headless CLI run that drove it is retired, and
-the web UI does not expose optimization yet (tabled, owner decision 2026-12-02). `search.py`
-stays in the package exports so the optimization UI can return as one change.
+The optimizer search (two-phase steepest-ascent local search: greedy additions, then
+fixed-roster-size swaps; `search_mode='steepest'` default, `first_improvement` optional)
+lives in `search.py` as a library. The web UI runs it from the Optimization view — the
+per-network membership optimizer (O2) and the suite optimizer (O3.2). The headless CLI run
+that drove it is retired.
 
 ## Install
 
@@ -210,7 +211,7 @@ roster_optimizer/
 │   ├── schema.py              # SQLite schema + DDL (13 tables incl. counties/networks/scores/service)
 │   ├── scope.py               # Scope derived from the networks table (no CLI geography input)
 │   ├── database.py            # SQLite loader — the canonical tuple
-│   ├── search.py              # Two-phase local search (native engine only)
+│   ├── search.py               # Two-phase steepest-ascent local search (native engine only)
 │   ├── fast_engine.py         # ctypes bridge to the native C++ engine
 │   ├── web_app.py             # Stdlib single-page web UI (SQL-backed handlers, per-network scoring)
 │   └── main.py                # CLI entry point

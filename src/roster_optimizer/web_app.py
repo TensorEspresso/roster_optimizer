@@ -104,6 +104,24 @@ def parallel_sections_html_bytes() -> bytes | None:
     return _parallel_sections_html
 
 
+# The search-strategy explainer is served at /assets/search-strategy. Same
+# fixed-name, read-once contract; it lives beside the tour in docs/learning/.
+_search_strategy_html: bytes | None = None
+_search_strategy_html_read = False
+
+
+def search_strategy_html_bytes() -> bytes | None:
+    """docs/learning/search_strategy.html, or None when the file is not installed."""
+    global _search_strategy_html, _search_strategy_html_read
+    if not _search_strategy_html_read:
+        _search_strategy_html_read = True
+        try:
+            _search_strategy_html = (LEARNING_DOCS / "search_strategy.html").read_bytes()
+        except OSError:
+            _search_strategy_html = None
+    return _search_strategy_html
+
+
 def _parse_network_row(row) -> dict:
     net = {
         "id": row[0], "name": row[1], "state": row[2],
@@ -2487,6 +2505,7 @@ const DOC_TABS = [
   { id: 'hardware',  label: 'Hardware Stack',  render: renderDocHardware },
   { id: 'datalayer', label: 'Data Layer',      render: renderDocDataLayer },
   { id: 'scoring',   label: 'Scoring Engine',  render: renderDocScoring },
+  { id: 'search',    label: 'Search Strategy', render: renderDocSearch },
   { id: 'tour',      label: 'Engine Tour',     render: renderDocTour },
   { id: 'parallel',  label: 'Parallel Sections', render: renderDocParallel },
 ];
@@ -2497,7 +2516,7 @@ function renderDocs() {
   const bar = document.getElementById('doc-tabs');
   const body = document.getElementById('doc-body');
   if (!bar || !body) return;
-  // Deep link: /#docs/<tab id> — motivations · scoring · hardware · datalayer · tour · parallel (one-shot)
+  // Deep link: /#docs/<tab id> — motivations · scoring · search · hardware · datalayer · tour · parallel (one-shot)
   const parts = (location.hash || '').split('/');
   if (parts[0] === '#docs' && parts[1]) {
     docTab = parts[1].replace(/[^a-z]/g, '');
@@ -2991,6 +3010,21 @@ function renderDocTour() {
       <a href="/assets/engine-tour" target="_blank" rel="noopener">Open in a new tab</a>.
     </p>
     <iframe src="/assets/engine-tour" title="Engine Tour" loading="lazy"
+            style="width:100%;height:78vh;min-height:520px;border:1px solid #dfe7e5;border-radius:10px;background:#fff"></iframe>
+  </div>`;
+}
+
+function renderDocSearch() {
+  return `<div class="panel">
+    <div class="panel-title">Search Strategy · steepest-ascent local search</div>
+    <p style="margin:0 0 10px;font-size:13px;color:#31423f;line-height:1.55">
+      How the optimizer searches — the two-phase loop, the steepest-ascent
+      selection rule, the local-optimum trap, and what a non-greedy search
+      would look like. Source of truth:
+      <code>docs/learning/search_strategy.html</code>.
+      <a href="/assets/search-strategy" target="_blank" rel="noopener">Open in a new tab</a>.
+    </p>
+    <iframe src="/assets/search-strategy" title="Search Strategy" loading="lazy"
             style="width:100%;height:78vh;min-height:520px;border:1px solid #dfe7e5;border-radius:10px;background:#fff"></iframe>
   </div>`;
 }
@@ -4858,6 +4892,14 @@ class OptimizerHandler(BaseHTTPRequestHandler):
             if data is None:
                 self._send_json(404, {"error": "docs asset not installed",
                                       "path": "docs/learning/parallel_sections.html"})
+                return
+            self._send_html(200, data.decode("utf-8"))
+            return
+        if path == "/assets/search-strategy":
+            data = search_strategy_html_bytes()
+            if data is None:
+                self._send_json(404, {"error": "docs asset not installed",
+                                      "path": "docs/learning/search_strategy.html"})
                 return
             self._send_html(200, data.decode("utf-8"))
             return

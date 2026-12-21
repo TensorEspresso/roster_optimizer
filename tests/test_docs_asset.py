@@ -7,13 +7,16 @@ The Engine Tour sub-tab (added 2026-12-09) embeds docs/learning/engine_tour.html
 at /assets/engine-tour — same fixed-name, read-once contract as the architecture
 diagram; the tour's own gates live with it in docs/learning/. The Parallel
 Sections sub-tab (added 2026-12-13) embeds docs/learning/parallel_sections.html
-at /assets/parallel-sections on the same contract.
+at /assets/parallel-sections on the same contract. The Search Strategy sub-tab
+(added 2026-12-21) embeds docs/learning/search_strategy.html at
+/assets/search-strategy on the same contract.
 """
 
 from roster_optimizer.web_app import (
     HTML,
     engine_tour_html_bytes,
     parallel_sections_html_bytes,
+    search_strategy_html_bytes,
 )
 
 
@@ -67,3 +70,19 @@ def test_motivations_tab_is_first_and_wired():
     assert HTML.index("{ id: 'motivations'") < HTML.index("{ id: 'hardware'"), \
         "the Motivations tab is no longer first in DOC_TABS"
     assert "let docTab = 'motivations'" in HTML, "the default Documentation tab changed"
+
+
+def test_search_strategy_tab_is_wired():
+    """The Search Strategy sub-tab exists and points at the fixed-name asset route."""
+    assert "{ id: 'search'" in HTML, "DOC_TABS lost the Search Strategy entry"
+    assert "function renderDocSearch" in HTML, "renderDocSearch is missing"
+    assert 'src="/assets/search-strategy"' in HTML, "the search-strategy iframe lost its asset route"
+
+
+def test_search_strategy_asset_is_installed():
+    """docs/learning/search_strategy.html is present and is really the explainer."""
+    data = search_strategy_html_bytes()
+    assert data is not None, "docs/learning/search_strategy.html is missing"
+    assert b"Steepest-Ascent Local Search" in data
+    assert b"The suite loop" in data, "the suite-loop (outer/inner) section is missing"
+    assert b"One click of" in data, "the one-click suite figure is missing"

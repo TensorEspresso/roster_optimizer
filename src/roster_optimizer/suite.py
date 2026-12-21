@@ -26,9 +26,9 @@ off) is shaped into the objective now and switched on later to favour narrow
 networks: subtract λ × (entities in the network). High λ = narrow, low λ =
 broad.
 
-This module owns the cost model and the collective objective. The greedy
-roster-first search that drives them (the suite optimizer), LOB visibility in
-the move set, and the web wiring are later O3 items.
+This module owns the cost model and the collective objective. The
+steepest-ascent roster-first search that drives them lives in
+`suite_optimizer.py` (O3.2).
 """
 
 from __future__ import annotations

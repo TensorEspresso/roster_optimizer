@@ -565,3 +565,27 @@ roster table) but entity lookups are server-side.
   travels with clones.
 - Kept, flagged: `docs/assets/scoring_engine_walkthrough/` (the draw script + PNG the in-app panels
   grew from) — unreferenced since `dc6d97c` removed the PNG pipeline, but small and historical.
+
+---
+
+## 8. Steepest-ascent default + the Search Strategy docs tab (2026-12-21)
+
+The same day the tab gained a "Suite loop — outer and inner" section: the nested contract /
+membership loops, what commit does and does not mean (exact deltas, current-membership baseline,
+contracted-set-only writes), a three-round toy walkthrough, and the inner loop's quality lever.
+The walkthrough's toy figure was integrated light-themed into the same section the same day.
+
+- **`search_mode` default flipped to `steepest`** (`config.py`). The shipped algorithm is now
+  unambiguously steepest-ascent local search in every phase. Phase 1 selected identically under
+  both modes (the candidate list arrives delta-sorted), so the flip only changes Phase 2 (swaps,
+  off by default in the app): steepest scans every (insider, outsider) pair and commits the best
+  improvement instead of the first improving pair. `first_improvement` remains an optional variant.
+- **Candidate ties now break by entity name** (`search.py — _candidates()` sorts by
+  (−delta, name)). Set-iteration order is hash-randomized per process, so tied picks used to be
+  able to flip across restarts; plans are now a pure function of the database state.
+- **Suite optimizer relabelled** (`suite_optimizer.py`): its roster-first loop evaluates every
+  candidate contract and commits the largest net gain — steepest ascent over the contract layer.
+- **New Documentation tab: Search Strategy** — `docs/learning/search_strategy.html` served at
+  `/assets/search-strategy`, deep-linked `/#docs/search`: the loop, the selection rule per layer,
+  the local-optimum trap, and the greedy-vs-non-greedy comparison. Two gate tests added
+  (suite 90 → 92). AGENTS.md / README / PLAN §5 conformed to the steepest-ascent label.

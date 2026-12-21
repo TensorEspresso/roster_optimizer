@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""O3.2 gate tests: the greedy roster-first suite optimizer.
+"""O3.2 gate tests: the steepest-ascent roster-first suite optimizer.
 
 - the suite optimizer is a proposal: every engine comes back holding the
   membership it was acquired with

@@ -90,7 +90,7 @@ Do not overclaim. The room will test you. Say what is done, say what is next.
 | State | What |
 |---|---|
 | **Done and demoable** | National data layer (CMS NPD + QHP). Scoring engine (adequacy / access / weighted). Web app: Roster, Networks, Healthcare Universe, Documentation. Network scoring with stored scores and staleness flags. |
-| **Built, not in the UI** | The optimizer search (add / swap greedy). It runs in-process. The CLI run is retired and there is no web endpoint yet. |
+| **Built and wired** | The optimizer search — two-phase steepest-ascent local search (add / swap). Per-network membership plans (O2) and suite optimization (O3.2) run live from the Optimization view; Apply is the sole writer. The headless CLI run is retired. |
 | **Roadmap (the next phase)** | O1 search mechanics. O2 network-scoped search. O3 collective objective with costs. O4 gates. |
 
 **Say this:** "The data and scoring foundation is proven and measured. The search

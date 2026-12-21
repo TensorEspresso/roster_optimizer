@@ -1,4 +1,9 @@
-"""Two-phase local search optimizer.
+"""Two-phase steepest-ascent local search optimizer.
+
+The shipped algorithm is steepest-ascent local search (search_mode="steepest",
+the default): each phase evaluates the whole neighborhood and commits the best
+improving move. Ties break by entity name, so a plan is a pure function of the
+database state. "first_improvement" remains an optional variant.
 
 Phase 1: Greedy additions — add entities one at a time, picking the best scorer.
 Phase 2: Swap refinement — swap one roster entity for one outside entity.
@@ -87,7 +92,7 @@ class SearchResult:
 
 
 class RosterOptimizer:
-    """Two-phase local search for provider roster optimization.
+    """Two-phase steepest-ascent local search for provider roster optimization.
 
     Requires a NativeEngine — the optimizer runs entirely on it.
     """
@@ -208,7 +213,10 @@ class RosterOptimizer:
 
     def _candidates(self) -> list[tuple[str, float]]:
         """(entity, weighted delta) for outside entities whose addition improves the
-        weighted score, sorted by delta desc."""
+        weighted score, sorted by delta desc, ties broken by entity name. The
+        name tie-break keeps the steepest-ascent pick a pure function of the
+        data: set-iteration order is hash-randomized per process and would
+        otherwise flip tied picks across restarts."""
         current_weighted = self._score()
         outside = self.outside_entities
         # O1.2: upper-bound prefilter. When the objective has no metric term,
@@ -226,7 +234,8 @@ class RosterOptimizer:
             delta = self.native.weighted_score_candidate(entity) - current_weighted
             if delta > 0:
                 scored.append((entity, delta))
-        scored.sort(key=lambda x: x[1], reverse=True)
+        # Steepest-ascent selection order: best delta first, ties by name.
+        scored.sort(key=lambda x: (-x[1], x[0]))
         return scored
 
     def _eval_swap(self, outsider: str, insider: str) -> float:
@@ -238,12 +247,15 @@ class RosterOptimizer:
     # ------------------------------------------------------------------
 
     def phase1_additions(self) -> list[str]:
-        """Phase 1: Greedy additions.
+        """Phase 1: Greedy additions — steepest-ascent selection.
 
-        Iteratively add one outside entity that improves the score the most.
-        Stops when no candidate improves or patience is exhausted.
+        Each round evaluates every candidate and commits the outside entity
+        with the largest delta. The candidate list arrives delta-sorted, so
+        the first-improvement loop picks identically. Stops when no candidate
+        improves or patience is exhausted.
         """
-        self._log("\n--- Phase 1: Greedy Additions ---")
+        mode_label = "Steepest Ascent" if self.config.search_mode == "steepest" else "First Improvement"
+        self._log(f"\n--- Phase 1: Greedy Additions ({mode_label}) ---")
         added = []
         additions: list[tuple[str, float]] = []
         no_improve_count = 0
@@ -325,10 +337,11 @@ class RosterOptimizer:
         return added
 
     def phase2_swaps(self) -> list[tuple[str, str]]:
-        """Phase 2: Swap refinement.
+        """Phase 2: Swap refinement — steepest ascent over (insider, outsider) pairs.
 
-        Iteratively swap one roster entity for one outside entity.
-        Stops when no swap improves the score or max_rounds is reached.
+        Steepest mode (the default) scans every pair and commits the best
+        improvement; first_improvement commits the first improving pair it
+        finds. Stops when no swap improves the score or max_rounds is reached.
         """
         if not self.config.enable_swaps:
             self._log("\n--- Phase 2: Swaps disabled ---")
@@ -338,7 +351,8 @@ class RosterOptimizer:
             self._log("\n--- Phase 2: Skipped (no entities to swap) ---")
             return []
 
-        self._log("\n--- Phase 2: Swap Refinement ---")
+        mode_label = "Steepest Ascent" if self.config.search_mode == "steepest" else "First Improvement"
+        self._log(f"\n--- Phase 2: Swap Refinement ({mode_label}) ---")
         swapped = []
         swap_deltas: list[tuple[str, str, float]] = []
         no_improve_count = 0

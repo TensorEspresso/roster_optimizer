@@ -23,8 +23,9 @@ class OptimizerConfig:
     time_budget: float | None = None
     convergence_threshold: float = 0.0  # Stop when improvement < this % of current score
 
-    # Search strategy
-    search_mode: str = "first_improvement"  # "steepest" | "first_improvement"
+    # Search strategy — the shipped algorithm is steepest-ascent local search:
+    # every phase evaluates the whole neighborhood and commits the best move.
+    search_mode: str = "steepest"  # "steepest" | "first_improvement"
     metric_weights: dict[str, float] = field(default_factory=dict)  # {"efficiency": 0.3}
     # Explicit weight for the county-scoped mean-distance objective (0 = off).
     # Access always gets the remainder weight.
