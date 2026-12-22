@@ -9,7 +9,7 @@ This repository is the merged product of two projects:
 - **The application** — local web UI that interactively builds a provider roster (`src/roster_optimizer/` + `engine/native/`).
 - **The GPU provider access engine R&D track** — a three-node design (MacBook host + RTX 5090 model inference + RTX 4080 Super worker) that benchmarks naive CPU vs. PyTorch vs. custom CUDA access scoring (`gpu/` + `engine/phase1/`).
 
-**Read `docs/PLAN.md`** — the plan: the product model (roster = contracted **(entity, LoB)** pairs; networks arrange those pieces per network objective; membership is **chosen, not derived**; a collective optimizer over roster moves — with add-vs-extend economics — and membership moves), the Scoring Engine record (S1–S9 shipped 2026-12-08) and the Optimization Engine work (O1.1/O1.2 search mechanics + O2 network-scoped search shipped 2026-12-16; O3 design settled 2026-12-17 (§5.2); O3–O4 build remain). The chronological decision log lives in `docs/HISTORY.md`.
+**Read `docs/PLAN.md`** — the plan: the product model (roster = contracted **(entity, LoB)** pairs; networks arrange those pieces per network objective; membership is **chosen, not derived**; a collective optimizer over roster moves — with add-vs-extend economics — and membership moves), the Scoring Engine record (S1–S9 shipped 2026-12-08) and the Optimization Engine work (O1.1/O1.2 search mechanics + O2 network-scoped search shipped 2026-12-16; **O3 shipped 2026-12-17–20** — cost model + collective objective, greedy roster-first suite optimizer, per-LoB contract recommendation; O1 remainder + O4 measured gates remain). The chronological decision log lives in `docs/HISTORY.md`.
 
 The app's native engine is its own C++ bitset engine — county-local coverage masks materialized on demand, delta evaluation per candidate. It tackles the same pairwise-distance problem the GPU track benchmarks, but the two are separate pillars (`docs/PLAN.md` §8).
 
@@ -27,15 +27,15 @@ The native engine owns the **full weighted objective** — coverage, distance, a
 
 The web UI (`--web`) is a single page with five top-bar sections. **Roster** (default) is the payer-level master: every contracted entity with its line-of-business (LOB) tags, provider counts, specialties and counties, plus a roll-up (entities · providers · counties · specialties · LOBs), an inline LOB pill editor, and Remove per row. **Networks** holds the network definitions: state → county cascade, specialty chips, the radius rule (one global radius, or editable radii per county type — urban / suburban / rural), the per-network objective, saved membership, and the stored score with its staleness flags. **Healthcare Universe** is every entity in the database — national, un-filtered, searchable and paged — with an **Add** button per row that contracts the entity to the payer roster (tags it `commercial` when it carries no LOB). **Optimization** is live: the per-network membership optimizer (O2, 2026-12-16), described below. **Documentation** opens on the **Motivations** page (the three founding motivations, 2026-12-18), then holds the Scoring Engine / Hardware Stack / Data Layer explainers, the **Search Strategy** explainer (steepest-ascent local search — the `docs/learning/` guide, embedded from `/assets/search-strategy`), the interactive **Engine Tour** (the `docs/learning/` tour, embedded from `/assets/engine-tour`), and the **Parallel Sections** guide (how the engine uses the CPU — the `docs/learning/` guide, embedded from `/assets/parallel-sections`).
 
-The Optimization section is **live** (O2 shipped 2026-12-16): the per-network membership optimizer — pick a network, run the scoped search over (roster ∩ target LoB ∩ reach), see the ordered move plan, then Apply to write membership and rescore. Running a plan is a read-only proposal until you Apply (`POST /api/optimize_network`, `POST /api/apply_network_plan`). The old shared-roster Optimization UI (tabled 2026-12-02) stays removed; it lived at commit `dab823e` (`git show dab823e:src/roster_optimizer/web_app.py`), and O2's view uses new `optnet-*` ids rather than restoring it.
+The Optimization section is **live** (O2 shipped 2026-12-16; O3 shipped 2026-12-17–20): the per-network membership optimizer — pick a network, run the scoped search over (roster ∩ target LoB ∩ reach), see the ordered move plan, then Apply to write membership and rescore — and the suite optimizer, which runs the collective objective over the whole suite on a worker thread with live progress, continuation and re-attach, then Apply contracts the plan's (entity, LoB) moves and sets each network's membership. Running a plan is a read-only proposal until you Apply (`POST /api/optimize_network`, `POST /api/apply_network_plan`; `POST /api/optimize_suite`, `POST /api/apply_suite_plan`). The old shared-roster Optimization UI (tabled 2026-12-02) stays removed; it lived at commit `dab823e` (`git show dab823e:src/roster_optimizer/web_app.py`), and O2's view uses new `optnet-*` ids rather than restoring it.
 
 A network is scored on its own terms: `/api/network_rescore` loads that network's geography, specialty scope and radius rule from the tables, builds its `NativeEngine` (or reuses a cached one), and stores the result in `network_scores` with a membership hash. The stored score is reused until the membership, the radius rule or the objective changes — the UI says which of the three moved. A small LRU keeps built engines warm so repeated rescores skip load and build — derived state keyed by database-file birthtime and a fresh county-type read, dropped on rebuild or a county-type change; the app otherwise boots with no frames loaded, and the listing pages are SQL reads answered per request.
 
 The optimizer search (two-phase steepest-ascent local search: greedy additions, then
 fixed-roster-size swaps; `search_mode='steepest'` default, `first_improvement` optional)
 lives in `search.py` as a library. The web UI runs it from the Optimization view — the
-per-network membership optimizer (O2) and the suite optimizer (O3.2). The headless CLI run
-that drove it is retired.
+per-network membership optimizer (O2) and the suite optimizer (O3.1–O3.3, in `suite.py` and
+`suite_optimizer.py`). The headless CLI run that drove it is retired.
 
 ## Install
 
@@ -213,7 +213,9 @@ roster_optimizer/
 │   ├── database.py            # SQLite loader — the canonical tuple
 │   ├── search.py               # Two-phase steepest-ascent local search (native engine only)
 │   ├── fast_engine.py         # ctypes bridge to the native C++ engine
-│   ├── web_app.py             # Stdlib single-page web UI (SQL-backed handlers, per-network scoring)
+│   ├── suite.py                # O3.1 cost model + collective objective (weight-normalized average − costs)
+│   ├── suite_optimizer.py      # O3.2/O3.3 greedy roster-first suite optimizer (per-(entity, LoB) moves)
+│   ├── web_app.py             # Stdlib single-page web UI (SQL-backed handlers, per-network + suite scoring)
 │   └── main.py                # CLI entry point
 ├── engine/                    # All native C++ code
 │   ├── native/                # App scoring engine (C ABI) — libengine
@@ -242,15 +244,15 @@ roster_optimizer/
 │   ├── build_real_database.py # National builder: CMS NPD + QHP → data/roster_real.db
 │   ├── import_county_types.py # Populates counties (urban/suburban/rural from QHP countyclass)
 │   └── bench_scoring_engine.py # Engine phase-timing bench (writes the engine/bench baselines)
-└── tests/                     # 16 files, 57 tests — schema, roster/LOB, network scope/service/staleness, engine gates, markup/terminology
+└── tests/                     # 21 files, 92 tests — schema, roster/LOB, network scope/service/staleness, engine gates, markup/terminology, suite objective + suite optimizer
 ```
 
 ## Development
 
 ```bash
-ruff check .                   # Lint (use --fix --unsafe-fixes) — clean as of 2026-12-09
-mypy src/roster_optimizer     # Type check (disallow_untyped_defs = false) — clean as of 2026-12-09
-python -m pytest tests/       # 57 tests — schema, roster/LOB, network scope/service/staleness, engine gates, markup
+ruff check .                   # Lint (use --fix --unsafe-fixes)
+mypy src/roster_optimizer     # Type check (disallow_untyped_defs = false)
+python -m pytest tests/       # 92 tests — schema, roster/LOB, network scope/service/staleness, engine gates, markup/terminology, suite objective + suite optimizer
 ```
 
 ## License

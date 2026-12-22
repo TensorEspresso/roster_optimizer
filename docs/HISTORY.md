@@ -568,6 +568,44 @@ roster table) but entity lookups are server-side.
 
 ---
 
+- **O3.1 — cost model + collective objective shipped (2026-12-17, `ff0200e`).** New
+  `suite.py`: `CostModel` (contract cost, extend cost locked cheaper than a fresh contract at
+  0.5 ×, per-network size-penalty slot λ default off), `contract_cost`, and
+  `collective_objective` — initially Σ (suite_weight × score) − contract cost − size penalties.
+  Costs live on the objective scale, so a contract is added only when its gain − cost > 0;
+  membership stays free. 7 gate tests (`test_suite_objective.py`); suite 70 → 77.
+- **O3.2 — greedy roster-first suite optimizer shipped (2026-12-17, `dde8823`).** New
+  `suite_optimizer.py`: `SuiteNetwork` (one network's engine + scoped pool/members/thresholds +
+  target LOBs + objective), `SuiteMove`/`SuiteResult`, and `optimize_suite()` — the greedy
+  roster-first loop from PLAN §5.2. Each round estimates every candidate's net gain (Σ
+  suite_weight × the engine's candidate delta − `CostModel.contract`), commits the best
+  positive-net contract, then re-derives every network's membership by re-running the O2 scoped
+  search (exact, owner decision 2026-12-17). Entity identity is the single org-NPI record. The
+  whole run is a proposal — engines restore to the membership they were acquired with.
+  Fixture shape (se_michigan): 20 contracts, collective objective 7.82 → 91.18. 2 gate tests
+  (`test_suite_optimize.py`); suite 77 → 79.
+- **O3.3 — per-LoB contract recommendation + LOB tag lifecycle shipped (2026-12-17,
+  `202c638`, `d3d040d`).** The suite optimizer's move set is per (entity, LoB): a fresh pair
+  contracts at `contract` cost; adding a LoB to an already-contracted entity is the cheaper
+  `extend` amendment. The plan shows Action + LoB per move. An entity with no tags gets one
+  "any" move, eligible only for networks without a target LoB. Un-contracting (`remove_roster`)
+  now clears `entities.lobs`, so an uncontracted entity never carries stale tags (18 stray tags
+  cleared in `data/roster_real.db`). The LoB eligibility gate was then dropped — the LoB is a
+  contract decision, not an eligibility filter. Web wiring: `POST /api/optimize_suite` runs on a
+  worker thread with live progress (`GET /api/optimize_suite_progress`), continuation from a
+  finished plan (`continue_from`), and re-attach on page load (`GET /api/optimize_suite_latest`);
+  `POST /api/apply_suite_plan` is the sole suite writer (one transaction: contract the plan's
+  moves, then diff each network's membership; rescore after commit). Gate: +1 per-LoB test (a
+  commercial-only network never contracts medicare); suite 82.
+- **Collective objective normalized to the 0–100 scale (2026-12-20, `e30d0b1`).** The owner
+  asked for the suite objective to "sum to 100": the collective is now the weight-normalized
+  average, (Σ suite_weight × score) / Σ suite_weight − costs, on the same scale as a single
+  network's weighted score. Costs subtract on that same scale, so the cost knob keeps its
+  meaning. The move ranking inside a run is unchanged (Σw is constant during a run, so the
+  normalization is a monotone rescale). Gates: `test_collective_objective_is_a_weighted_average`
+  plus the `collective_objective` unit gates in `test_suite_objective.py`, incl. the zero-weight
+  guard. Suite 82 → 90.
+
 ## 8. Steepest-ascent default + the Search Strategy docs tab (2026-12-21)
 
 The same day the tab gained a "Suite loop — outer and inner" section: the nested contract /

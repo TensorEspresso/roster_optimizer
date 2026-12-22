@@ -9,11 +9,15 @@ reach, disk cache, shared pool, gates, threading; S7b deferred, the C++ bench bi
 numpy parity reference retired 2026-12-08 — the native engine is the only scoring implementation),
 and the Optimization Engine **O1.1/O1.2 + O2** (2026-12-16 — O1 search mechanics: roster
 bookkeeping + the `engine_touchable_entities` upper-bound prefilter; O2 network-scoped search:
-the per-network membership optimizer, proposal-then-apply, on the per-network engine model),
-suite 92. **Next:** Optimization Engine items **O3–O4** (O3 design settled 2026-12-17 — cost model,
-steepest-ascent roster-first, entity identity resolved, size penalty, S7b deferred; build not started; O4
-measured gates), data-layer **D1/D3** as due,
-then documentation. Evidence for the data sources:
+the per-network membership optimizer, proposal-then-apply, on the per-network engine model) and
+**O3** (2026-12-17–20 — O3.1 cost model + collective objective in `suite.py`; O3.2 greedy
+roster-first suite optimizer in `suite_optimizer.py`; O3.3 per-LoB contract recommendation, LOB
+tag lifecycle, and the worker-thread suite run with live progress, continuation and re-attach;
+collective objective normalized to the 0–100 scale 2026-12-20; `search_mode` default flipped to
+`steepest` 2026-12-21), suite 92. **Next:** the **O1 remainder** (lazy greedy with cached marginal
+gains; swaps ranked by `gain(out) − loss(in)`, exact only for top-K), **O4** measured gates for
+the O1/O3 claims in `engine/bench/`, data-layer **D1/D3** as due, then documentation. S7b stays
+deferred behind its triggers; the C++ bench binary stays open. Evidence for the data sources:
 `docs/ASSESSMENT_npd_qhp_data_layer.md`; the decision log: `docs/HISTORY.md`. Work IDs are
 component-prefixed deliberately: "Phase 1 / Phase 2" in `search.py` mean the optimizer's
 add-then-swap **search phases**, not plan phases.
@@ -40,10 +44,15 @@ county type — urban / suburban / rural), per-network objective, saved membersh
 `/api/network_membership`, `/api/network_rescore`). **Healthcare Universe** = every entity in
 the database, national and un-filtered, searchable and paged, with an **Add** button per row
 (`POST /api/add_roster` contracts: tags `commercial` if unset, inserts the roster row).
-**Optimization** = live (O2, 2026-12-16): the per-network membership optimizer — pick a network,
-run the scoped search over (roster ∩ target LoB ∩ reach), see the ordered move plan, then Apply
-to write membership + rescore (`POST /api/optimize_network` proposes and writes nothing;
-`POST /api/apply_network_plan` is the sole writer). The old shared-roster UI at `dab823e` stays
+**Optimization** = live (O2, 2026-12-16; O3, 2026-12-17–20): the per-network membership
+optimizer — pick a network, run the scoped search over (roster ∩ target LoB ∩ reach), see the
+ordered move plan, then Apply to write membership + rescore (`POST /api/optimize_network`
+proposes and writes nothing; `POST /api/apply_network_plan` is the sole writer) — and the suite
+optimizer over the whole suite on the collective objective (`POST /api/optimize_suite` runs on a
+worker thread with live progress at `GET /api/optimize_suite_progress`, continuation via
+`continue_from`, re-attach via `GET /api/optimize_suite_latest`; `POST /api/apply_suite_plan`
+is the sole suite writer — one transaction contracts the plan's (entity, LoB) moves, then diffs
+each network's membership, rescore after commit). The old shared-roster UI at `dab823e` stays
 tabled; O2 uses new `optnet-*` ids.
 **Documentation** = Motivations / Hardware Stack / Data Layer / Scoring Engine / Search Strategy / Engine Tour / Parallel Sections tabs; the Motivations page (the three founding motivations, added 2026-12-18) is the first page and the default; the Engine Tour embeds `docs/learning/engine_tour.html` (the learning tour, beside
 `docs/learning/LEARNING_PLAN.md`) at `/assets/engine-tour`, deep-linked `/#docs/tour`; the Search Strategy explainer embeds `docs/learning/search_strategy.html` (steepest-ascent local search) at `/assets/search-strategy`, deep-linked `/#docs/search`; the
@@ -98,10 +107,12 @@ Two pillars in one repo — see `README.md` for the full tree:
 | `config.py` | `OptimizerConfig` dataclass with `__post_init__` validation |
 | `database.py` | SQLite loader — `load_all(db)` → `(pool, members, thresholds, initial_roster)`; `load_weights_from(db)` |
 | `fast_engine.py` | ctypes bridge to the native C++ engine (`NativeEngine`): `score()`, `score_candidate()`, `distance_score()`, `weighted_score()`, `weighted_score_candidate()`, the `delta_*` wrappers, `set_objective()`, `add()`/`remove()`/`clear()`, `set_aside()`, `roster_entities()`, `aside_entities()`, `cache_stats()`, `touchable_entities()` (O1.2 prefilter), `save()`/`load()` (S6 disk cache) |
-| `web_app.py` | Stdlib single-page web UI (`run_web_app`): one `_State` (config + scope) + `HTML` (the whole page as one string) + the request handlers. Every listing is a SQL read at request time; `_score_network` and `_optimize_network` are the engine users (via `_acquire_network_engine`); a suite run (`_suite_start_run`) moves the search to a worker thread that streams the plan live (`GET /api/optimize_suite_progress`), continues from a finished plan (`continue_from` grows it from that plan's proposal state), and re-attaches a page load to the last un-applied run (`GET /api/optimize_suite_latest`), while the engine gate keeps the worker the only mutator; `_apply_network_plan` is the sole membership writer. |
+| `web_app.py` | Stdlib single-page web UI (`run_web_app`): one `_State` (config + scope) + `HTML` (the whole page as one string) + the request handlers. Every listing is a SQL read at request time; `_score_network`, `_optimize_network` and the suite-run worker are the engine users (via `_acquire_network_engine`); a suite run (`_suite_start_run`) moves the search to a worker thread that streams the plan live (`GET /api/optimize_suite_progress`), continues from a finished plan (`continue_from` grows it from that plan's proposal state), and re-attaches a page load to the last un-applied run (`GET /api/optimize_suite_latest`), while the engine gate keeps the worker the only mutator; `_apply_network_plan` is the sole per-network membership writer and `_apply_suite_plan` the sole suite writer. |
 | `schema.py` | The 13 table definitions + `SCHEMA_VERSION`; `create_schema` is additive/migrating |
 | `scope.py` | Scope from the networks table (`derive_scope_from_networks`, `empty_scope`, `network_scope_spec`, `scope_hash`) |
 | `search.py` | `RosterOptimizer` — two-phase steepest-ascent local search: phase 1 (greedy adds), phase 2 (swaps); `search_mode='steepest'` default (ties break by entity name), `first_improvement` optional; native engine only; touchable upper-bound prefilter (O1.2) + `eligible_entities` network gate (O2) |
+| `suite.py` | O3.1 — `CostModel` (contract, extend = 0.5 × contract, per-network size-penalty λ default off), `contract_cost`, and `collective_objective` = weight-normalized average − costs (0–100 scale) |
+| `suite_optimizer.py` | O3.2/O3.3 — `optimize_suite`: steepest-ascent roster-first search over the collective objective; per-(entity, LoB) move set (fresh contract vs cheaper extend), membership re-derived per round via the O2 scoped search; proposal only, engines restored |
 
 ## The data layer
 The data layer is the database schema — that is all the app knows about data. Thirteen tables:

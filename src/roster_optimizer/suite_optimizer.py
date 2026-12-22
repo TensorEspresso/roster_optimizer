@@ -10,9 +10,9 @@ candidate contract and commits the largest net gain:
     re-derive membership, repeat.
 
 Two decision layers (PLAN §1.2):
-  * roster moves — contract a new (entity, LOB) pair. This module handles the
-    "add" move; the "extend" move (amend an existing contract into a new LOB at
-    the cheaper extend cost) is a later O3 increment.
+  * roster moves — contract a new (entity, LOB) pair. A fresh pair costs
+    ``CostModel.contract``; adding a LOB to an already-contracted entity is the
+    "extend" move at the cheaper ``CostModel.extend`` (O3.3).
   * membership moves — after each roster move, every network re-picks its members
     by re-running the O2 membership search (owner decision 2026-12-17: exact,
     reuses the proven per-network search).
