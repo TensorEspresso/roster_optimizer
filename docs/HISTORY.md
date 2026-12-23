@@ -627,3 +627,29 @@ The walkthrough's toy figure was integrated light-themed into the same section t
   `/assets/search-strategy`, deep-linked `/#docs/search`: the loop, the selection rule per layer,
   the local-optimum trap, and the greedy-vs-non-greedy comparison. Two gate tests added
   (suite 90 → 92). AGENTS.md / README / PLAN §5 conformed to the steepest-ascent label.
+## 9. Durable proposals (2026-12-23)
+
+Un-applied optimization plans were ephemeral: the suite plan lived only in the
+in-memory `_suite_runs` registry (page reload re-attached, a server restart
+lost it, and a continuation died with the registry), and the per-network plan
+lived only in a JS variable (refresh lost it). Owner chose durable storage.
+
+- **`proposals` table (schema v11)**: `kind` (suite|network), `network_id`,
+  `run_id`, JSON `payload`, `inputs_hash`, `params`, `status`
+  (proposed|applied|superseded), `parent_id`. `_optimize_network` and the
+  suite worker (and the synchronous `_optimize_suite`) record each finished
+  proposal; newest 4 un-applied per kind/network kept, older ones superseded.
+- **Fingerprint**: `_proposal_inputs_hash` over DB-file identity
+  (`_db_fingerprint`), contracted roster (entity + LOBs), network
+  definition(s) (`scope_hash` + LOBs/weight/objective), and search params.
+  Recomputed on re-attach and on apply; a mismatch marks the plan stale,
+  disables Apply in the UI, and apply-by-`proposal_id` refuses it. Apply
+  uses the stored payload, never the caller's copy; the row is marked
+  applied in the same transaction as the membership write.
+- **Re-attach**: `_suite_latest(db_path)` falls back to the table when the
+  registry is empty (fresh process); new `GET /api/optimize_network_latest`.
+  Continuation resolves its parent from the table by `run_id` first, so it
+  survives a restart.
+- Gates: `tests/test_proposals_durable.py` (8). Suite 92 → 100. Verified
+  live on `:8797` (schema migrated to v11 on restart) and by a fresh-process
+  re-attach on a DB copy.

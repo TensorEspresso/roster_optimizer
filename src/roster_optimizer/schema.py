@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS entities (
@@ -157,6 +157,30 @@ CREATE INDEX IF NOT EXISTS idx_providers_entity_id  ON providers(entity_id);
 CREATE INDEX IF NOT EXISTS idx_providers_specialty  ON providers(specialty);
 CREATE INDEX IF NOT EXISTS idx_providers_state_county ON providers(state, county);
 CREATE INDEX IF NOT EXISTS idx_members_state_county  ON members(state, county);
+
+-- Durable optimizer proposals (v11). A finished search is recorded here so a
+-- page reload OR a server restart re-attaches to the last un-applied plan.
+-- `payload` is the JSON proposal the UI renders and the apply writer consumes;
+-- `inputs_hash` fingerprints the inputs the plan was computed from (database
+-- identity, contracted roster, network definitions, search params) so a plan
+-- whose inputs have since changed is flagged stale and refused on apply.
+-- Status: proposed -> applied (sole writers) or superseded (a newer proposal
+-- for the same kind/network arrived). `params` is the JSON search parameters
+-- the hash was computed with, so staleness can be re-evaluated on read/apply.
+CREATE TABLE IF NOT EXISTS proposals (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind        TEXT NOT NULL,               -- 'suite' | 'network'
+    network_id  INTEGER,                     -- network kind only; NULL for suite
+    run_id      TEXT,                        -- suite run id (continuation key)
+    payload     TEXT NOT NULL,               -- JSON proposal
+    inputs_hash TEXT NOT NULL,
+    params      TEXT NOT NULL DEFAULT '{}',  -- JSON search parameters
+    status      TEXT NOT NULL DEFAULT 'proposed',  -- proposed | applied | superseded
+    parent_id   INTEGER,                     -- continuation parent proposal id
+    created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_proposals_kind_status
+    ON proposals(kind, status, id);
 """
 
 TABLES = (
@@ -172,6 +196,7 @@ TABLES = (
     "network_scores",
     "network_entity_service",
     "runs",
+    "proposals",
     "build_info",
 )
 

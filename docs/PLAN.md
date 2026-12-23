@@ -12,7 +12,7 @@ unit is **(entity, LoB)** and network membership is **chosen, not derived**.
 **Status:** Data layer DONE on real national data · five sections built · **Scoring Engine** S1–S9
 DONE (S7b deferred; C++ bench binary open) · **Optimization Engine** O1.1/O1.2 + O2 shipped
 2026-12-16, **O3 shipped 2026-12-17–20**; O1 remainder (lazy greedy + swap ranking) + O4 measured
-gates = the remaining build work · GPU track = separate pillar. Suite: 92 tests.
+gates = the remaining build work · GPU track = separate pillar. Suite: 100 tests.
 
 This document is the ONLY plan. It supersedes every earlier edition (the merged narrative and the
 full chronological log live in `docs/HISTORY.md`; pre-consolidation editions are in git).
@@ -343,7 +343,7 @@ don't delete saved networks without an owner decision.
 reference (`scoring.py`) and the tests that compared the native engine to it are deleted; the
 native engine is the only scoring implementation. What guards it now: the S3 union gate, the S6
 disk-cache gates, the S8 scale/monotonicity budgets, and the roster / LOB / terminology / markup
-gates — 92 tests (`pytest tests/`, 2026-12-22). Historical parity numbers live in `docs/HISTORY.md`.
+gates — 100 tests (`pytest tests/`, 2026-12-23). Historical parity numbers live in `docs/HISTORY.md`.
 
 *Scope note:* **scope comes from networks** — the networks table is the only scope source (the
 geography picker was dropped 2026-12-02; an ad-hoc geography is a saved network). The `networks`
@@ -499,6 +499,12 @@ The synthetic layouts stay as test fixtures; real data lives in the separate fil
   se_michigan fixture 7.82 → 91.18), O3.3 per-LoB contract recommendation + LOB tag lifecycle
   and the worker-thread suite run (`POST /api/optimize_suite` / `POST /api/apply_suite_plan`,
   live progress + continuation + re-attach). Suite 70 → 92.
+- **Durable proposals (DONE 2026-12-23):** finished optimization plans are recorded in the
+  `proposals` table (schema v11) with an inputs fingerprint, so a page reload *or* a server
+  restart re-attaches to the last un-applied plan (`GET /api/optimize_suite_latest` /
+  `GET /api/optimize_network_latest`); continuation resolves its parent from the table, and
+  apply-by-`proposal_id` uses the stored payload and refuses a stale (inputs-moved-on) plan.
+  Suite 92 → 100.
 - **Phase 1 — real data layer (DONE 2026-11-30):** `data/roster_real.db` — providers 837,621
   (80% exact site coords, 20% ZIP-centroid), entities 264,731, members 2,166,060 (QHP exact),
   cells 25,136, roster starts empty. UI conformance live: server-side universe search/filter/

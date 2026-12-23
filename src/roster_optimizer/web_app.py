@@ -12,8 +12,10 @@ NativeEngine from the network's own rows and stores the result
 cache — derived state, invalidated by any database write. Nothing else is
 held in memory: no working roster, no candidate list, no scoring window
 sitting between the app and the tables. The suite-run progress registry (the
-live moves of the in-flight run plus a few finished ones) is the one ephemeral
-exception — derived state, never a copy of any table, never written back.
+live moves of the in-flight run) is the one ephemeral exception — derived
+state, never a copy of any table, never written back. Finished optimization
+plans are the exception to "never written back": they are recorded durably
+in the `proposals` table so a reload or restart re-attaches to them.
 """
 
 from __future__ import annotations
@@ -39,7 +41,7 @@ from .database import _scope_where, load_members, load_pool, load_thresholds
 from .database import load_payer_roster as _load_payer_roster
 from .fast_engine import NativeEngine
 from .schema import SCHEMA_VERSION, create_schema
-from .scope import derive_scope_from_networks, empty_scope
+from .scope import derive_scope_from_networks, empty_scope, network_scope_spec, scope_hash
 from .search import RosterOptimizer
 from .suite import CostModel, collective_objective
 from .suite_optimizer import SuiteNetwork, optimize_suite
@@ -1273,7 +1275,10 @@ def _optimize_network(db_path, network_id: int, enable_swaps: bool = False,
     cache the scoring pass uses — and restores the saved membership before
     returning, so running a plan never changes a table or a score. The plan
     reports the weighted score the network would carry after applying it, under
-    the network's own objective; applying is a separate, explicit write.
+    the network's own objective; applying is a separate, explicit write. The
+    finished plan is recorded in the durable `proposals` table (proposal_id)
+    so a reload or restart re-attaches to it; recording never touches the
+    roster or membership.
     """
     t0 = time.time()
     ctx, err = _acquire_network_engine(db_path, network_id)
@@ -1347,7 +1352,7 @@ def _optimize_network(db_path, network_id: int, enable_swaps: bool = False,
         out_of_reach: list[str] = []
     else:
         out_of_reach = sorted(eligible - engine.touchable_entities())
-    return {
+    plan = {
         "network_id": int(network_id), "name": net["name"],
         "objective": {"weights": ctx["weights"], "access_weight": ctx["access_weight"]},
         "eligible": sorted(eligible),
@@ -1360,10 +1365,23 @@ def _optimize_network(db_path, network_id: int, enable_swaps: bool = False,
         "out_of_reach": out_of_reach,
         "enable_swaps": bool(enable_swaps),
         "elapsed": round(time.time() - t0, 1),
+        "stale": False,
     }
+    # Durable record (best effort): a failed write must not lose the plan.
+    try:
+        params = {"enable_swaps": bool(enable_swaps), "max_rounds": int(max_rounds),
+                  "patience": int(patience)}
+        plan["proposal_id"] = _record_proposal(
+            db_path, "network", plan,
+            _proposal_inputs_hash(db_path, "network", int(network_id), params),
+            params=params, network_id=int(network_id))
+    except Exception:
+        plan["proposal_id"] = None
+    return plan
 
 
-def _apply_network_plan(db_path, network_id: int, final: list) -> tuple[bool, str, dict | None]:
+def _apply_network_plan(db_path, network_id: int, final: list,
+                        proposal_id=None) -> tuple[bool, str, dict | None]:
     """Write an optimizer plan's final membership, then rescore. O2.
 
     `final` is the plan's final membership — entity names, the engine's
@@ -1373,8 +1391,25 @@ def _apply_network_plan(db_path, network_id: int, final: list) -> tuple[bool, st
     exactly as the engine indexes names. One transaction for the membership
     diff, then the standard scoring pass stores the new score and service rows.
 
+    With a `proposal_id` the stored proposal is authoritative: its final
+    membership is used (never the caller's copy), and a proposal whose
+    inputs have moved on since the search — or that is no longer
+    un-applied — is refused. Without one, the legacy caller-supplied
+    `final` is applied as before.
+
     Returns (ok, message, rescore_result).
     """
+    if proposal_id:
+        row = _load_proposal(db_path, proposal_id)
+        if not row or row["kind"] != "network" \
+                or int(row.get("network_id") or -1) != int(network_id):
+            return False, f"no stored proposal {proposal_id} for network {network_id}", None
+        if row["status"] != "proposed":
+            return False, f"proposal {proposal_id} is already {row['status']}", None
+        if _proposal_is_stale(db_path, row):
+            return False, ("the inputs changed since this plan was searched — "
+                           "re-run the optimization"), None
+        final = list(row["payload"].get("final") or [])
     conn = sqlite3.connect(str(db_path))
     try:
         net = _load_network(conn, network_id)
@@ -1410,6 +1445,9 @@ def _apply_network_plan(db_path, network_id: int, final: list) -> tuple[bool, st
             conn.execute(
                 f"DELETE FROM network_entities WHERE network_id = ? "
                 f"AND entity_id IN ({marks})", [int(network_id), *to_remove])
+        if proposal_id:
+            conn.execute("UPDATE proposals SET status = 'applied' WHERE id = ?",
+                         (int(proposal_id),))
         conn.commit()
     finally:
         conn.close()
@@ -1501,13 +1539,268 @@ def _suite_candidates(db_path, nets: list[SuiteNetwork]) -> list[tuple[str, set[
     return out
 
 
+# ── Durable optimizer proposals (v11) ────────────────────────────────────
+# A finished search is recorded in the `proposals` table so a page reload
+# OR a server restart re-attaches to the last un-applied plan. The payload
+# is the same JSON the UI renders and the apply writer consumes; the
+# `inputs_hash` fingerprints the inputs the plan was computed from, so a
+# plan whose roster / network definitions / search params have since
+# changed is flagged stale and refused on apply instead of being applied
+# against inputs it never saw. The in-memory suite registry below still
+# serves live progress; the table only holds finished proposals.
+_PROPOSAL_HISTORY = 4          # un-applied proposals kept per kind/network
+
+_PROPOSALS_DDL = """
+CREATE TABLE IF NOT EXISTS proposals (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind        TEXT NOT NULL,
+    network_id  INTEGER,
+    run_id      TEXT,
+    payload     TEXT NOT NULL,
+    inputs_hash TEXT NOT NULL,
+    params      TEXT NOT NULL DEFAULT '{}',
+    status      TEXT NOT NULL DEFAULT 'proposed',
+    parent_id   INTEGER,
+    created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_proposals_kind_status
+    ON proposals(kind, status, id);
+"""
+
+
+def _roster_inputs_hash(conn) -> str:
+    """Hash of the contracted (entity, LOB) set — the roster a plan saw."""
+    rows = conn.execute(
+        "SELECT r.entity_id, e.lobs FROM roster r "
+        "JOIN entities e ON e.id = r.entity_id WHERE r.session = 'default' "
+        "ORDER BY r.entity_id").fetchall()
+    digest = hashlib.sha256()
+    for eid, lobs_json in rows:
+        try:
+            lobs = sorted(str(x).lower() for x in json.loads(lobs_json or "[]"))
+        except (ValueError, TypeError):
+            lobs = []
+        digest.update(f"{int(eid)}:{','.join(lobs)}\n".encode())
+    return digest.hexdigest()[:32]
+
+
+def _network_inputs_hash(conn, network_id: int) -> str | None:
+    """Hash of one network definition: scope, LOBs, weight, objective."""
+    net = _load_network(conn, int(network_id))
+    if not net:
+        return None
+    try:
+        scope = scope_hash(network_scope_spec(net))
+    except Exception:
+        scope = json.dumps(net, sort_keys=True, default=str)
+    payload = {
+        "scope": scope,
+        "lobs": sorted(str(x).lower() for x in (net.get("lobs") or [])),
+        "suite_weight": float(net.get("suite_weight") or 0.0),
+        "weights": net.get("weights") or {},
+    }
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, default=str)
+                          .encode()).hexdigest()[:32]
+
+
+def _proposal_inputs_hash(db_path, kind: str, network_id, params: dict) -> str:
+    """Fingerprint of every input a proposal was computed from.
+
+    Database identity (rebuild-invalidating, like the engine cache), the
+    contracted roster, the network definition(s), and the search params.
+    Recomputing this after the fact tells whether the plan is still
+    current: any roster edit, network edit, or param change moves it.
+    """
+    conn = sqlite3.connect(str(db_path))
+    try:
+        parts: dict = {
+            "db": repr(_db_fingerprint(db_path)),
+            "kind": kind,
+            "params": params or {},
+            "roster": _roster_inputs_hash(conn),
+        }
+        if kind == "network":
+            parts["network"] = _network_inputs_hash(conn, network_id)
+        else:
+            ids = [int(r[0]) for r in conn.execute(
+                "SELECT id FROM networks WHERE session = 'default' ORDER BY id")]
+            parts["networks"] = [_network_inputs_hash(conn, nid) for nid in ids]
+    finally:
+        conn.close()
+    return hashlib.sha256(json.dumps(parts, sort_keys=True, default=str)
+                          .encode()).hexdigest()[:32]
+
+
+def _record_proposal(db_path, kind: str, payload: dict, inputs_hash: str,
+                     params: dict | None = None, network_id=None,
+                     run_id=None, parent_id=None) -> int:
+    """Store a finished proposal; returns its id. Older un-applied
+    proposals for the same kind/network are superseded beyond the newest
+    _PROPOSAL_HISTORY — applied rows are never touched."""
+    conn = sqlite3.connect(str(db_path))
+    try:
+        conn.executescript(_PROPOSALS_DDL)
+        cur = conn.execute(
+            "INSERT INTO proposals (kind, network_id, run_id, payload, "
+            "inputs_hash, params, status, parent_id) VALUES (?, ?, ?, ?, ?, ?, "
+            "'proposed', ?)",
+            (kind, network_id, run_id, json.dumps(payload, sort_keys=True),
+             inputs_hash, json.dumps(params or {}, sort_keys=True), parent_id))
+        pid = int(cur.lastrowid or 0)
+        if kind == "suite":
+            scope_sql = "kind = 'suite' AND network_id IS NULL"
+            scope_args: list = []
+        elif network_id is not None:
+            scope_sql = "kind = 'network' AND network_id = ?"
+            scope_args = [int(network_id)]
+        else:  # a network proposal without a network: nothing to supersede
+            scope_sql = "kind = 'network' AND network_id IS NULL"
+            scope_args = []
+        ids = [int(r[0]) for r in conn.execute(
+            f"SELECT id FROM proposals WHERE {scope_sql} AND status = 'proposed' "
+            "ORDER BY id DESC", scope_args)]
+        for old in ids[_PROPOSAL_HISTORY:]:
+            conn.execute("UPDATE proposals SET status = 'superseded' WHERE id = ?",
+                         (old,))
+        conn.commit()
+    finally:
+        conn.close()
+    return pid
+
+
+def _proposal_row_to_dict(row) -> dict:
+    try:
+        payload = json.loads(row[4] or "{}")
+    except (ValueError, TypeError):
+        payload = {}
+    try:
+        params = json.loads(row[6] or "{}")
+    except (ValueError, TypeError):
+        params = {}
+    return {
+        "id": int(row[0]), "kind": row[1], "network_id": row[2],
+        "run_id": row[3], "payload": payload, "inputs_hash": row[5],
+        "params": params, "status": row[7], "parent_id": row[8],
+        "created_at": row[9],
+    }
+
+
+_PROPOSAL_COLS = ("id, kind, network_id, run_id, payload, inputs_hash, "
+                  "params, status, parent_id, created_at")
+
+
+def _load_proposal(db_path, proposal_id) -> dict | None:
+    if not proposal_id:
+        return None
+    try:
+        with sqlite3.connect(str(db_path)) as conn:
+            row = conn.execute(
+                f"SELECT {_PROPOSAL_COLS} FROM proposals WHERE id = ?",
+                (int(proposal_id),)).fetchone()
+    except (sqlite3.Error, TypeError, ValueError):
+        return None
+    return _proposal_row_to_dict(row) if row else None
+
+
+def _proposal_by_run_id(db_path, run_id: str) -> dict | None:
+    if not run_id:
+        return None
+    try:
+        with sqlite3.connect(str(db_path)) as conn:
+            row = conn.execute(
+                f"SELECT {_PROPOSAL_COLS} FROM proposals WHERE run_id = ? "
+                "ORDER BY id DESC LIMIT 1", (str(run_id),)).fetchone()
+    except sqlite3.Error:
+        return None
+    return _proposal_row_to_dict(row) if row else None
+
+
+def _latest_proposal(db_path, kind: str, network_id=None) -> dict | None:
+    try:
+        with sqlite3.connect(str(db_path)) as conn:
+            if kind == "suite":
+                row = conn.execute(
+                    f"SELECT {_PROPOSAL_COLS} FROM proposals "
+                    "WHERE kind = 'suite' AND network_id IS NULL "
+                    "AND status = 'proposed' ORDER BY id DESC LIMIT 1").fetchone()
+            else:
+                row = conn.execute(
+                    f"SELECT {_PROPOSAL_COLS} FROM proposals "
+                    "WHERE kind = 'network' AND network_id = ? "
+                    "AND status = 'proposed' ORDER BY id DESC LIMIT 1",
+                    (int(network_id),)).fetchone()
+    except (sqlite3.Error, TypeError, ValueError):
+        return None
+    return _proposal_row_to_dict(row) if row else None
+
+
+def _proposal_is_stale(db_path, row: dict) -> bool:
+    """True when the inputs the proposal was computed from have moved on."""
+    try:
+        current = _proposal_inputs_hash(db_path, row["kind"],
+                                        row.get("network_id"), row.get("params") or {})
+    except Exception:
+        return True
+    return current != row.get("inputs_hash")
+
+
+def _mark_proposal_applied(db_path, proposal_id) -> None:
+    if not proposal_id:
+        return
+    try:
+        with sqlite3.connect(str(db_path)) as conn:
+            conn.execute("UPDATE proposals SET status = 'applied' WHERE id = ?",
+                         (int(proposal_id),))
+            conn.commit()
+    except (sqlite3.Error, TypeError, ValueError):
+        pass
+
+
+def _latest_network_proposal(db_path, network_id: int) -> dict | None:
+    """The newest un-applied per-network proposal, payload + freshness."""
+    row = _latest_proposal(db_path, "network", network_id)
+    if not row:
+        return None
+    payload = dict(row["payload"])
+    payload["proposal_id"] = row["id"]
+    payload["stale"] = _proposal_is_stale(db_path, row)
+    return payload
+
+
+def _suite_proposal_snapshot(db_path, row: dict) -> dict:
+    """A _suite_progress-shaped snapshot of a durable suite proposal."""
+    payload = dict(row["payload"])
+    payload["proposal_id"] = row["id"]
+    payload["stale"] = _proposal_is_stale(db_path, row)
+    return {
+        "run_id": row.get("run_id") or payload.get("run_id"),
+        "phase": "done", "finished": True, "error": None,
+        "network_count": payload.get("network_count"),
+        "candidate_universe": payload.get("candidate_universe"),
+        "contracted_before": payload.get("contracted_before"),
+        "contract_cost": payload.get("contract_cost"),
+        "enable_swaps": payload.get("enable_swaps"),
+        "objective_before": payload.get("objective_before"),
+        "objective_now": payload.get("objective_after"),
+        "moves": payload.get("moves") or [],
+        "continued_from": payload.get("continued_from"),
+        "base_moves": [],
+        "elapsed": payload.get("elapsed"),
+        "result": payload,
+        "proposal_id": row["id"],
+        "stale": payload["stale"],
+    }
+
+
 # ── O3: live progress for a suite optimization run ────────────────────────
 # A suite run is a long search, and a blank panel while it runs tells the
 # user nothing. The run moves to a worker thread that publishes each committed
 # contract into this registry; the UI polls a small progress endpoint and
-# renders the plan as it builds. The registry is ephemeral derived state: it
-# lives for the run and a few finished runs, is never written to the database,
-# and is never a copy of any table. While a run is active,
+# renders the plan as it builds. The registry itself is ephemeral — it
+# lives for the run and a few finished runs. A finished plan is also
+# recorded durably in the `proposals` table above, so a restart can
+# re-attach to it after the registry dies with the process. While a run
+# is active,
 # _acquire_network_engine gates every OTHER caller off the shared engines —
 # the worker is the only mutator (the request lock used to guarantee that
 # implicitly, by blocking the whole app for the run's duration).
@@ -1614,6 +1907,7 @@ def _suite_start_run(db_path, body: dict) -> tuple[str | None, str | None]:
             "continued_from": None,      # parent run id when this is a continuation
             "base_moves": [],            # the parent plan's moves (live view + re-attach)
             "applied": False,            # re-attach on page load skips applied plans
+            "proposal_id": None,         # durable `proposals` id, set on finish
         }
         # Prune: keep the newest _SUITE_RUN_HISTORY records. Only finished
         # runs can be dropped — the active one is always the newest.
@@ -1653,23 +1947,41 @@ def _suite_worker(db_path, body: dict, run_id: str) -> None:
         nets, contracted, candidates, cost, contract_cost = prepared
         max_moves = int(body.get("max_moves", 20))
         enable_swaps = bool(body.get("enable_swaps", False))
-
+        # Fingerprint the inputs as the search starts: the durable record
+        # is only trustworthy if the inputs have not moved since.
+        suite_params = {"contract_cost": contract_cost, "max_moves": max_moves,
+                        "enable_swaps": enable_swaps,
+                        "continue_from": str(body.get("continue_from") or "") or None}
+        try:
+            inputs_hash = _proposal_inputs_hash(db_path, "suite", None, suite_params)
+        except Exception:
+            inputs_hash = None
         # Overlay the parent plan: contracts onto the roster, final membership
         # onto the engines. Cost accounting across the merge counts the parent's
-        # moves as committed too, so the live objective stays coherent.
+        # moves as committed too, so the live objective stays coherent. The
+        # parent is resolved from the durable `proposals` table first (so a
+        # continuation survives a server restart), falling back to the
+        # in-memory registry for runs that finished before recording.
         parent = None
         pres: dict | None = None
+        parent_proposal_id: int | None = None
         cont_from = str(body.get("continue_from") or "") or None
         if cont_from:
-            with _suite_runs_lock:
-                parent = _suite_runs.get(cont_from)
-            if not parent or not parent.get("finished") or not parent.get("result"):
+            db_parent = _proposal_by_run_id(db_path, cont_from)
+            if db_parent and db_parent.get("payload"):
+                pres = db_parent["payload"]
+                parent_proposal_id = db_parent["id"]
+                parent = {"run_id": cont_from, "finished": True, "result": pres}
+            else:
                 with _suite_runs_lock:
-                    rec["error"] = ("the run to continue from is no longer available "
-                                    "— start a fresh suite run")
-                    rec["phase"], rec["finished"] = "error", True
-                return
-            pres = parent["result"]
+                    parent = _suite_runs.get(cont_from)
+                if not parent or not parent.get("finished") or not parent.get("result"):
+                    with _suite_runs_lock:
+                        rec["error"] = ("the run to continue from is no longer available "
+                                        "— start a fresh suite run")
+                        rec["phase"], rec["finished"] = "error", True
+                    return
+                pres = parent["result"]
             for m in pres["moves"]:
                 contracted.setdefault(m["entity"], set()).add(m["lob"])
             parent_final = pres.get("final_membership") or {}
@@ -1774,8 +2086,20 @@ def _suite_worker(db_path, body: dict, run_id: str) -> None:
             payload = _suite_result_payload(result, len(candidates), len(nets),
                                             contract_cost, enable_swaps)
         payload["run_id"] = run_id
+        # Durable record (best effort): the registry alone dies with the
+        # process, so a finished plan is written to `proposals` before the
+        # run is marked done — a restart re-attaches from the table.
+        if inputs_hash is not None:
+            try:
+                payload["proposal_id"] = _record_proposal(
+                    db_path, "suite", payload, inputs_hash,
+                    params=suite_params, run_id=run_id,
+                    parent_id=parent_proposal_id)
+            except Exception:
+                payload["proposal_id"] = None
         with _suite_runs_lock:
             rec["result"] = payload
+            rec["proposal_id"] = payload.get("proposal_id")
             rec["phase"], rec["finished"] = "done", True
     except Exception as e:
         with _suite_runs_lock:
@@ -1811,17 +2135,24 @@ def _suite_progress(run_id: str) -> dict | None:
         }
 
 
-def _suite_latest() -> dict | None:
+def _suite_latest(db_path=None) -> dict | None:
     """The run a page load should re-attach to: the active run, else the newest
-    finished run whose plan was never applied. Ephemeral, like the registry."""
+    finished run whose plan was never applied. The in-memory registry wins
+    while the process lives; with `db_path`, a fresh process (empty registry)
+    falls back to the durable `proposals` table, so a restart re-attaches
+    to the last un-applied plan instead of blanking the panel."""
     with _suite_runs_lock:
         items = list(_suite_runs.values())
     pick = next((r for r in reversed(items) if not r["finished"]), None)
     if pick is None:
         pick = next((r for r in reversed(items) if not r.get("applied")), None)
-    if pick is None:
-        return None
-    return _suite_progress(pick["run_id"])
+    if pick is not None:
+        return _suite_progress(pick["run_id"])
+    if db_path is not None:
+        row = _latest_proposal(db_path, "suite")
+        if row:
+            return _suite_proposal_snapshot(db_path, row)
+    return None
 
 
 def _optimize_suite(db_path, body: dict) -> dict:
@@ -1829,19 +2160,33 @@ def _optimize_suite(db_path, body: dict) -> dict:
 
     The web route runs the search on a worker thread with the progress hook
     (_suite_start_run); this synchronous path stays for the gate tests and any
-    direct caller. A proposal — no writes.
+    direct caller. A proposal — no roster or membership writes; the finished
+    plan is recorded durably in `proposals` (proposal_id), like the worker's.
     """
     prepared, err = _suite_prepare(db_path, body)
     if err:
         return {"error": err}
     nets, contracted, candidates, cost, contract_cost = prepared
+    max_moves = int(body.get("max_moves", 20))
+    enable_swaps = bool(body.get("enable_swaps", False))
     result = optimize_suite(
         nets, contracted, candidates, cost,
-        max_moves=int(body.get("max_moves", 20)),
-        enable_swaps=bool(body.get("enable_swaps", False)),
+        max_moves=max_moves,
+        enable_swaps=enable_swaps,
     )
-    return _suite_result_payload(result, len(candidates), len(nets), contract_cost,
-                                 bool(body.get("enable_swaps", False)))
+    payload = _suite_result_payload(result, len(candidates), len(nets), contract_cost,
+                                    enable_swaps)
+    try:
+        params = {"contract_cost": contract_cost, "max_moves": max_moves,
+                  "enable_swaps": enable_swaps,
+                  "continue_from": str(body.get("continue_from") or "") or None}
+        payload["proposal_id"] = _record_proposal(
+            db_path, "suite", payload,
+            _proposal_inputs_hash(db_path, "suite", None, params),
+            params=params, run_id=payload.get("run_id"))
+    except Exception:
+        payload["proposal_id"] = None
+    return payload
 
 
 def _apply_suite_plan(db_path, body: dict) -> tuple[bool, str, list]:
@@ -1851,9 +2196,28 @@ def _apply_suite_plan(db_path, body: dict) -> tuple[bool, str, list]:
     entity on the payer roster, then diff each network's membership to the plan's
     final state. Rescoring happens after the commit, per network; a rescore
     failure is reported but the membership stays applied (O2 semantics).
+
+    With a `proposal_id` the stored proposal is authoritative: its moves
+    and final membership are used (never the caller's copy), and a
+    proposal whose inputs have moved on since the search — or that is no
+    longer un-applied — is refused. Without one, the legacy body-supplied
+    plan is applied as before.
     """
-    moves = body.get("moves") or []
-    final_membership = body.get("final_membership") or {}
+    proposal_id = body.get("proposal_id")
+    if proposal_id:
+        row = _load_proposal(db_path, proposal_id)
+        if not row or row["kind"] != "suite":
+            return False, f"no stored suite proposal {proposal_id}", []
+        if row["status"] != "proposed":
+            return False, f"proposal {proposal_id} is already {row['status']}", []
+        if _proposal_is_stale(db_path, row):
+            return False, ("the inputs changed since this plan was searched — "
+                           "re-run the optimization"), []
+        moves = row["payload"].get("moves") or []
+        final_membership = row["payload"].get("final_membership") or {}
+    else:
+        moves = body.get("moves") or []
+        final_membership = body.get("final_membership") or {}
     conn = sqlite3.connect(str(db_path))
     try:
         for m in moves:
@@ -1904,6 +2268,9 @@ def _apply_suite_plan(db_path, body: dict) -> tuple[bool, str, list]:
                 conn.execute(
                     f"DELETE FROM network_entities WHERE network_id = ? "
                     f"AND entity_id IN ({marks})", [nid, *to_remove])
+        if proposal_id:
+            conn.execute("UPDATE proposals SET status = 'applied' WHERE id = ?",
+                         (int(proposal_id),))
         conn.commit()
     finally:
         conn.close()
@@ -4100,7 +4467,8 @@ function renderSuitePlan(data) {
     ${finalHtml}
     <p style="margin-top:18px">
       <span class="muted">objective ${Number(data.objective_before).toFixed(2)} → <b>${Number(data.objective_after).toFixed(2)}</b></span>
-      <button id="suite-apply" class="btn" style="margin-left:12px" ${moves.length ? '' : 'disabled'}>Apply plan</button>
+      <button id="suite-apply" class="btn" style="margin-left:12px" ${(moves.length && !data.stale) ? '' : 'disabled'}>Apply plan</button>
+      ${data.stale ? '<span class="muted" style="margin-left:10px">stale — inputs changed since this plan was searched; re-run to refresh</span>' : ''}
     </p>`;
   if (st) st.textContent = data.continued_from
     ? `continuation of ${data.continued_from} — searched in ${data.elapsed}s`
@@ -4115,7 +4483,7 @@ function renderSuitePlan(data) {
 function updateContinueBtn() {
   const btn = document.getElementById('suite-continue');
   if (!btn) return;
-  const ok = !suiteRunning && !!suitePlan && !!suitePlan.run_id
+  const ok = !suiteRunning && !!suitePlan && !!suitePlan.run_id && !suitePlan.stale
     && (suitePlan.moves || []).length > 0;
   btn.disabled = !ok;
   btn.title = ok ? 'Search the Rounds count more proposed contracts from this plan'
@@ -4293,6 +4661,7 @@ async function applySuite() {
     moves: suitePlan.moves,
     final_membership: suitePlan.final_membership,
     run_id: suitePlan.run_id || null,
+    proposal_id: suitePlan.proposal_id || null,
   });
   if (!data.ok) {
     if (st) st.textContent = data.error || data.message || 'apply failed';
@@ -4360,7 +4729,8 @@ function renderOptPlan(data) {
     ${reach.length ? `<p class="hint" style="margin-top:12px">${reach.length} eligible ${reach.length === 1 ? 'entity is' : 'entities are'} outside this network's reach — no provider within reach of a member cell: ${reach.map(esc).join(', ')}.</p>` : ''}
     <p style="margin-top:18px">
       <span class="muted">weighted ${pct(data.score_before)} → <b>${pct(data.score_after)}</b></span>
-      <button id="optnet-apply" class="btn" style="margin-left:12px" ${moves.length ? '' : 'disabled'}>Apply plan</button>
+      <button id="optnet-apply" class="btn" style="margin-left:12px" ${(moves.length && !data.stale) ? '' : 'disabled'}>Apply plan</button>
+      ${data.stale ? '<span class="muted" style="margin-left:10px">stale — inputs changed since this plan was searched; re-run to refresh</span>' : ''}
     </p>`;
   if (st) st.textContent = `searched in ${data.elapsed}s`;
   const applyBtn = document.getElementById('optnet-apply');
@@ -4389,6 +4759,7 @@ async function applyOptNet() {
   const data = await api('/api/apply_network_plan', {
     id: optnetPlan.network_id,
     final: optnetPlan.final,
+    proposal_id: optnetPlan.proposal_id || null,
   });
   if (!data.ok) {
     if (st) st.textContent = data.error || data.message || 'apply failed';
@@ -4405,10 +4776,32 @@ async function applyOptNet() {
   await fetchNetworks();
 }
 
+// Page load: re-attach to the last durable per-network proposal for the
+// selected network, so a refresh or a server restart restores the plan
+// instead of blanking the panel.
+async function attachLatestOptNet() {
+  const sel = document.getElementById('optnet-select');
+  const id = sel ? sel.value : '';
+  if (!id) return;
+  let data;
+  try {
+    const r = await fetch('/api/optimize_network_latest?id=' + encodeURIComponent(id));
+    data = await r.json();
+  } catch (e) {
+    return;
+  }
+  if (!data || !data.network_id) return;
+  renderOptPlan(data);
+  const st = document.getElementById('optnet-status');
+  if (st) st.textContent = data.stale
+    ? 'restored the last plan — stale, re-run to refresh'
+    : 'restored the last plan — searched in ' + data.elapsed + 's';
+}
+
 document.getElementById('optnet-run').addEventListener('click', runOptNet);
 
 refresh();
-fetchNetworks();
+fetchNetworks().then(attachLatestOptNet);
 </script>
 </body>
 </html>
@@ -4911,8 +5304,20 @@ class OptimizerHandler(BaseHTTPRequestHandler):
             # Re-attach on page load: the newest run (active, or the newest
             # finished un-applied one) so a refresh restores the last plan
             # instead of blanking the panel. Outside the request lock, like
-            # the progress poll — it reads only the ephemeral registry.
-            self._send_json(200, _suite_latest() or {})
+            # the progress poll — it reads the ephemeral registry first and
+            # falls back to the durable `proposals` table after a restart.
+            self._send_json(200, _suite_latest(self.server.app_db_path) or {})  # type: ignore[attr-defined]
+            return
+        if path == "/api/optimize_network_latest":
+            # Re-attach on page load: the newest un-applied per-network
+            # proposal for this network, from the durable table.
+            qs = parse_qs(urlparse(self.path).query)
+            try:
+                nid = int((qs.get("id") or ["0"])[0])
+            except ValueError:
+                nid = 0
+            payload = _latest_network_proposal(self.server.app_db_path, nid) if nid else None  # type: ignore[attr-defined]
+            self._send_json(200, payload or {})
             return
         if path == "/api/optimize_suite_progress":
             # Live progress for a suite run. Deliberately OUTSIDE the request
@@ -5023,7 +5428,9 @@ class OptimizerHandler(BaseHTTPRequestHandler):
                     return
                 db_path = self.server.app_db_path  # type: ignore[attr-defined]
                 try:
-                    ok, msg, rescore = _apply_network_plan(db_path, int(nid), final)
+                    ok, msg, rescore = _apply_network_plan(
+                        db_path, int(nid), final,
+                        proposal_id=body.get("proposal_id"))
                 except Exception as e:
                     self._send_json(500, {"error": f"apply failed: {e}"})
                     return
@@ -5052,7 +5459,8 @@ class OptimizerHandler(BaseHTTPRequestHandler):
                 self._send_json(200, payload)
                 return
             if path == "/api/apply_suite_plan":
-                if not isinstance(body.get("final_membership"), dict):
+                if not body.get("proposal_id") \
+                        and not isinstance(body.get("final_membership"), dict):
                     self._send_json(400, {"error": "missing final_membership"})
                     return
                 db_path = self.server.app_db_path  # type: ignore[attr-defined]
