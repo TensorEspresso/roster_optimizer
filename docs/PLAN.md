@@ -11,8 +11,9 @@ deferred behind its triggers). Prior: 2026-12-10 product-model clarification (§
 unit is **(entity, LoB)** and network membership is **chosen, not derived**.
 **Status:** Data layer DONE on real national data · five sections built · **Scoring Engine** S1–S9
 DONE (S7b deferred; C++ bench binary open) · **Optimization Engine** O1.1/O1.2 + O2 shipped
-2026-12-16, **O3 shipped 2026-12-17–20**; O1 remainder (lazy greedy + swap ranking) + O4 measured
-gates = the remaining build work · GPU track = separate pillar. Suite: 100 tests.
+2026-12-16, **O3 shipped 2026-12-17–20**; lazy greedy shipped 2026-12-23 (swap ranking
+dropped — Phase 2 rare); O4 measured gates = the remaining build work · GPU track = separate
+pillar. Suite: 118 tests.
 
 This document is the ONLY plan. It supersedes every earlier edition (the merged narrative and the
 full chronological log live in `docs/HISTORY.md`; pre-consolidation editions are in git).
@@ -87,7 +88,7 @@ Top bar, five sections. All built; the Optimization view is network-scoped (O2 s
 |---|---|---|
 | **Roster** | Payer-level master read from the `roster` table: roll-up cards + entity table with LOB badges, inline LOB pill editor (`POST /api/set_lobs`), "X of Y" provider counts (here · total everywhere), Add/Remove round-trips verified against the payer table. Cost terms behind "extend" shipped with O3.1/O3.3. | nothing pending |
 | **Networks** | Network definition: state→county cascade + specialty chips + radius rule (one global radius / editable radii per county type — urban / suburban / rural) + per-network objective weights; saved membership, the stored score with staleness flags, per-entity service rows. The networks table is the app's only scope source. | S7b only for overlapping suites (deferred); U2 rides the O work |
-| **Optimization** | **Live** (O2 shipped 2026-12-16; O3 shipped 2026-12-17–20): the per-network membership optimizer (pick a network, run the scoped search over (roster ∩ target LoB ∩ reach), see the ordered move plan, then Apply to write membership + rescore) and the suite optimizer (run the collective objective over the whole suite, worker thread with live progress, continuation and re-attach; Apply contracts the plan and sets each network's membership). Running a plan is a read-only proposal until you Apply (`POST /api/optimize_network`, `POST /api/apply_network_plan`; `POST /api/optimize_suite`, `POST /api/apply_suite_plan`). The old shared-roster UI at `dab823e` stays tabled; O2 uses new `optnet-*` ids. | O1 remainder (lazy greedy + swap ranking), O4 (gates) |
+| **Optimization** | **Live** (O2 shipped 2026-12-16; O3 shipped 2026-12-17–20; lazy greedy shipped 2026-12-23): the per-network membership optimizer (pick a network, run the scoped search over (roster ∩ target LoB ∩ reach), see the ordered move plan, then Apply to write membership + rescore) and the suite optimizer (run the collective objective over the whole suite, worker thread with live progress, continuation and re-attach; Apply contracts the plan and sets each network's membership). Running a plan is a read-only proposal until you Apply (`POST /api/optimize_network`, `POST /api/apply_network_plan`; `POST /api/optimize_suite`, `POST /api/apply_suite_plan`). The old shared-roster UI at `dab823e` stays tabled; O2 uses new `optnet-*` ids. | O4 (gates) |
 | **Healthcare Universe** | The whole national universe, **un-scoped**: name/state/specialty/county filters with state→county cascade, roll-up, Add/Remove per row, `out_of_scope` marking; no LOBs by design. Sub-second national search (SQLite-direct). | nothing pending |
 | **Documentation** | In-app sub-tabs — **Scoring Engine** (the provider/member journeys, the measured pair-test and byte budget, toy-example panels as native inline SVG), **Hardware Stack** (topology, three machines, measured timings, as-of stamp), **Data Layer** (source pins → builder → the thirteen-table schema with real counts), **Search Strategy** (steepest-ascent local search, shipped 2026-12-21). Deep links `/#docs` and `/#docs/scoring`; `/docs` 302s there. | build-out paused by owner 2026-12-01; O surfaces (suite optimizer, Search Strategy tab) have landed — resume due |
 
@@ -188,12 +189,14 @@ coverage ≈100% (orphan ZIPs counted); cells complete per member county × 8 sp
 add/remove round-trip green.
 
 ### 3.5 Data-layer work
-- **D1 — open.** County↔coords sanity check in the builder. Two SE-MI providers disagree with their own
-  coordinates: id 475356 tagged `oakland` at 40.42/−111.89 (Utah) and id 389025 tagged `wayne` at
-  18.21/−67.15 (Puerto Rico) — both `location_confidence='site'`, so coords came from a real NPD
-  role location while county came from ZIP-majority. A naive national bbox filter
-  (`lat<24 or lon<-160 or lat>72`) counts 4,145 and is NOT a real check; the true national count is
-  unmeasured.
+- **D1 — NOT NECESSARY (owner decision 2026-12-23).** County↔coords sanity check in the builder. Skipped:
+  demo data, data-quality only, no engine impact — the engine trusts whatever lat/lon and county it is
+  handed; a handful of phantom providers in county-filtered views is acceptable for a demo. (For the
+  record: two SE-MI providers disagree with their own coordinates — id 475356 tagged `oakland` at
+  40.42/−111.89 (Utah) and id 389025 tagged `wayne` at 18.21/−67.15 (Puerto Rico) — both
+  `location_confidence='site'`, so coords came from a real NPD role location while county came from
+  ZIP-majority. A naive national bbox filter (`lat<24 or lon<-160 or lat>72`) counts 4,145 and is NOT
+  a real check; the true national count was never measured. Revisit only if the data stops being a demo.)
 - **D2 — DONE 2026-12-08.** One authoritative column per network field: counties bare lowercase +
   `states` authoritative (v9 migration); radius canonical per mode — `global` keeps `radius_mi`
   with `radii='{}'`, `county_type` keeps `radii` with `radius_mi` NULL; `network_scope_spec` /
@@ -394,8 +397,13 @@ national scope reachable at all.
   case-insensitive; O1.2 upper-bound prefilter — additive ABI `engine_touchable_entities` exports
   the reach-index contributor set and `_candidates` skips non-contributors, guarded to metric-free
   objectives where the skip is exact (IN statewide 261,965 → 20,051 candidates; exactness gate
-  max |delta| 0.000e+00). **Still open from this item:** lazy greedy with cached marginal gains;
-  swaps ranked by `gain(out) − loss(in)`, evaluated exactly only for top-K pairs.
+  max |delta| 0.000e+00). **Lazy greedy DONE 2026-12-23** (`search.py` `_lazy_init` /
+  `_lazy_best`, `OptimizerConfig.lazy_greedy`, default on): Phase 1 keeps a heap of stale
+  marginal gains as upper bounds (diminishing returns, metric-free + steepest only) and
+  re-evaluates only contenders whose bound could still win; picks identical to exhaustive
+  (epsilon-guarded, `tests/test_search_lazy.py`, 18 gates; seed-42 evals 1344 → 193).
+  **Swap ranking DROPPED (owner, 2026-12-23):** Phase 2 is rare/off by default, so the
+  `gain(out) − loss(in)` top-K ranking was not built; Phase 2 stays exhaustive and dormant.
 - **O2 — network-scoped search. SHIPPED 2026-12-16.** The per-network membership optimizer: the
   candidate set is (payer roster ∩ network target LoB ∩ reach) — subset selection, since membership
   is chosen, not derived; an ad-hoc geography is just a saved network. Ships on the current
@@ -470,13 +478,12 @@ rearchitecture. Component IDs (S#/O#/D#/U#) supersede plan-phase numbers; code r
 
 ## 6. Order of operations (2026-12-09)
 
-1. **O1** search mechanics (O1.1/O1.2 shipped 2026-12-16; lazy greedy + swap ranking open) →
-   **O2** network-scoped search (**shipped 2026-12-16** — per-network engine model) → **O3**
+1. **O1** search mechanics (O1.1/O1.2 shipped 2026-12-16; lazy greedy shipped 2026-12-23,
+   swap ranking dropped — Phase 2 rare) → **O2** network-scoped search (**shipped 2026-12-16** — per-network engine model) → **O3**
    collective objective with extension economics (**shipped 2026-12-17–20** — O3.1/O3.2/O3.3) →
-   **O1 remainder** (lazy greedy with cached marginal gains; swaps ranked by
-   `gain(out) − loss(in)`, exact only for top-K) → **O4** gates (measured baselines for the
-   O1/O3 claims in `engine/bench/`).
-2. **D1** builder data-quality check; **D3** refresh/dedup ops as they come due.
+   **O4** gates (measured baselines for the O1/O3 claims in `engine/bench/`).
+2. **D3** refresh/dedup ops as they come due. (D1 county↔coords check: not necessary — owner,
+   2026-12-23, demo data.)
 3. **U1/U2** — the network-scoped UI rides the O work: the Optimization view returned with O2
    (2026-12-16) under new `optnet-*` ids (not a literal restore of `dab823e`); Networks already
    shows per-network scores.
@@ -505,6 +512,10 @@ The synthetic layouts stay as test fixtures; real data lives in the separate fil
   `GET /api/optimize_network_latest`); continuation resolves its parent from the table, and
   apply-by-`proposal_id` uses the stored payload and refuses a stale (inputs-moved-on) plan.
   Suite 92 → 100.
+- **Lazy greedy (DONE 2026-12-23):** Phase 1 (steepest, metric-free) keeps a heap of stale
+  marginal gains as upper bounds and re-evaluates only contenders that could still win;
+  picks identical to exhaustive (epsilon-guarded against ~1-ulp delta wiggle); swap
+  ranking dropped (Phase 2 rare). Suite 100 → 118.
 - **Phase 1 — real data layer (DONE 2026-11-30):** `data/roster_real.db` — providers 837,621
   (80% exact site coords, 20% ZIP-centroid), entities 264,731, members 2,166,060 (QHP exact),
   cells 25,136, roster starts empty. UI conformance live: server-side universe search/filter/

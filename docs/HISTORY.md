@@ -653,3 +653,22 @@ lived only in a JS variable (refresh lost it). Owner chose durable storage.
 - Gates: `tests/test_proposals_durable.py` (8). Suite 92 → 100. Verified
   live on `:8797` (schema migrated to v11 on restart) and by a fresh-process
   re-attach on a DB copy.
+
+## 10. D1 dropped (2026-12-23)
+
+County↔coords sanity check in the builder: **not necessary** (owner decision,
+demo data). The mismatch is data-layer only (NPD role-location coords vs
+ZIP-majority county, mixed at assembly) with no engine impact; a handful of
+phantom providers in county-filtered views is acceptable for a demo. Revisit
+only if the data stops being a demo.
+
+## 11. Lazy greedy shipped, swap ranking dropped (2026-12-23)
+
+Phase 1 now uses lazy greedy (steepest + metric-free only): a heap of stale
+marginal gains as upper bounds (diminishing returns), re-evaluating only
+contenders whose bound could still win. Picks identical to exhaustive
+steepest ascent (epsilon-guarded against ~1-ulp delta wiggle);
+`tests/test_search_lazy.py` (18 gates, seed-42 evals 1344 -> 193).
+Swap ranking (`gain(out) - loss(in)`, top-K exact) was dropped by owner
+decision: Phase 2 is rare/off by default, so it stays exhaustive and
+dormant. O1 remainder is closed; O4 gates remain.

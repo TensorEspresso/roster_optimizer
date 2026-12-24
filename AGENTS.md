@@ -14,9 +14,9 @@ the per-network membership optimizer, proposal-then-apply, on the per-network en
 roster-first suite optimizer in `suite_optimizer.py`; O3.3 per-LoB contract recommendation, LOB
 tag lifecycle, and the worker-thread suite run with live progress, continuation and re-attach;
 collective objective normalized to the 0–100 scale 2026-12-20; `search_mode` default flipped to
-`steepest` 2026-12-21), suite 92. **Next:** the **O1 remainder** (lazy greedy with cached marginal
-gains; swaps ranked by `gain(out) − loss(in)`, exact only for top-K), **O4** measured gates for
-the O1/O3 claims in `engine/bench/`, data-layer **D1/D3** as due, then documentation. S7b stays
+`steepest` 2026-12-21), suite 118. **Next:** **O4** measured gates for
+the O1/O3 claims in `engine/bench/`, data-layer **D3** as due (D1 dropped 2026-12-23 — demo data),
+then documentation. S7b stays
 deferred behind its triggers; the C++ bench binary stays open. Evidence for the data sources:
 `docs/ASSESSMENT_npd_qhp_data_layer.md`; the decision log: `docs/HISTORY.md`. Work IDs are
 component-prefixed deliberately: "Phase 1 / Phase 2" in `search.py` mean the optimizer's
@@ -87,7 +87,7 @@ falls back to a full recompute. Service rows are independent per entity, so this
 - **Build the real (national) database — the data layer**: `python tools/build_real_database.py` — streaming NPD + QHP ingest → `data/roster_real.db` (`--db`, `--sources data/sources`, `--qhp-db`, `--limit` for a partial build, `--keep-staging`). Source archives are SHA256-pinned in `data/sources/`; that set's fingerprint is written to `build_info`. National build ≈ 15 min / 242 MB.
 - **Build the dev database (precursor — footnote)**: `python tools/build_database.py` — generates the synthetic dataset in memory and writes `data/roster.db` (`--output`, `--layout se_michigan|national`, `--seed`/`--entities`/`--members` to vary, `--roster` to seed the roster table — which is the
 roster the app serves — `--lobs`/`--weights` to seed LOBs or override the stored objective). This is a dev convenience, not part of the project — the data layer is the schema, not the generator.
-- **Tests**: `python -m pytest tests/` — 100 tests (schema, roster/LOB round-trips, network scope/service/staleness, county-type radius modes, markup/terminology, docs-page tripwires incl. the Motivations + Engine Tour + Search Strategy tabs, search mechanics + touchable prefilter, network-scoped optimization, suite live-progress + continuation/re-attach gates, durable proposals). Standalone gates — run directly, not collected: `tests/test_s3_union_parity.py` (S3 union), `tests/test_s6_disk_cache.py` (S6 disk cache); `tests/test_network_scale.py` is a manual scale script (re-point its network ids before running — PLAN §4.5)
+- **Tests**: `python -m pytest tests/` — 118 tests (schema, roster/LOB round-trips, network scope/service/staleness, county-type radius modes, markup/terminology, docs-page tripwires incl. the Motivations + Engine Tour + Search Strategy tabs, search mechanics + touchable prefilter, network-scoped optimization, suite live-progress + continuation/re-attach gates, durable proposals, lazy greedy). Standalone gates — run directly, not collected: `tests/test_s3_union_parity.py` (S3 union), `tests/test_s6_disk_cache.py` (S6 disk cache); `tests/test_network_scale.py` is a manual scale script (re-point its network ids before running — PLAN §4.5)
 - **Lint**: `ruff check .` (selects: E F W I N UP B SIM; use `--fix --unsafe-fixes`)
 - **Type check**: `mypy src/roster_optimizer` (note: `disallow_untyped_defs = false`)
 

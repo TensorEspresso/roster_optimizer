@@ -6,6 +6,8 @@ improving move. Ties break by entity name, so a plan is a pure function of the
 database state. "first_improvement" remains an optional variant.
 
 Phase 1: Greedy additions — add entities one at a time, picking the best scorer.
+    (Lazy greedy, steepest + metric-free only: stale gains are upper bounds, so
+    only contenders that could still win are re-evaluated — identical picks.)
 Phase 2: Swap refinement — swap one roster entity for one outside entity.
 
 Single scoring path: the native C++ engine, which owns the full weighted
@@ -15,6 +17,7 @@ scoring.py exists only for tests — it is not a scoring path.
 
 from __future__ import annotations
 
+import heapq
 import time
 from dataclasses import dataclass, field
 
@@ -22,6 +25,11 @@ import pandas as pd
 
 from .config import OptimizerConfig
 from .fast_engine import NativeEngine
+
+# Epsilon for lazy-greedy near-ties (0-100 score scale): computed deltas
+# can wiggle by ~1 ulp between roster states, so gains within this band
+# are settled by re-evaluating both contenders, not by stale bounds.
+_LAZY_EPS = 1e-9
 
 
 class NativeScorer:
@@ -144,6 +152,9 @@ class RosterOptimizer:
         self.phases: list[dict] = []
         self._last_additions: list[tuple[str, float]] = []
         self._last_swaps: list[tuple[str, str, float]] = []
+        # Lazy-greedy heap: [(-gain, entity)], gains are upper bounds on the
+        # entity's true delta at the current roster (Phase 1 only).
+        self._lazy_heap: list[tuple[float, str]] | None = None
 
     @property
     def roster(self) -> pd.DataFrame:
@@ -238,6 +249,89 @@ class RosterOptimizer:
         scored.sort(key=lambda x: (-x[1], x[0]))
         return scored
 
+    def _lazy_active(self) -> bool:
+        """True when lazy greedy may replace exhaustive Phase-1 evaluation.
+
+        Steepest + metric-free only: adequacy/access gains have diminishing
+        returns, so a gain measured at an earlier (smaller) roster is an
+        upper bound on the gain at the current roster. Metric (mean-based)
+        terms do not guarantee that bound, so they use the exhaustive scan.
+        """
+        return (self.config.lazy_greedy
+                and self.config.search_mode == "steepest"
+                and self._prefilter_active())
+
+    def _lazy_init(self) -> None:
+        """Evaluate every candidate once and seed the upper-bound heap.
+
+        Only strictly positive deltas enter the heap: a non-positive gain at
+        this roster can only shrink as the roster grows (diminishing
+        returns), so it can never improve later.
+        """
+        current_score = self._score()
+        outside = self.outside_entities
+        if self._touchable is None:
+            self._touchable = self.native.touchable_entities()
+        outside = outside & self._touchable
+        heap: list[tuple[float, str]] = []
+        for entity in outside:
+            if self.native.is_aside(entity):
+                continue
+            delta = self.native.weighted_score_candidate(entity) - current_score
+            if delta > 0:
+                heapq.heappush(heap, (-delta, entity))
+        self._lazy_heap = heap
+
+    def _lazy_best(self) -> tuple[str, float] | None:
+        """Steepest pick from the heap, re-evaluating only entries that
+        could still win; None when the heap is exhausted (no candidate can
+        improve — every remaining bound was re-evaluated to <= 0).
+
+        Pops the highest stale bound and re-evaluates it exactly. It
+        commits when its fresh gain clears the next entry's stale bound
+        by more than _LAZY_EPS; a near-tie is settled by re-evaluating
+        the challenger and comparing fresh gains (name breaks exact
+        ties). The epsilon exists because computed deltas can wiggle by
+        ~1 ulp between roster states (a difference of two rounded
+        sums), so a stale bound can sit epsilon-below the true gain.
+        The base score is re-queried from the engine each call so deltas
+        match the exhaustive scan bit-for-bit.
+        """
+        current_score = self._score()
+        heap = self._lazy_heap
+        assert heap is not None
+        # Re-evaluate contenders in bound order until the next stale bound
+        # is clearly below the best fresh gain. A stale bound is an upper
+        # bound on the true gain (diminishing returns, up to ~1 ulp of
+        # floating-point wiggle), so once the next bound is below the
+        # best fresh gain by more than _LAZY_EPS, no remaining entry can
+        # beat it. The _LAZY_EPS margin forces entries whose bound is
+        # within epsilon of the best fresh gain to be re-evaluated too,
+        # so epsilon-level bound violations cannot flip a tie.
+        contenders: list[tuple[float, str]] = []  # (fresh gain, entity)
+        while heap:
+            _, entity = heapq.heappop(heap)
+            fresh = self.native.weighted_score_candidate(entity) - current_score
+            if fresh <= 0:
+                continue
+            contenders.append((fresh, entity))
+            best_fresh = max(f for f, _ in contenders)
+            if not heap or -heap[0][0] < best_fresh - _LAZY_EPS:
+                break
+        if not contenders:
+            return None
+        # Max fresh gain; name breaks exact ties (heap order already
+        # encodes it, but the explicit key keeps this a pure function).
+        best_fresh = max(f for f, _ in contenders)
+        winners = [e for f, e in contenders if f == best_fresh]
+        winner = min(winners)
+        # Losers go back into the heap with their fresh gain as the new
+        # bound: their true gain at the next roster is <= that value.
+        for f, e in contenders:
+            if e != winner:
+                heapq.heappush(heap, (-f, e))
+        return winner, best_fresh
+
     def _eval_swap(self, outsider: str, insider: str) -> float:
         """Weighted score after swapping outsider in for insider (no commit)."""
         return self.native.swap_weighted_score(outsider, insider)
@@ -266,6 +360,10 @@ class RosterOptimizer:
         dist_note = f", distance: {initial_distance:.2f}%" if self.config.distance_weight > 0 else ""
         self._log(f"  Initial score: {initial_score:.2f}% (access: {initial_access:.2f}%{dist_note})")
 
+        lazy = self._lazy_active()
+        if lazy:
+            self._lazy_init()
+
         for round_num in range(self.config.max_rounds):
             if self.config.time_budget and (time.time() - start_time) > self.config.time_budget:
                 self._log(f"  Time budget reached ({self.config.time_budget}s)")
@@ -275,22 +373,33 @@ class RosterOptimizer:
             best_score = initial_score
             best_improvement = 0.0
 
-            candidates = self._candidates()
+            if lazy:
+                # Lazy greedy: re-evaluate only heap entries that could
+                # still win; the returned gain is exact for this roster.
+                pick = self._lazy_best()
+                if pick is not None:
+                    best_entity, best_improvement = pick
+                    best_score = self._score() + best_improvement
+                if self.config.verbosity >= 2:
+                    self._log(f"  Round {round_num + 1}: lazy heap "
+                              f"{len(self._lazy_heap or [])} bounds")
+            else:
+                candidates = self._candidates()
 
-            if self.config.verbosity >= 2:
-                self._log(f"  Round {round_num + 1}: {len(candidates)} candidates (filtered from {len(self.outside_entities)})")
+                if self.config.verbosity >= 2:
+                    self._log(f"  Round {round_num + 1}: {len(candidates)} candidates (filtered from {len(self.outside_entities)})")
 
-            for entity, delta in candidates:
-                if self.config.search_mode == "first_improvement" and delta > 0:
-                    best_improvement = delta
-                    best_score = initial_score + delta
-                    best_entity = entity
-                    break
+                for entity, delta in candidates:
+                    if self.config.search_mode == "first_improvement" and delta > 0:
+                        best_improvement = delta
+                        best_score = initial_score + delta
+                        best_entity = entity
+                        break
 
-                if delta > best_improvement:
-                    best_improvement = delta
-                    best_score = initial_score + delta
-                    best_entity = entity
+                    if delta > best_improvement:
+                        best_improvement = delta
+                        best_score = initial_score + delta
+                        best_entity = entity
 
             # Check convergence
             if self.config.convergence_threshold > 0:

@@ -26,6 +26,11 @@ class OptimizerConfig:
     # Search strategy — the shipped algorithm is steepest-ascent local search:
     # every phase evaluates the whole neighborhood and commits the best move.
     search_mode: str = "steepest"  # "steepest" | "first_improvement"
+    # Lazy greedy (Phase 1, steepest + metric-free only): cache marginal gains
+    # as upper bounds and re-evaluate only entries that could still win.
+    # Identical picks to exhaustive evaluation; falls back to exhaustive when
+    # metric weights are present or search_mode is first_improvement.
+    lazy_greedy: bool = True
     metric_weights: dict[str, float] = field(default_factory=dict)  # {"efficiency": 0.3}
     # Explicit weight for the county-scoped mean-distance objective (0 = off).
     # Access always gets the remainder weight.
