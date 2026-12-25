@@ -134,8 +134,12 @@ class RosterOptimizer:
         # eligible set (payer roster ∩ the network's target LOBs). None keeps
         # the universe-wide behavior. The intersection with the pool keeps the
         # candidate list inside the engine's entity index.
+        # Kept for _remove_entity: a swapped-out insider re-enters the
+        # candidate set only when the eligible gate allows it.
+        self._eligible: set[str] | None = None
         if eligible_entities is not None:
             eligible = {str(e).lower() for e in eligible_entities}
+            self._eligible = eligible
             self.outside_entities &= (all_entities & eligible)
         self._roster_cache: pd.DataFrame | None = None
         # O1.2: upper-bound prefilter cache — the engine's contributor set.
@@ -143,8 +147,11 @@ class RosterOptimizer:
         self._touchable: set[str] | None = None
 
         # Set the engine's session objective spec from the config, then
-        # pre-sync the native engine with the Python-side roster
+        # pre-sync the native engine with the Python-side roster. Clear
+        # first: a reused engine holding a different roster must not score
+        # the union while roster_entities reports only the initial set.
         self.native.set_objective(self.config.metric_weights, self.config.distance_weight)
+        self.native.clear()
         for entity in sorted(self.roster_entities):
             if not self.native.is_aside(entity):
                 self.native.add(entity)
@@ -198,7 +205,10 @@ class RosterOptimizer:
 
     def _remove_entity(self, entity: str) -> None:
         self.roster_entities.discard(entity.lower())
-        self.outside_entities.add(entity.lower())
+        # Respect the eligible gate: an ineligible starting member swapped
+        # out must not become a candidate again.
+        if self._eligible is None or entity.lower() in self._eligible:
+            self.outside_entities.add(entity.lower())
         self._roster_cache = None
         self.native.remove(entity)
 
@@ -482,7 +492,13 @@ class RosterOptimizer:
             best_improvement = 0.0
 
             in_entities = sorted(self.roster_entities)
-            out_entities = [e for e, _ in self._candidates()]
+            # Every outside entity, not just addition-improving ones: a swap
+            # can improve where the bare addition dilutes (metric means) or
+            # the roster already covers the outsider's reach. _candidates()
+            # filters to delta > 0 additions, which empties this list after
+            # Phase 1 converges and makes Phase 2 dead code.
+            out_entities = sorted(e for e in self.outside_entities
+                                  if not self.native.is_aside(e))
 
             for in_entity in in_entities:
                 for out_entity in out_entities:

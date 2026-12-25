@@ -775,10 +775,14 @@ def _entity_service(pool, members, thresholds, memberships, budget=_SERVICE_PAIR
     th = {(str(st).lower(), str(co).lower(), str(sp)): float(r)
           for st, cos in thresholds.items() for co, inner in cos.items() for sp, r in inner.items()}
     mcty = members["county"].astype(str).str.lower().to_numpy()
+    mst = members["state"].astype(str).str.lower().to_numpy()
     mlat = members["lat"].astype(float).to_numpy()
     mlon = members["lon"].astype(float).to_numpy()
     mid = members["id"].to_numpy()
-    by_county = {co: np.flatnonzero(mcty == co) for co in np.unique(mcty)}
+    # Key by (state, county): county names repeat across states, and a
+    # county-only key would serve one state's members for another's cells.
+    by_county = {(st, co): np.flatnonzero((mst == st) & (mcty == co))
+                 for st, co in set(zip(mst, mcty))}
     p_state = pool["state"].astype(str).str.lower().to_numpy()
     p_cty = pool["county"].astype(str).str.lower().to_numpy()
     p_spec = pool["specialty"].astype(str).to_numpy()
@@ -801,7 +805,7 @@ def _entity_service(pool, members, thresholds, memberships, budget=_SERVICE_PAIR
             if rad is None:
                 continue  # record sits outside this network's cells
             scope_rows += len(idxs)
-            msel = by_county.get(co)
+            msel = by_county.get((st, co))
             if msel is None or not len(msel):
                 continue  # no members in that county: it services nobody
             used += len(idxs) * len(msel)
@@ -816,7 +820,7 @@ def _entity_service(pool, members, thresholds, memberships, budget=_SERVICE_PAIR
                 serviced += int(row_hit.sum())
                 pids.extend(int(p_id[b]) for b, h in zip(blk, row_hit) if h)
                 cov |= hits.any(axis=0)
-            cells[f"{co}|{sp}"] = [int(cov.sum()), int(len(msel))]
+            cells[f"{st}|{co}|{sp}"] = [int(cov.sum()), int(len(msel))]
             served.update(int(mid[m]) for m in msel[cov])
             if used > budget:
                 truncated = True
@@ -827,9 +831,9 @@ def _entity_service(pool, members, thresholds, memberships, budget=_SERVICE_PAIR
             for (st, co, sp) in th:
                 if (st, co, sp) in groups:
                     continue
-                msel = by_county.get(co)
+                msel = by_county.get((st, co))
                 if msel is not None and len(msel):
-                    cells[f"{co}|{sp}"] = [0, int(len(msel))]
+                    cells[f"{st}|{co}|{sp}"] = [0, int(len(msel))]
         pids_capped = len(pids) > cap
         served_capped = len(served) > cap
         rows.append((int(eid), scope_rows, serviced, len(served), len(members), json.dumps({
@@ -895,9 +899,10 @@ _DISK_CACHE_DIR = Path(__file__).resolve().parents[2] / "engine" / "cache"
 
 def _disk_key(cache_key: tuple) -> str:
     """Stable hash of the build key for the on-disk engine cache (S6)."""
-    db_path, fingerprint, states, counties, specs, radius_key, typed_hash = cache_key
+    db_path, fingerprint, states, pairs, whole_states, specs, radius_key, typed_hash = cache_key
     parts = [str(db_path), repr(fingerprint), ",".join(sorted(states)),
-             ",".join(sorted(counties)), ",".join(sorted(specs)),
+             ",".join(f"{s}:{c}" for s, c in sorted(pairs)),
+             ",".join(sorted(whole_states)), ",".join(sorted(specs)),
              repr(radius_key), str(typed_hash)]
     return hashlib.sha1("|".join(parts).encode()).hexdigest()[:16]
 
@@ -1010,10 +1015,13 @@ def _acquire_network_engine(db_path, network_id: int):
     if not net:
         return None, f"no network {network_id}"
     geo = _net_geo(net)
-    scope: dict = {"states": {str(s).lower() for s in geo}}
-    counties = sorted({c for cs in geo.values() for c in cs})
-    if counties:
-        scope["counties"] = set(counties)
+    # Pair-preserving scope: flattening states and counties separately and
+    # re-joining with AND loads phantom (state, county) members/cells for
+    # multi-state networks (e.g. mi/marion next to in/wayne).
+    scope: dict = {"states": {str(s).lower() for s in geo},
+                   "pairs": {(str(s).lower(), str(c).lower())
+                             for s, cs in geo.items() for c in cs},
+                   "whole_states": {str(s).lower() for s, cs in geo.items() if not cs}}
     specs = [str(s) for s in (net["specialties"] or [])]
     radius = _radius_in_force(net)
     # Membership and county types are read fresh per request: they are data,
@@ -1044,7 +1052,8 @@ def _acquire_network_engine(db_path, network_id: int):
                   tuple(sorted((radius.get("per_type") or {}).items())))
     typed_hash = hashlib.sha1(repr(sorted(typed.items())).encode()).hexdigest()[:16]
     cache_key = (str(db_path), fingerprint,
-                 frozenset(scope["states"]), frozenset(scope.get("counties") or ()),
+                 frozenset(scope["states"]), frozenset(scope["pairs"]),
+                 frozenset(scope["whole_states"]),
                  tuple(sorted(specs)), radius_key, typed_hash)
 
     warm: dict | None = None
@@ -1329,16 +1338,18 @@ def _optimize_network(db_path, network_id: int, enable_swaps: bool = False,
                           initial, config=config, native=engine,
                           eligible_entities=eligible)
     before = set(engine.roster_entities())
-    final = set(before)
     try:
         result = opt.optimize()
         final = set(engine.roster_entities())
     finally:
         # A plan is a proposal: put the engine back exactly as it was found,
         # so the warm cache and the next rescore never see search state.
-        for nm in sorted(final - before):
+        # Restore from the engine's CURRENT roster, not a captured `final`:
+        # an exception mid-search must not leave search state in the cache.
+        current = set(engine.roster_entities())
+        for nm in sorted(current - before):
             engine.remove(nm)
-        for nm in sorted(before - final):
+        for nm in sorted(before - current):
             engine.add(nm)
 
     moves = [{"action": "add", "entity": e, "delta": round(float(d), 4)}
@@ -2231,12 +2242,10 @@ def _apply_suite_plan(db_path, body: dict) -> tuple[bool, str, list]:
             eid, lobs_json = row
             lobs = {str(x).lower() for x in json.loads(lobs_json or "[]")}
             want = {str(x).lower() for x in (m.get("lobs") or [])}
-            if not lobs:                      # tag commercial when untagged
-                lobs = {"commercial"}
-            if want and not (lobs & want):    # keep the plan's LOBs visible
+            if want:                          # keep the plan's LOBs visible
                 lobs |= want
-            if not lobs:
-                lobs = {"commercial"}
+            if not lobs:                      # tag commercial only when the
+                lobs = {"commercial"}         # plan names no LoB (an "any" move)
             conn.execute("UPDATE entities SET lobs = ? WHERE id = ?",
                          (json.dumps(sorted(lobs)), eid))
             conn.execute("INSERT OR IGNORE INTO roster (entity_id, session, role) "
@@ -2255,7 +2264,16 @@ def _apply_suite_plan(db_path, body: dict) -> tuple[bool, str, list]:
                                    (text,)).fetchone()
                 if not row:
                     return False, f"unknown entity '{text}'", []
-                ids.append(int(row[0]))
+                eid = int(row[0])
+                # Roster-master gate (same as _apply_network_plan): membership
+                # picks only from contracted entities — the moves above may
+                # have contracted these, but a body-supplied plan must not
+                # smuggle in uncontracted members.
+                if not conn.execute(
+                        "SELECT 1 FROM roster WHERE entity_id = ? AND session = 'default'",
+                        (eid,)).fetchone():
+                    return False, f"'{text}' is not on the payer roster — contract it first", []
+                ids.append(eid)
             current = {int(r[0]) for r in conn.execute(
                 "SELECT entity_id FROM network_entities WHERE network_id = ?", (nid,))}
             target = set(ids)
@@ -2296,20 +2314,28 @@ def _save_network(db_path, body: dict) -> tuple[int, str | None]:
     primary = states[0]
 
     # D2: counties are stored BARE lowercase — the same spelling as cells.county
-    # and members.county. A 'mi:wayne' input is accepted, but the state part folds
-    # into `states` (authoritative) and the prefix is never stored.
-    def _county(c: str) -> str:
+    # and members.county — when the network spans one state. A multi-state
+    # network keeps 'state:county' prefixes: bare names would lose the pairing
+    # (wayne in mi vs in) and _net_geo would re-attach every bare county to
+    # the primary state. The state part still folds into `states`.
+    parsed_counties: list[tuple[str | None, str]] = []
+    for c in (body.get("counties") or []):
+        if not str(c).strip():
+            continue
         text = str(c).strip().lower()
         if ":" in text:
             st, name = text.split(":", 1)
             if st and st not in states:
                 states.append(st)
-            return name
-        return text
-
-    counties = sorted({_county(c) for c in (body.get("counties") or []) if str(c).strip()})
+            parsed_counties.append((st or None, name))
+        else:
+            parsed_counties.append((None, text))
     states = sorted(set(states))
     primary = states[0]
+    if len(states) <= 1:
+        counties = sorted({name for _, name in parsed_counties if name})
+    else:
+        counties = sorted({f"{st or primary}:{name}" for st, name in parsed_counties if name})
     specialties = sorted({str(s).strip() for s in (body.get("specialties") or []) if str(s).strip()})
     lobs = sorted({str(lob).strip() for lob in (body.get("lobs") or []) if str(lob).strip()})
     try:
@@ -5169,13 +5195,16 @@ class _State:
 
 
 def _scope_signature(scope: dict | None) -> tuple:
-    """(states, counties) as stored: two scopes mean the same data load iff
-    these match. `None` counties means every county in those states."""
+    """(states, counties, pairs, whole_states) as stored: two scopes mean the
+    same data load iff these match. `None` counties means every county in
+    those states; the pair form is authoritative when present."""
     if not scope:
-        return ((), ())
+        return ((), (), frozenset(), frozenset())
     counties = scope.get("counties")
     return (tuple(sorted(scope.get("states") or [])),
-            None if not counties else tuple(sorted(counties)))
+            None if not counties else tuple(sorted(counties)),
+            frozenset(scope.get("pairs") or ()),
+            frozenset(scope.get("whole_states") or ()))
 
 
 class OptimizerHandler(BaseHTTPRequestHandler):
@@ -5333,14 +5362,20 @@ class OptimizerHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/universe":
             qs = parse_qs(urlparse(self.path).query)
+            try:
+                offset = int((qs.get("offset") or ["0"])[0] or 0)
+                limit = int((qs.get("limit") or ["50"])[0] or 50)
+            except ValueError:
+                self._send_json(400, {"error": "offset and limit must be integers"})
+                return
             with self.lock:
                 self._send_json(200, self.app_state.universe_query(
                     q=(qs.get("q") or [""])[0],
                     specialty=(qs.get("specialty") or [""])[0],
                     county=(qs.get("county") or [""])[0],
                     state=(qs.get("state") or [""])[0],
-                    offset=int((qs.get("offset") or ["0"])[0] or 0),
-                    limit=int((qs.get("limit") or ["50"])[0] or 50),
+                    offset=offset,
+                    limit=limit,
                     sort=(qs.get("sort") or ["providers"])[0],
                 ))
             return
@@ -5399,8 +5434,13 @@ class OptimizerHandler(BaseHTTPRequestHandler):
                 if not nid:
                     self._send_json(400, {"error": "missing id"})
                     return
+                try:
+                    nid = int(nid)
+                except (TypeError, ValueError):
+                    self._send_json(400, {"error": "bad id"})
+                    return
                 db_path = self.server.app_db_path  # type: ignore[attr-defined]
-                result = _score_network(db_path, int(nid))
+                result = _score_network(db_path, nid)
                 self._send_json(200 if "error" not in result else 500,
                                 {"result": result,
                                  "detail": _network_detail_safe(db_path, int(nid), state.payer_roster)})

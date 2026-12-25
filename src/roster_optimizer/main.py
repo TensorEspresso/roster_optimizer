@@ -23,18 +23,25 @@ def main() -> None:
 
     args = parser.parse_args()
 
-    if not args.db.exists():
+    if not args.db.is_file():
         parser.error(
             f"Database not found: {args.db} — build it first:\n"
             "  python tools/build_database.py --output data/roster.db"
         )
+    if not 1 <= args.web_port <= 65535:
+        parser.error(f"--web-port must be in 1..65535, got {args.web_port}")
 
     # The app takes no geography as a startup input: the networks table is the
     # only scope source and defines the universe the optimizer must see. A
     # launch scope was a silent data truncation (SE Michigan dropped network 7's
     # Washtenaw providers and network 8's entire Indiana geography). With no
     # networks saved the app boots into an empty scope, not a guessed geography.
+    # Migrate first: a legacy (pre-v5/v9) networks table is normalized
+    # before its geography is read, so a first boot sees the same scope
+    # the web layer would after its own create_schema call.
+    from .schema import create_schema
     with closing(sqlite3.connect(args.db)) as con:
+        create_schema(con)
         con.row_factory = sqlite3.Row
         scope = derive_scope_from_networks(con)
         scope_source = "saved networks"

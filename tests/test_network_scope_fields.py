@@ -117,13 +117,26 @@ def main() -> int:
         assert json.loads(rb["counties"]) == ["wayne"], rb["counties"]
         assert json.loads(rp["states"]) == ["mi"] == json.loads(rb["states"])
         # A county from a state outside `states` folds that state into `states`.
+        # Multi-state rows keep the 'state:county' prefix: bare names lose the
+        # pairing and _net_geo would re-attach them to the primary state.
         multi, err = _save_network(db, {
             "name": "Fold", "states": ["mi"], "counties": ["in:marion"],
             "specialties": [], "lobs": [], "radius_mode": "global", "radius_mi": 20.0})
         assert err is None, err
         rm = _row(conn, multi)
         assert json.loads(rm["states"]) == ["in", "mi"], rm["states"]
-        assert json.loads(rm["counties"]) == ["marion"], rm["counties"]
+        assert json.loads(rm["counties"]) == ["in:marion"], rm["counties"]
+        # A two-county multi-state save round-trips through _net_geo exactly.
+        from roster_optimizer.web_app import _net_geo, _parse_network_row  # noqa: E402
+        dual, err = _save_network(db, {
+            "name": "Dual", "states": ["mi", "in"], "counties": ["mi:wayne", "in:marion"],
+            "specialties": [], "lobs": [], "radius_mode": "global", "radius_mi": 15.0})
+        assert err is None, err
+        from roster_optimizer.web_app import _NET_COLS  # noqa: E402
+        dual_row = conn.execute(f"SELECT {_NET_COLS} FROM networks WHERE id = ?",
+                                (dual,)).fetchone()
+        geo = _net_geo(_parse_network_row(dual_row))
+        assert geo == {"in": ["marion"], "mi": ["wayne"]}, geo
 
         # 2b. The save path keeps exactly one radius column per mode (D2).
         ct_id, err = _save_network(db, {

@@ -238,7 +238,7 @@ def normalize_network_scopes(conn) -> int:
             raw_counties = json.loads(counties_json or "[]")
         except ValueError:
             raw_counties = []
-        counties: list[str] = []
+        parsed: list[tuple[str | None, str]] = []
         for c in raw_counties:
             text = str(c).strip().lower()
             if not text:
@@ -247,10 +247,18 @@ def normalize_network_scopes(conn) -> int:
                 st, name = text.split(":", 1)
                 if st and st not in states:
                     states.append(st)
-                text = name
-            counties.append(text)
+                parsed.append((st or None, name))
+            else:
+                parsed.append((None, text))
         states_sorted = sorted(set(states))
-        counties_sorted = sorted(set(counties))
+        # Single state: bare names (D2). Multi-state: keep 'state:county'
+        # prefixes — bare names lose the pairing and re-attach to the
+        # primary state on read.
+        if len(states_sorted) <= 1:
+            counties_sorted = sorted({name for _, name in parsed if name})
+        else:
+            counties_sorted = sorted({f"{st or states_sorted[0]}:{name}"
+                                      for st, name in parsed if name})
         # Radius canonicalization (D2): one column per mode carries the rule.
         mode_text = str(mode or "global").strip().lower()
         new_radius_mi = radius_mi

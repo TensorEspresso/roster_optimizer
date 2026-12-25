@@ -158,7 +158,9 @@ class NativeEngine:
             raise ValueError("Members outside the thresholds service area")
 
         # -- canonical specialty index (pool specialties) --
-        specialties = sorted({s for s in self.pool["specialty"].unique()})
+        # Lowercased like entities: lookups lower the incoming specialty,
+        # so a capitalized pool value must not build an unreachable key.
+        specialties = sorted({str(s).lower() for s in self.pool["specialty"].unique()})
         self._specialty_index = {s: i for i, s in enumerate(specialties)}
         self._specialty_list = specialties
 
@@ -255,6 +257,15 @@ class NativeEngine:
         eng._handle = lib.engine_deserialize(data, len(data))
         if not eng._handle:
             raise ValueError(f"engine_deserialize failed: {path}")
+        # The buffer's entity/cell indices must match the pool+meta it is
+        # paired with; a mismatched bundle would silently score against
+        # the wrong entity order.
+        if int(lib.engine_entity_count(eng._handle)) != len(eng._entity_list) \
+                or int(lib.engine_cell_count(eng._handle)) != len(eng._cells):
+            lib.engine_free(eng._handle)
+            eng._handle = None
+            raise ValueError(
+                f"engine_deserialize: buffer does not match pool/meta for {path}")
         eng._in_roster = set()
         eng._aside = set()
         eng._objective_weights_cache = None
@@ -267,9 +278,16 @@ class NativeEngine:
                 f"providers={len(self._provider_lat)}, "
                 f"entities={len(self._entity_list)}, cells={len(self._cells)})")
 
+    def close(self) -> None:
+        """Free the native handle exactly once (idempotent)."""
+        handle = getattr(self, "_handle", None)
+        self._handle = None
+        if handle:
+            with contextlib.suppress(Exception):
+                _load_lib().engine_free(handle)
+
     def __del__(self):
-        with contextlib.suppress(Exception):
-            _load_lib().engine_free(self._handle)
+        self.close()
 
     # -- entity bookkeeping (Python-side sets for UI) --
     @property

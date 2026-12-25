@@ -37,9 +37,27 @@ def _connect(db_path: str | Path) -> sqlite3.Connection:
 
 
 def _scope_where(scope: dict | None):
-    """Return (where_clause, params) filtering on state/county columns."""
+    """Return (where_clause, params) filtering on state/county columns.
+
+    Pair-preserving scopes ("pairs" / "whole_states") match exactly the
+    (state, county) combinations the networks pin, plus whole states. The
+    legacy states+counties form re-joins with AND and must only be used for
+    single-state scopes, where the cross-product is exact.
+    """
     if scope is None:
         return "", ()
+    if "pairs" in scope or "whole_states" in scope:
+        parts, params = [], []
+        whole = sorted(scope.get("whole_states") or ())
+        if whole:
+            parts.append(f"state IN ({','.join('?' * len(whole))})")
+            params.extend(whole)
+        for st, co in sorted(scope.get("pairs") or ()):
+            parts.append("(state = ? AND county = ?)")
+            params.extend([st, co])
+        if not parts:
+            return "", ()
+        return "WHERE (" + " OR ".join(parts) + ")", tuple(params)
     clauses, params = [], []
     states = scope.get("states")
     counties = scope.get("counties")
@@ -139,14 +157,26 @@ def load_all(db_path: str | Path, scope: dict | None = None):
 
     # Filter the initial roster to the scope (drop seeded entities outside it)
     if scope is not None and len(initial_roster) > 0:
-        states = scope.get("states")
-        counties = scope.get("counties")
-        mask = pd.Series(True, index=initial_roster.index)
-        if states:
-            mask &= initial_roster["state"].isin(sorted(states))
-        if counties:
-            mask &= initial_roster["county"].isin(sorted(counties))
-        initial_roster = initial_roster[mask].reset_index(drop=True)
+        if "pairs" in scope or "whole_states" in scope:
+            whole = set(scope.get("whole_states") or ())
+            pairs = set(scope.get("pairs") or ())
+            mask = initial_roster["state"].astype(str).str.lower().isin(whole)
+            if pairs:
+                pair_mask = pd.Series(False, index=initial_roster.index)
+                for st, co in pairs:
+                    pair_mask |= ((initial_roster["state"].astype(str).str.lower() == st)
+                                  & (initial_roster["county"].astype(str).str.lower() == co))
+                mask = mask | pair_mask
+            initial_roster = initial_roster[mask].reset_index(drop=True)
+        else:
+            states = scope.get("states")
+            counties = scope.get("counties")
+            mask = pd.Series(True, index=initial_roster.index)
+            if states:
+                mask &= initial_roster["state"].isin(sorted(states))
+            if counties:
+                mask &= initial_roster["county"].isin(sorted(counties))
+            initial_roster = initial_roster[mask].reset_index(drop=True)
 
     # Filter members to the service area defined by thresholds (same rule as data.load_all)
     if scope is None and len(members) > 0:

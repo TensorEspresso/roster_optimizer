@@ -43,29 +43,36 @@ def empty_scope() -> dict:
     }
 
 
+def _parse_json_list(raw: Any) -> list:
+    if isinstance(raw, str):
+        try:
+            parsed = json.loads(raw)
+        except ValueError:
+            parsed = [raw]
+        raw = parsed if isinstance(parsed, list) else [str(parsed)]
+    return list(raw or [])
+
+
 def network_geography(row: sqlite3.Row | dict) -> tuple[set[str], set[str] | None]:
     """(states, counties) a network spans. counties None = every county in those
     states (the network left the county list empty)."""
     get = row.__getitem__ if not isinstance(row, dict) else row.get
     states: set[str] = set()
-    raw_states: Any = None
+    # 'states' first, but a stored '[]' (legacy pre-v5 shape) is empty, not
+    # authoritative: fall through to the singular `state` column.
     for key in ("states", "state"):
         try:
-            raw_states = get(key)
+            raw = get(key)
         except (KeyError, IndexError):
-            raw_states = None
-        if raw_states:
+            raw = None
+        found = set()
+        for s in _parse_json_list(raw):
+            text = str(s).strip().lower()
+            if text:
+                found.add(text.split(":", 1)[0])
+        if found:
+            states = found
             break
-    if isinstance(raw_states, str):
-        try:
-            parsed = json.loads(raw_states)
-        except ValueError:
-            parsed = [raw_states]
-        raw_states = parsed if isinstance(parsed, list) else [str(parsed)]
-    for s in raw_states or []:
-        text = str(s).strip().lower()
-        if text:
-            states.add(text.split(":", 1)[0])
 
     raw_counties = get("counties") if not isinstance(row, dict) else row.get("counties")
     counties: set[str] = set()
@@ -85,6 +92,34 @@ def network_geography(row: sqlite3.Row | dict) -> tuple[set[str], set[str] | Non
         else:
             counties.add(text)
     return states, (counties or None)
+
+
+def network_geo_pairs(row: sqlite3.Row | dict) -> tuple[set[tuple[str, str]], set[str]]:
+    """(pinned (state, county) pairs, whole_states) for one network.
+
+    A pinned county keeps its state pairing: bare county names attach to the
+    primary (first) state, 'state:county' entries keep their own. A network
+    with no pinned counties spans every county of every state in `whole_states`.
+    Pairing matters: unioning bare states and bare counties separately and
+    re-joining with AND invents phantom (state, county) combinations.
+    """
+    get = row.__getitem__ if not isinstance(row, dict) else row.get
+    states, counties = network_geography(row)
+    if counties is None:
+        return set(), set(states)
+    primary = sorted(states)[0] if states else ""
+    pairs: set[tuple[str, str]] = set()
+    for c in _parse_json_list(get("counties") if not isinstance(row, dict) else row.get("counties")):
+        text = str(c).strip().lower()
+        if not text:
+            continue
+        if ":" in text:
+            st, name = text.split(":", 1)
+            if st and name:
+                pairs.add((st, name))
+        elif primary:
+            pairs.add((primary, text))
+    return pairs, set()
 
 
 def network_scope_spec(row: sqlite3.Row | dict) -> dict:
@@ -128,9 +163,12 @@ def network_scope_spec(row: sqlite3.Row | dict) -> dict:
                 radii[str(t).strip().lower()] = float(v)
             except (TypeError, ValueError):
                 continue
+    pairs, whole_states = network_geo_pairs(row)
     return {
         "states": states,
         "counties": counties,                    # None = every county in those states
+        "pairs": pairs,                          # pinned (state, county) pairs
+        "whole_states": whole_states,            # states with no pinned counties
         "specialties": specialties,              # empty set = all in dataset
         "radius_mode": mode,
         "radius_mi": (float(radius_mi) if radius_mi not in (None, "") else None),
@@ -144,6 +182,8 @@ def scope_hash(spec: dict) -> str:
     payload = json.dumps({
         "states": sorted(spec["states"]),
         "counties": (sorted(spec["counties"]) if spec["counties"] is not None else None),
+        "pairs": sorted([list(p) for p in spec.get("pairs", ())]),
+        "whole_states": sorted(spec.get("whole_states", ())),
         "specialties": sorted(spec["specialties"]),
         "radius_mode": spec["radius_mode"],
         "radius_mi": spec["radius_mi"],
@@ -164,6 +204,8 @@ def derive_scope_from_networks(conn: sqlite3.Connection, label: str = "Saved net
         return None
     states: set[str] = set()
     counties: set[str] | None = set()
+    pairs: set[tuple[str, str]] = set()
+    whole_states: set[str] = set()
     for row in rows:
         st, co = network_geography(row)
         states |= st
@@ -171,6 +213,9 @@ def derive_scope_from_networks(conn: sqlite3.Connection, label: str = "Saved net
             counties = None
         elif counties is not None:
             counties |= co
+        row_pairs, row_whole = network_geo_pairs(row)
+        pairs |= row_pairs
+        whole_states |= row_whole
     if not states:
         return None
     return {
@@ -180,6 +225,10 @@ def derive_scope_from_networks(conn: sqlite3.Connection, label: str = "Saved net
         "description": "Derived from the networks table — every saved network's geography",
         "states": states,
         "counties": counties,
+        # Pair-preserving view: a bare state×county cross-product would
+        # invent phantom (state, county) combinations across networks.
+        "pairs": pairs,
+        "whole_states": whole_states,
         "enabled": True,
     }
 
@@ -190,6 +239,20 @@ def scope_states(scope: dict) -> list[str]:
 
 
 def _where(scope: dict) -> tuple[str, tuple]:
+    # Pair-preserving form first: (state IN whole_states) OR (state,county) pairs.
+    if "pairs" in scope or "whole_states" in scope:
+        parts: list[str] = []
+        params: list = []
+        whole = sorted(scope.get("whole_states") or ())
+        if whole:
+            parts.append(f"state IN ({','.join('?' * len(whole))})")
+            params.extend(whole)
+        for st, co in sorted(scope.get("pairs") or ()):
+            parts.append("(state = ? AND county = ?)")
+            params.extend([st, co])
+        if parts:
+            return "(" + " OR ".join(parts) + ")", tuple(params)
+        return "1=1", ()
     clauses, params = ["1=1"], []
     states = scope_states(scope)
     if states:
