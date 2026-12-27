@@ -157,6 +157,16 @@ CREATE INDEX IF NOT EXISTS idx_providers_entity_id  ON providers(entity_id);
 CREATE INDEX IF NOT EXISTS idx_providers_specialty  ON providers(specialty);
 CREATE INDEX IF NOT EXISTS idx_providers_state_county ON providers(state, county);
 CREATE INDEX IF NOT EXISTS idx_members_state_county  ON members(state, county);
+-- Case-insensitive entity-name lookups (add/remove/set_lobs/membership): the
+-- UNIQUE index on name is case-sensitive, so lower(name) = lower(?) full-scanned
+-- entities (~67 ms on the national table). This expression index makes it a
+-- SEARCH. Build is one-time (~0.3 s on 265k entities).
+CREATE INDEX IF NOT EXISTS idx_entities_lower_name ON entities(lower(name));
+-- Covering index for the Universe listing: the head query groups providers by
+-- entity and reads specialty/state/county for the page detail, so one index
+-- scan answers both without touching the table (unfiltered head 1.09 s -> 0.18 s
+-- on the national DB; build ~1 s).
+CREATE INDEX IF NOT EXISTS idx_providers_entity_cover ON providers(entity_id, specialty, state, county);
 
 -- Durable optimizer proposals (v11). A finished search is recorded here so a
 -- page reload OR a server restart re-attaches to the last un-applied plan.

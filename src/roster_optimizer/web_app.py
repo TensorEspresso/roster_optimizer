@@ -21,6 +21,7 @@ in the `proposals` table so a reload or restart re-attaches to them.
 from __future__ import annotations
 
 import contextlib
+import gzip
 import hashlib
 import json
 import os
@@ -188,10 +189,14 @@ def _net_geo_where(geo: dict[str, list[str]]) -> tuple[str, list]:
     clauses: list[str] = []
     params: list = []
     for st, counties in geo.items():
-        sub = ["lower(p.state) = ?"]
+        # state/county are stored lowercase (both builders write them so) and
+        # `geo` keys are lowercased by _net_geo, so plain equality hits
+        # idx_providers_state_county. lower() on the column defeated the index
+        # and full-scanned providers (~176 ms vs ~1 ms per network query).
+        sub = ["p.state = ?"]
         pp: list = [st]
         if counties:
-            sub.append(f"lower(p.county) IN ({','.join('?' * len(counties))})")
+            sub.append(f"p.county IN ({','.join('?' * len(counties))})")
             pp += counties
         clauses.append("(" + " AND ".join(sub) + ")")
         params += pp
@@ -567,9 +572,16 @@ def _network_detail(db_path, network_id: int, payer_roster: pd.DataFrame) -> dic
                 if not targets or (elobs & targets):
                     cand_ids.append(eid)
         cand_scope = in_scope(cand_ids)
+        # One batched lookup for every candidate (was one SELECT per candidate).
+        cand_names: dict[int, tuple] = {}
+        if cand_ids:
+            marks = ",".join("?" * len(cand_ids))
+            for eid, name, lobs_json in conn.execute(
+                    f"SELECT id, name, lobs FROM entities WHERE id IN ({marks})", cand_ids):
+                cand_names[int(eid)] = (name, lobs_json)
         candidates = []
         for eid in cand_ids:
-            nm = conn.execute("SELECT name, lobs FROM entities WHERE id = ?", (eid,)).fetchone()
+            nm = cand_names.get(eid)
             if not nm:
                 continue
             candidates.append({"entity_id": eid, "name": nm[0], "lobs": json.loads(nm[1] or "[]"),
@@ -985,7 +997,7 @@ def _save_disk_bundle(bundle: Path, engine, members, thresholds,
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def _acquire_network_engine(db_path, network_id: int):
+def _acquire_network_engine(db_path, network_id: int, *, force_fresh: bool = False):
     """Load or build the engine for one network, synced to its saved membership.
 
     Shared by the scoring pass (_score_network) and the network optimizer
@@ -995,6 +1007,11 @@ def _acquire_network_engine(db_path, network_id: int):
     set. A caller that mutates it — the optimizer — must restore that
     membership before returning: a plan is a proposal, never a side effect on
     the cached engine.
+
+    With ``force_fresh`` the warm cache is neither read nor written: the
+    engine comes from the disk bundle (or a fresh build) as a private
+    instance. The suite uses this when two networks share a cache key, so
+    each gets its own roster state instead of overwriting the other.
 
     Returns (ctx, None) on success or (None, error_message) on failure.
     """
@@ -1057,7 +1074,7 @@ def _acquire_network_engine(db_path, network_id: int):
                  tuple(sorted(specs)), radius_key, typed_hash)
 
     warm: dict | None = None
-    if fingerprint is not None:
+    if fingerprint is not None and not force_fresh:
         with _engine_cache_lock:
             hit = _engine_cache.get(cache_key)
             if hit is not None:
@@ -1140,7 +1157,7 @@ def _acquire_network_engine(db_path, network_id: int):
         engine.set_objective(weights, access_weight)
         added = sum(1 for nm in names if engine.add(nm))
         roster = {nm for nm in names if engine.is_in_roster(nm)}
-        if fingerprint is not None:
+        if fingerprint is not None and not force_fresh:
             with _engine_cache_lock:
                 _engine_cache[cache_key] = (engine, roster, pool, members,
                                             thresholds, radius_text)
@@ -1469,8 +1486,35 @@ def _apply_network_plan(db_path, network_id: int, final: list,
 
 # ── O3: the suite optimizer as web endpoints (proposal + apply) ──────────
 
+def _suite_network_from_ctx(ctx: dict) -> SuiteNetwork:
+    net = ctx["net"]
+    return SuiteNetwork(
+        network_id=int(ctx["net"]["id"]),
+        name=str(net["name"]),
+        engine=ctx["engine"],
+        pool=ctx["pool"],
+        members=ctx["members"],
+        thresholds=ctx["thresholds"],
+        suite_weight=float(net["suite_weight"]),
+        targets={str(x).lower() for x in (net["lobs"] or [])},
+        metric_weights=dict(ctx["weights"]),
+        access_weight=float(ctx["access_weight"]),
+        saved_membership=list(ctx["names"]),
+    )
+
+
 def _suite_networks(db_path) -> tuple[list[SuiteNetwork], str | None]:
-    """One SuiteNetwork per saved network, engines acquired synced to membership."""
+    """One SuiteNetwork per saved network, engines acquired synced to membership.
+
+    The warm cache is keyed by scope, not by network: two networks with the
+    same geography, specialties and radius rule share one engine instance.
+    That is safe for scoring (each call re-syncs before reading) but not for
+    the suite, which mutates every engine and reads them independently. So
+    when a cache key repeats, the later network gets a private engine
+    (``force_fresh``) instead of the shared one — and afterwards each shared
+    engine is re-acquired once, because the duplicate's first acquire left
+    it holding the duplicate's membership, not its first network's.
+    """
     conn = sqlite3.connect(str(db_path))
     try:
         ids = [int(r[0]) for r in conn.execute(
@@ -1478,24 +1522,25 @@ def _suite_networks(db_path) -> tuple[list[SuiteNetwork], str | None]:
     finally:
         conn.close()
     nets: list[SuiteNetwork] = []
+    first_for_key: dict[tuple, int] = {}
+    duplicated: set[tuple] = set()
     for nid in ids:
         ctx, err = _acquire_network_engine(db_path, nid)
         if err:
             return [], err
-        net = ctx["net"]
-        nets.append(SuiteNetwork(
-            network_id=nid,
-            name=str(net["name"]),
-            engine=ctx["engine"],
-            pool=ctx["pool"],
-            members=ctx["members"],
-            thresholds=ctx["thresholds"],
-            suite_weight=float(net["suite_weight"]),
-            targets={str(x).lower() for x in (net["lobs"] or [])},
-            metric_weights=dict(ctx["weights"]),
-            access_weight=float(ctx["access_weight"]),
-            saved_membership=list(ctx["names"]),
-        ))
+        key = ctx["cache_key"]
+        if key in first_for_key:
+            duplicated.add(key)
+            ctx, err = _acquire_network_engine(db_path, nid, force_fresh=True)
+            if err:
+                return [], err
+        else:
+            first_for_key[key] = nid
+        nets.append(_suite_network_from_ctx(ctx))
+    for key in duplicated:
+        _, err = _acquire_network_engine(db_path, first_for_key[key])
+        if err:
+            return [], err
     return nets, None
 
 
@@ -1509,18 +1554,27 @@ def _contracted_map(db_path) -> dict[str, set[str]]:
             for n, lj in rows}
 
 
-def _suite_candidates(db_path, nets: list[SuiteNetwork]) -> list[tuple[str, set[str]]]:
-    """Uncontracted provider entities, cut by the union of each network's reach.
+def _suite_candidates(db_path, nets: list[SuiteNetwork],
+                      contracted: dict[str, set[str]]) -> list[tuple[str, set[str]]]:
+    """Provider entities offered to the suite search, cut by reach.
 
     The reach cut is the O1.2 touchable prefilter applied across the suite: an
     entity that cannot reach any network's members can never contribute, so it
     is dropped from the move set. With no reach information available the cut is
-    skipped and every uncontracted provider entity is a candidate.
+    skipped and every provider entity is a candidate.
 
     The LoB a contract is made for is a DECISION, not a pre-existing tag: an
     uncontracted entity is a candidate for any reachable network, and the
     optimizer chooses the LoB from the networks' target LoBs. (An entity's own
     `lobs` record what has already been contracted for; it does not gate this.)
+
+    Already-contracted entities are candidates too, for their UNHELD LoBs
+    only: extending an existing contract into a new LoB is a real move
+    (priced at CostModel.extend), so a rostered entity holding commercial is
+    offered medicare, not re-offered commercial. An entity holding every
+    LoB in the universe is dropped. With no targeted network the "any" move
+    needs no extension — a rostered entity is already eligible everywhere —
+    so only uncontracted entities are offered.
     """
     reach: set[str] = set()
     for sn in nets:
@@ -1538,15 +1592,20 @@ def _suite_candidates(db_path, nets: list[SuiteNetwork]) -> list[tuple[str, set[
     with sqlite3.connect(str(db_path)) as conn:
         rows = conn.execute(
             "SELECT DISTINCT e.name FROM entities e "
-            "JOIN providers p ON p.entity_id = e.id "
-            "WHERE e.id NOT IN (SELECT entity_id FROM roster WHERE session='default')"
+            "JOIN providers p ON p.entity_id = e.id"
         ).fetchall()
     out: list[tuple[str, set[str]]] = []
     for (n,) in rows:
         name = str(n).lower()
         if reach and name not in reach:
             continue
-        out.append((name, set(lobs)))
+        held = contracted.get(name)
+        if held is None:                       # uncontracted: full universe
+            out.append((name, set(lobs)))
+        elif lob_universe:                     # contracted: unheld LoBs only
+            offer = set(lobs) - held
+            if offer:
+                out.append((name, offer))
     return out
 
 
@@ -1560,6 +1619,13 @@ def _suite_candidates(db_path, nets: list[SuiteNetwork]) -> list[tuple[str, set[
 # against inputs it never saw. The in-memory suite registry below still
 # serves live progress; the table only holds finished proposals.
 _PROPOSAL_HISTORY = 4          # un-applied proposals kept per kind/network
+
+# Every table in the schema, for the Data Layer docs tab's live counts
+# (schema v11). Missing tables are skipped, not assumed.
+_TABLE_COUNTS = ("entities", "providers", "members", "cells", "counties",
+                 "weights", "roster", "networks", "network_entities",
+                 "network_scores", "network_entity_service", "runs",
+                 "build_info", "proposals")
 
 _PROPOSALS_DDL = """
 CREATE TABLE IF NOT EXISTS proposals (
@@ -1841,24 +1907,40 @@ def _suite_move_dict(m) -> dict:
             "score_delta": round(m.score_delta, 4)}
 
 
+def _suite_costs_from_body(body: dict) -> tuple[float, float]:
+    """(contract_cost, extend_cost) from a suite request body.
+
+    The extend cost defaults to half the contract cost (the "cheaper
+    amendment") when the caller omits it, and is clamped into
+    ``[0, contract_cost]`` — an extend can never cost more than a fresh
+    contract, matching CostModel's structural rule.
+    """
+    contract_cost = max(0.0, float(body.get("contract_cost", 0.01)))
+    extend_cost = (max(0.0, float(body["extend_cost"]))
+                   if body.get("extend_cost") is not None
+                   else 0.5 * contract_cost)
+    return contract_cost, min(extend_cost, contract_cost)
+
+
 def _suite_prepare(db_path, body: dict):
     """Everything a suite run needs before the search: networks, roster,
     candidates, cost model. Returns ((nets, contracted, candidates, cost,
-    contract_cost), error)."""
+    contract_cost, extend_cost), error)."""
     nets, err = _suite_networks(db_path)
     if err:
         return None, err
     if not nets:
         return None, "save a network first"
     contracted = _contracted_map(db_path)
-    candidates = _suite_candidates(db_path, nets)
-    contract_cost = max(0.0, float(body.get("contract_cost", 0.01)))
-    cost = CostModel(contract=contract_cost, extend=0.5 * contract_cost)
-    return (nets, contracted, candidates, cost, contract_cost), None
+    candidates = _suite_candidates(db_path, nets, contracted)
+    contract_cost, extend_cost = _suite_costs_from_body(body)
+    cost = CostModel(contract=contract_cost, extend=extend_cost)
+    return (nets, contracted, candidates, cost, contract_cost, extend_cost), None
 
 
 def _suite_result_payload(result, candidate_universe: int, network_count: int,
-                          contract_cost: float, enable_swaps: bool) -> dict:
+                          contract_cost: float, extend_cost: float,
+                          enable_swaps: bool) -> dict:
     """The proposal dict: what the UI renders and the apply writer consumes."""
     return {
         "moves": [_suite_move_dict(m) for m in result.moves],
@@ -1871,6 +1953,7 @@ def _suite_result_payload(result, candidate_universe: int, network_count: int,
         "candidate_universe": candidate_universe,
         "network_count": network_count,
         "contract_cost": contract_cost,
+        "extend_cost": extend_cost,
         "enable_swaps": enable_swaps,
         "elapsed": result.elapsed,
     }
@@ -1909,7 +1992,8 @@ def _suite_start_run(db_path, body: dict) -> tuple[str | None, str | None]:
             "network_count": int(n_nets),
             "candidate_universe": None,
             "contracted_before": None,
-            "contract_cost": max(0.0, float(body.get("contract_cost", 0.01))),
+            "contract_cost": _suite_costs_from_body(body)[0],
+            "extend_cost": _suite_costs_from_body(body)[1],
             "enable_swaps": bool(body.get("enable_swaps", False)),
             "objective_before": None,
             "objective_now": None,
@@ -1955,18 +2039,26 @@ def _suite_worker(db_path, body: dict, run_id: str) -> None:
             with _suite_runs_lock:
                 rec["error"], rec["phase"], rec["finished"] = err, "error", True
             return
-        nets, contracted, candidates, cost, contract_cost = prepared
+        nets, contracted, candidates, cost, contract_cost, extend_cost = prepared
         max_moves = int(body.get("max_moves", 20))
         enable_swaps = bool(body.get("enable_swaps", False))
         # Fingerprint the inputs as the search starts: the durable record
         # is only trustworthy if the inputs have not moved since.
-        suite_params = {"contract_cost": contract_cost, "max_moves": max_moves,
+        suite_params = {"contract_cost": contract_cost, "extend_cost": extend_cost,
+                        "max_moves": max_moves,
                         "enable_swaps": enable_swaps,
                         "continue_from": str(body.get("continue_from") or "") or None}
         try:
             inputs_hash = _proposal_inputs_hash(db_path, "suite", None, suite_params)
         except Exception:
             inputs_hash = None
+        # Remember the fingerprint on the run record so the live progress
+        # endpoint can recompute staleness on every poll — the durable
+        # snapshot path already does this; the registry path used to report
+        # no `stale` at all, so a plan rendered from a live run never aged.
+        with _suite_runs_lock:
+            rec["inputs_hash"] = inputs_hash
+            rec["suite_params"] = suite_params
         # Overlay the parent plan: contracts onto the roster, final membership
         # onto the engines. Cost accounting across the merge counts the parent's
         # moves as committed too, so the live objective stays coherent. The
@@ -2089,13 +2181,14 @@ def _suite_worker(db_path, body: dict, run_id: str) -> None:
                 "candidate_universe": len(candidates),
                 "network_count": len(nets),
                 "contract_cost": contract_cost,
+                "extend_cost": extend_cost,
                 "enable_swaps": enable_swaps,
                 "elapsed": result.elapsed,
                 "continued_from": cont_from,
             }
         else:
             payload = _suite_result_payload(result, len(candidates), len(nets),
-                                            contract_cost, enable_swaps)
+                                            contract_cost, extend_cost, enable_swaps)
         payload["run_id"] = run_id
         # Durable record (best effort): the registry alone dies with the
         # process, so a finished plan is written to `proposals` before the
@@ -2118,14 +2211,28 @@ def _suite_worker(db_path, body: dict, run_id: str) -> None:
             rec["phase"], rec["finished"] = "error", True
 
 
-def _suite_progress(run_id: str) -> dict | None:
-    """A snapshot of one run's progress, or None for an unknown run."""
+def _suite_progress(run_id: str, db_path=None) -> dict | None:
+    """A snapshot of one run's progress, or None for an unknown run.
+
+    Finished runs carry `stale` / `proposal_id` just like the durable
+    snapshot: staleness is recomputed from the fingerprint taken at run
+    start, so a plan rendered from the live registry ages exactly like one
+    re-attached from the `proposals` table after a restart.
+    """
     with _suite_runs_lock:
         rec = _suite_runs.get(run_id)
         if rec is None:
             return None
         elapsed = (rec["result"]["elapsed"] if rec["finished"] and rec["result"]
                    else round(time.time() - rec["t0"], 1))
+        stale = False
+        if rec["finished"] and db_path is not None and rec.get("inputs_hash"):
+            try:
+                stale = (_proposal_inputs_hash(db_path, "suite", None,
+                                               rec.get("suite_params") or {})
+                         != rec["inputs_hash"])
+            except Exception:
+                stale = True
         return {
             "run_id": run_id,
             "phase": rec["phase"],
@@ -2135,6 +2242,7 @@ def _suite_progress(run_id: str) -> dict | None:
             "candidate_universe": rec["candidate_universe"],
             "contracted_before": rec["contracted_before"],
             "contract_cost": rec["contract_cost"],
+            "extend_cost": rec.get("extend_cost"),
             "enable_swaps": rec["enable_swaps"],
             "objective_before": rec["objective_before"],
             "objective_now": rec["objective_now"],
@@ -2142,6 +2250,8 @@ def _suite_progress(run_id: str) -> dict | None:
             "continued_from": rec.get("continued_from"),
             "base_moves": [dict(m) for m in rec.get("base_moves") or []],
             "elapsed": elapsed,
+            "proposal_id": rec.get("proposal_id"),
+            "stale": stale,
             "result": rec["result"],
         }
 
@@ -2158,7 +2268,7 @@ def _suite_latest(db_path=None) -> dict | None:
     if pick is None:
         pick = next((r for r in reversed(items) if not r.get("applied")), None)
     if pick is not None:
-        return _suite_progress(pick["run_id"])
+        return _suite_progress(pick["run_id"], db_path)
     if db_path is not None:
         row = _latest_proposal(db_path, "suite")
         if row:
@@ -2177,7 +2287,7 @@ def _optimize_suite(db_path, body: dict) -> dict:
     prepared, err = _suite_prepare(db_path, body)
     if err:
         return {"error": err}
-    nets, contracted, candidates, cost, contract_cost = prepared
+    nets, contracted, candidates, cost, contract_cost, extend_cost = prepared
     max_moves = int(body.get("max_moves", 20))
     enable_swaps = bool(body.get("enable_swaps", False))
     result = optimize_suite(
@@ -2186,9 +2296,10 @@ def _optimize_suite(db_path, body: dict) -> dict:
         enable_swaps=enable_swaps,
     )
     payload = _suite_result_payload(result, len(candidates), len(nets), contract_cost,
-                                    enable_swaps)
+                                    extend_cost, enable_swaps)
     try:
-        params = {"contract_cost": contract_cost, "max_moves": max_moves,
+        params = {"contract_cost": contract_cost, "extend_cost": extend_cost,
+                  "max_moves": max_moves,
                   "enable_swaps": enable_swaps,
                   "continue_from": str(body.get("continue_from") or "") or None}
         payload["proposal_id"] = _record_proposal(
@@ -2413,6 +2524,7 @@ HTML = """<!DOCTYPE html>
     --com-bg:#0c2b28; --com-ink:#2dd4bf; --med-bg:#16223f; --med-ink:#93b0f5;
     --warn-bg:#2b1c07; --warn-ink:#f0b45c; --track:#1a2436; }
   * { box-sizing: border-box; }
+  .hidden { display: none !important; }
   body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
          margin: 0; background: var(--bg); color: var(--ink); min-height: 100vh; }
   h1 { font-size: 20px; margin: 0 0 4px; letter-spacing: -0.2px; }
@@ -2470,7 +2582,36 @@ HTML = """<!DOCTYPE html>
   .hw-card h4 { margin: 0 0 2px; font-size: 14px; }
   .hw-card .role { font-size: 11.5px; color: #0e7a6f; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; }
   .hw-card .row { font-size: 12.5px; margin: 3px 0; color: #31423f; }
-  .doc-note { font-size: 12px; color: #5c6b6a; margin-top: 8px; }
+  .doc-note { font-size: 12px; color: inherit; margin-top: 8px; }
+  /* Motivations page: the integrated Background & Motivation sections
+     (01-05) share one system with the inline doc figures above them. */
+  .bm-h2 { font-size: 15px; margin: 26px 0 10px; color: #0b5d54;
+           text-transform: uppercase; letter-spacing: 0.05em; }
+  .bm-h2 .num { color: #0e7a6f; margin-right: 8px; }
+  .bm-p { font-size: 13.5px; line-height: 1.6; margin: 10px 0 0; }
+  .bm-toggle { display: flex; gap: 8px; flex-wrap: wrap; margin: 0 0 12px; }
+  .bm-toggle button { border: 1px solid #dfe7e5; background: #fff; color: #31423f;
+                      border-radius: 999px; padding: 7px 16px; font-weight: 600; cursor: pointer; font-size: 13px; }
+  .bm-toggle button.on { background: #0e7a6f; color: #fff; border-color: #0e7a6f; }
+  .bm-tiles { display: flex; flex-wrap: wrap; gap: 12px; }
+  .bm-tile { flex: 1 1 240px; border: 1px solid #dfe7e5; border-radius: 12px;
+             padding: 12px 14px; background: #fbfdfd; }
+  .bm-tile .bm-k { display: block; font-size: 10.5px; font-weight: 700; text-transform: uppercase;
+                   letter-spacing: 0.06em; color: #5c6b6a; margin-bottom: 4px; }
+  .bm-tile h4, .bm-card h4 { margin: 0 0 6px; font-size: 13.5px; color: #0b5d54; }
+  .bm-tile p, .bm-card p { font-size: 12.5px; line-height: 1.55; margin: 0; }
+  .bm-act { background: #0e7a6f; color: #fff; border: 1px solid #0e7a6f; border-radius: 8px;
+            padding: 7px 16px; font-weight: 600; cursor: pointer; font-size: 13px; }
+  .bm-act.ghost { background: #fff; color: #31423f; }
+  .bm-act:disabled { opacity: 0.45; cursor: default; }
+  .bm-big { font-size: 26px; font-weight: 800; color: #0b5d54; }
+  .bm-caption { font-size: 12.5px; color: #5c6b6a; line-height: 1.55; }
+  .bm-readout { font-size: 13.5px; line-height: 1.6; margin: 12px 0 0; }
+  .bm-readout .bm-big { font-size: 22px; }
+  .bm-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
+  .bm-card { border: 1px solid #dfe7e5; border-radius: 12px; padding: 12px 14px; background: #fbfdfd; }
+  .bm-note { border-left: 3px solid #0e7a6f; padding: 10px 14px; background: rgba(14,122,111,0.06);
+             border-radius: 0 8px 8px 0; font-size: 13.5px; line-height: 1.6; margin-top: 12px; }
   .doc-prose { font-size: 12.5px; color: #31423f; margin: 8px 0 0; line-height: 1.55; max-width: 880px; }
   .doc-part { margin: 26px 0 10px; font-size: 13px; font-weight: 700; color: #0b5d54; letter-spacing: 0.04em;
               text-transform: uppercase; border-bottom: 1px solid #dfe7e5; padding-bottom: 6px; }
@@ -2483,6 +2624,10 @@ HTML = """<!DOCTYPE html>
   .card .l { font-size: 11.5px; color: var(--muted); }
   .panel { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
            padding: 16px; margin-bottom: 16px; }
+  /* Documentation is light paper: panels inside it must be light too, or
+     the dark-canvas surface makes body text unreadable (Engine Tour). */
+  #doc-body .panel { background: #ffffff; border-color: #dfe7e5; }
+  #doc-body .panel-title { color: #0b5d54; }
   .panel-title { font-size: 13.5px; font-weight: 700; color: var(--ink); margin: 0 0 12px; }
   .panel-head { display: flex; gap: 10px; align-items: center; margin: 0 0 14px; flex-wrap: wrap;
                 padding-bottom: 12px; border-bottom: 1px solid var(--border-soft); }
@@ -2515,7 +2660,10 @@ HTML = """<!DOCTYPE html>
                     letter-spacing: 0.06em; padding: 6px 8px 6px 0; border-bottom: 1px solid var(--border); }
   .payer-table td { padding: 7px 8px 7px 0; border-bottom: 1px solid var(--border-soft); vertical-align: middle; }
   .payer-table tr:last-child td { border-bottom: none; }
-  .universe-toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 10px 0; }
+  .universe-toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 10px 0;
+    /* Keep filters + pager reachable while scrolling a 50-row page: the
+       pager used to live only at the top, forcing a scroll-back for Next. */
+    position: sticky; top: 54px; z-index: 6; background: var(--surface); padding: 4px 0; }
   .universe-toolbar input, .universe-toolbar select {
     padding: 7px 9px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-2);
     color: var(--ink); font: inherit; font-size: 12.5px; min-width: 150px; flex: 1; }
@@ -2569,7 +2717,15 @@ HTML = """<!DOCTYPE html>
   .strip .k { font-size: 11px; color: var(--muted); margin-top: 1px; }
   .split { display: grid; grid-template-columns: minmax(0,1fr) 262px; gap: 14px; align-items: start; }
   @media (max-width: 1180px) { .split { grid-template-columns: minmax(0, 1fr); } }
+  /* The decorative data footer overflows the topbar between 901–1150 px
+     (measured: right edge 1129 at a 1100 px viewport). Hide it there. */
+  @media (max-width: 1180px) { .tb-foot { display: none; } }
   .table-scroll { overflow-x: auto; min-width: 0; }
+  /* Keep Add / LOB / Remove reachable on narrow screens instead of hiding
+     them behind a horizontal scroll. */
+  .table-scroll td.row-actions { position: sticky; right: 0;
+                                 background: var(--surface); box-shadow: -8px 0 12px -8px rgba(0,0,0,.45);
+                                 white-space: nowrap; }
   .rail { display: flex; flex-direction: column; gap: 12px; }
   .rail .panel { margin-bottom: 0; }
   .rail .panel h3 { font-size: 11.5px; font-weight: 700; letter-spacing: .4px; text-transform: uppercase;
@@ -2582,7 +2738,9 @@ HTML = """<!DOCTYPE html>
   .compact th.num, .compact td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
   .compact td.nm { max-width: 250px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .compact th { white-space: nowrap; }
-  .compact th.num { white-space: normal; }
+  /* Numeric headers stay on one line (SERVICING / MEMBERS SERVED / SCORE GAIN
+     wrapped into squeezed two-liners); the table scrolls horizontally if
+     the columns outgrow the panel. */
   .compact td.num .muted { font-size: 11px; }
   .compact td.num { padding: 6px 8px; }
   .compact td .lob-badge { white-space: nowrap; display: inline-block; margin: 0 3px 2px 0; }
@@ -2613,6 +2771,9 @@ HTML = """<!DOCTYPE html>
   .planbar { background: var(--accent-soft); color: var(--ink); border: 1px solid #164e48; border-radius: 8px;
              padding: 9px 13px; font-size: 12px; margin-top: 10px; }
   .planbar b { color: var(--accent); }
+  /* A stale plan must not read as ordinary muted text next to an enabled
+     Apply button — amber, semibold. */
+  .stale-warn { color: var(--warn-ink); font-weight: 600; font-size: 12px; }
   /* network editor form */
   .radio-row { display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--ink); padding: 2px 0; }
   .radio-row input[type=number] { width: 62px; padding: 4px 6px; border: 1px solid var(--border);
@@ -2675,7 +2836,9 @@ HTML = """<!DOCTYPE html>
         <tbody id="payer-rows"></tbody>
       </table>
       </div>
-      <div class="muted" id="payer-empty" style="padding: 8px 0;">— no payer roster contracted yet —</div>
+      <div class="muted" id="payer-empty" style="padding: 8px 0;">No entities contracted yet. Contract from the
+        <a href="#universe">Healthcare Universe</a> (Add), or run a
+        <a href="#optimization">suite optimization</a> and apply its plan — both write the roster here.</div>
       <p class="hint">Hover a count for the per-network breakdown. <strong>Servicing providers</strong> counts records inside a network the entity belongs to that reach at least one of that network's members within its radius; <strong>Members served</strong> counts the members reached — that is the number that shows a real gap. A network name followed by <em>?</em> reaches the entity but the entity is not in it.</p>
     </div>
     <div class="rail" id="roster-rail"></div>
@@ -2688,7 +2851,7 @@ HTML = """<!DOCTYPE html>
         <button class="small" id="net-new">+ New network</button>
         <button class="infobtn" title="A network is a stored definition — geography, specialties, LOBs, the radius rule in force, objective weights, network weight. Its score is computed once and stored; it is re-computed when the entities in the network change, not on every page load.">i</button></h2>
       <div id="net-suite-summary" style="margin-bottom:12px"></div>
-      <div id="net-empty" class="muted">No networks yet — create the first one.</div>
+      <div id="net-empty" class="muted">No networks yet — use <b>+ New network</b> above to define the first one (geography, specialties, radius rule, objective). Networks are the app's scope: scoring and optimization run over them.</div>
       <div id="net-list"></div>
     </div>
 
@@ -2756,6 +2919,10 @@ HTML = """<!DOCTYPE html>
         <div class="sel-group" style="margin:0">
           <label>Contract cost</label>
           <input type="number" id="suite-cost" min="0" step="0.01" value="0.01" style="width:84px">
+        </div>
+        <div class="sel-group" style="margin:0">
+          <label>Extend cost</label>
+          <input type="number" id="suite-extend-cost" min="0" step="0.001" value="0.005" title="Cost of amending an existing contract into a new LoB — capped at the contract cost" style="width:84px">
         </div>
         <div class="sel-group" style="margin:0">
           <label>Rounds</label>
@@ -2834,12 +3001,20 @@ const state = { distance_weight: 0, weights: {}, county_type_radii: {}, provider
 let lobEdit = null;  // { entity, lobs } — inline LOB editor on the Roster page
 function pct(x) { return (x === null || x === undefined) ? '—' : Number(x).toFixed(2) + '%'; }
 function esc(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+// Plan tables carry engine identities ("name (organization-123…)") in lower
+// case. Display the bare name, capitalised, and keep the full identity in
+// the title tooltip — the NPI suffix is disambiguation, not a name.
+function planName(n) {
+  const bare = String(n).replace(/ \\(organization-\\d+\\)$/i, '');
+  return bare.charAt(0).toUpperCase() + bare.slice(1);
+}
+function planNameHtml(n) { return `<span title="${esc(n)}">${esc(planName(n))}</span>`; }
 
 const VIEW_TITLES = { roster: 'Roster', networks: 'Networks', optimization: 'Optimization', universe: 'Healthcare Universe', docs: 'Documentation' };
 const VIEW_SUBS = {
   roster: 'Payer-level master roster · contracted entities × LOBs',
   networks: 'Network definitions — each with its own geography, specialties, radius rule and objective',
-  optimization: 'Per-network membership search — pick a network, review the plan, apply it',
+  optimization: 'Suite + per-network optimization — run a search, review the plan, then apply it',
   universe: 'The full available universe — every entity the payer could contract from',
   docs: 'How this system is built — diagrams first',
 };
@@ -2860,36 +3035,44 @@ function showView(name) {
 document.querySelectorAll('.nav-item').forEach(el => {
   el.addEventListener('click', (e) => {
     e.preventDefault();
-    showView(el.dataset.view);
+    // Route through the hash so back/forward and shared links work: the
+    // hashchange handler below is the single place that applies a route.
+    if (location.hash !== '#' + el.dataset.view) location.hash = el.dataset.view;
+    else showView(el.dataset.view);
   });
 });
 
-// Deep link: /#docs, /#roster, /#universe … opens that view on load.
-// A second segment picks a Documentation sub-tab: /#docs/scoring
-(function openLinkedView() {
+// Deep link: /#docs, /#roster, /#universe … — applied on load AND on every
+// hash change (back/forward, pasted link, hand-edited hash). A second
+// segment picks a Documentation sub-tab (#docs/scoring) or, on #networks,
+// that network's membership panel.
+function applyHash() {
   const parts = (location.hash || '').replace(/^#/, '').split('/');
   const want = parts[0];
-  if (!want) return;
-  // The nav click handlers are attached inside DOMContentLoaded — a click fired
-  // at parse time lands on nothing, so the deep link has to wait for them.
-  const go = () => {
-    const nav = document.querySelector('.nav-item[data-view="' + want + '"]');
-    if (nav) nav.click();
-    // A second segment on #networks opens that network's membership panel, once the
-    // async network list has actually rendered (/api/networks takes a couple seconds).
-    if (want === 'networks' && parts[1]) {
-      let tries = 0;
-      const open = () => {
-        const btn = document.querySelector('button[data-detail="' + parts[1] + '"]');
-        if (btn) { btn.click(); return; }
-        if (++tries < 40) setTimeout(open, 250);
-      };
-      open();
-    }
-  };
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', go);
-  else go();
-})();
+  if (!want || !VIEW_TITLES[want]) return;
+  showView(want);
+  if (want === 'docs') {
+    const tab = (parts[1] || '').replace(/[^a-z]/g, '');
+    // Deferred to DOMContentLoaded / hashchange, so DOC_TABS below exists.
+    if (DOC_TABS.some(t => t.id === tab)) docTab = tab;
+    renderDocs();
+  }
+  // A second segment on #networks opens that network's membership panel, once
+  // the async network list has actually rendered (/api/networks takes a
+  // couple of seconds).
+  if (want === 'networks' && parts[1]) {
+    let tries = 0;
+    const open = () => {
+      const btn = document.querySelector('button[data-detail="' + parts[1] + '"]');
+      if (btn) { btn.click(); return; }
+      if (++tries < 40) setTimeout(open, 250);
+    };
+    open();
+  }
+}
+window.addEventListener('hashchange', applyHash);
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', applyHash);
+else applyHash();
 
 // ---- Documentation sub-tabs -------------------------------------------------
 // To add a section: append one entry to DOC_TABS and write its render fn.
@@ -2909,21 +3092,29 @@ function renderDocs() {
   const bar = document.getElementById('doc-tabs');
   const body = document.getElementById('doc-body');
   if (!bar || !body) return;
-  // Deep link: /#docs/<tab id> — motivations · scoring · search · hardware · datalayer · tour · parallel (one-shot)
+  // Deep link: /#docs/<tab id> — motivations · scoring · search · hardware ·
+  // datalayer · tour · parallel. The hash is kept (not stripped) so the tab
+  // survives reloads and back/forward; applyHash re-renders on hashchange.
   const parts = (location.hash || '').split('/');
   if (parts[0] === '#docs' && parts[1]) {
-    docTab = parts[1].replace(/[^a-z]/g, '');
-    history.replaceState(null, '', '#docs');
+    const tab = parts[1].replace(/[^a-z]/g, '');
+    if (DOC_TABS.some(t => t.id === tab)) docTab = tab;
   }
   bar.innerHTML = '';
   for (const t of DOC_TABS) {
     const b = document.createElement('div');
     b.className = 'doc-tab' + (t.id === docTab ? ' on' : '');
     b.textContent = t.label;
-    b.addEventListener('click', () => { docTab = t.id; renderDocs(); });
+    b.addEventListener('click', () => {
+      docTab = t.id;
+      history.pushState(null, '', '#docs/' + t.id);
+      renderDocs();
+    });
     bar.appendChild(b);
   }
   body.innerHTML = (DOC_TABS.find(t => t.id === docTab) || DOC_TABS[0]).render();
+  if (docTab === 'motivations') wireDocMotivations();
+  if (docTab === 'datalayer') fillDataLayerCounts();
 }
 
 function fig(title, svg) { return `<div class="doc-fig"><h3>${title}</h3>${svg}</div>`; }
@@ -3003,7 +3194,197 @@ function renderDocMotivations() {
     ${svgText(680, 286, 'No separate searches per network.', T_SUB)}
   </svg>`;
   const note = `<div class="doc-note">Three founding motivations, each mapped to the decision it drives: the hardware stack, the search algorithm, and the roster-first architecture.</div>`;
-  return fig('Why this project — the three motivations', svg) + note;
+
+  // ---- Background & Motivation, integrated inline (2026-12-26) ----------
+  // One page, like the other inline tabs (Hardware, Data Layer, Scoring):
+  // the QES-vs-app story renders here as native SVG + wired controls, not
+  // as an embedded asset. Helpers reuse svgText/svgCard/svgArrow above.
+  const EYE_T = 'font-size:11px;font-weight:700;fill:#0e7a6f;letter-spacing:0.08em';
+  const EYE_A = 'font-size:11px;font-weight:700;fill:#b45309;letter-spacing:0.08em';
+  const BT = 'font-size:13.5px;font-weight:700;fill:#0b5d54';
+  const BB = 'font-size:12px;fill:#31423f';
+  const BS = 'font-size:11.5px;fill:#5c6b6a';
+  const BL = 'font-size:11.5px;font-weight:600;fill:#0e7a6f';
+  const BW = 'font-size:13.5px;font-weight:700;fill:#ffffff';
+  const BW12 = 'font-size:12px;font-weight:700;fill:#ffffff';
+  const bBox = (x, y, w, h, fill, stroke) =>
+    `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="10" fill="${fill}" stroke="${stroke || '#dfe7e5'}" stroke-width="1.5"/>`;
+  const bmH2 = (n, t) => `<h2 class="bm-h2"><span class="num">${n}</span> ${t}</h2>`;
+
+  // 01 · The shared stock QES does not have.
+  let s1 = bmH2('01', 'The shared stock QES does not have');
+  let g1 = svgText(24, 32, 'QES — THE NETWORK IS THE WORLD', EYE_A)
+         + svgText(500, 32, 'THIS APP — THE ROSTER IS THE STOCK', EYE_T);
+  for (let i = 1; i <= 5; i++) {
+    const y = 52 + (i - 1) * 46;
+    g1 += bBox(24, y, 220, 38, '#ffffff', '#e3b27a')
+        + svgText(38, y + 24, `Network ${i} — score it alone`, BB)
+        + svgText(264, y + 24, 'Health System X', 'font-size:12px;font-weight:600;fill:#b45309');
+  }
+  g1 += svgText(24, 312, 'Same entity, five decisions. Cost is paid five times in the head — never once in the model.', BS)
+      + bBox(500, 52, 200, 52, '#31423f', '#31423f')
+      + svgText(516, 74, 'Healthcare Universe', BW12)
+      + svgText(516, 92, '264,731 entities · CMS NPD', 'font-size:11.5px;fill:#a9bcb8')
+      + svgArrow(600, 104, 600, 128)
+      + bBox(500, 132, 200, 62, '#0e7a6f', '#0e7a6f')
+      + svgText(516, 160, 'ROSTER — master stock', BW)
+      + svgText(516, 180, 'contracted (entity, LoB) pairs', 'font-size:11.5px;fill:#d7f0ec')
+      + bBox(500, 218, 136, 38, '#ffffff') + svgText(514, 242, 'Network A', BB)
+      + bBox(648, 218, 136, 38, '#ffffff') + svgText(662, 242, 'Network B', BB)
+      + bBox(796, 218, 136, 38, '#ffffff') + svgText(810, 242, 'Network C', BB)
+      + svgArrow(560, 194, 568, 214) + svgArrow(600, 194, 716, 214) + svgArrow(640, 194, 864, 214)
+      + bBox(500, 282, 432, 38, '#ffffff')
+      + svgText(516, 306, 'Collective objective = weighted average − contract costs', 'font-size:12px;font-weight:700;fill:#0b5d54');
+  s1 += `<div class="doc-fig"><h3>One entity, five decisions — or one contract, many networks</h3>
+    <svg viewBox="0 0 960 340" role="img" aria-label="QES isolated networks versus the roster stock">${SVG_DEFS}${g1}</svg>
+    <p class="bm-p">The roster is the payer-level master set of contracted <b>(entity, LoB)</b> pairs. A network draws from that stock.
+    Per-network scores remain. They act as evidence, not as the goal.</p></div>`;
+
+  // 02 · Try the collective objective (wired by wireDocMotivations()).
+  const s2 = bmH2('02', 'Try the collective objective')
+    + `<div class="doc-fig"><h3>One contract, three networks — cost it once</h3>
+    <div class="bm-tiles">
+      <div class="bm-tile"><span class="bm-k">Try it</span><h4>Contract, then extend</h4>
+        <p style="margin-bottom:10px">Fresh contract costs <b>1.0</b> — once, not per network. An extension into a second LoB costs <b>0.5</b>.</p>
+        <button class="bm-act" id="bm-contractBtn">Contract Health System X · commercial</button>
+        <button class="bm-act" id="bm-extendBtn" disabled style="margin-top:8px">Extend X · + Medicaid (0.5)</button>
+        <button class="bm-act ghost" id="bm-resetBtn" style="margin-top:8px">Reset</button>
+        <p class="bm-caption" id="bm-contractOut" style="margin-top:10px">No contract yet. Networks A, B, C sit at their starting scores.</p></div>
+      <div class="bm-tile"><span class="bm-k">Network scores</span><h4>Shared value becomes visible</h4>
+        <p style="margin:10px 0">A: <span class="bm-big" id="bm-sA">52</span> &nbsp; B: <span class="bm-big" id="bm-sB">47</span> &nbsp; C: <span class="bm-big" id="bm-sC">61</span></p>
+        <p class="bm-caption">In QES, each page improves — or not — on its own. Here one move lifts the suite. Without costs, more is always better and a narrow network can never win. Costs make narrow a decision.</p></div>
+      <div class="bm-tile"><span class="bm-k">Cost ledger</span><h4>Cost lives at the contract layer</h4>
+        <p style="margin:10px 0">Total cost: <span class="bm-big" id="bm-costTotal">0.0</span></p>
+        <p class="bm-caption" id="bm-costLog">Membership itself is free. The cost attaches to the contract, where it belongs.</p></div>
+    </div></div>`;
+
+  // 03 · Two mornings, one loop (same four boxes in both toggle states).
+  const loopBox = (x, title, sub, fill, stroke, tStyle, sStyle) =>
+    bBox(x, 64, 212, 64, fill, stroke) + svgText(x + 16, 92, title, tStyle) + svgText(x + 16, 112, sub, sStyle);
+  const gApp = loopBox(24, 'Universe', '264,731 entities', '#ffffff', '#dfe7e5', BT, BS)
+    + loopBox(256, 'ROSTER (stock)', '(entity, LoB) contracts', '#0e7a6f', '#0e7a6f', BW, 'font-size:11.5px;fill:#d7f0ec')
+    + loopBox(488, 'Optimizer proposes', 'ordered plan · steepest ascent', '#ffffff', '#dfe7e5', BT, BS)
+    + loopBox(720, 'Human applies', 'one transaction', '#31423f', '#31423f', BW, 'font-size:11.5px;fill:#a9bcb8')
+    + svgArrow(236, 96, 252, 96) + svgArrow(468, 96, 484, 96) + svgArrow(700, 96, 716, 96)
+    + `<path d="M826,128 C826,196 362,196 362,130" fill="none" stroke="#0e7a6f" stroke-width="1.5" stroke-dasharray="5 4" marker-end="url(#docArrow)"/>`
+    + svgText(362, 216, 'SQLite is the only truth → rescore → next decision', BL)
+    + bBox(24, 238, 908, 36, '#fff7ed', '#e3b27a')
+    + svgText(40, 260, 'Real-world delay the app does not model yet: contracting takes months.', 'font-size:12px;fill:#b45309');
+  const gQes = loopBox(24, 'Open Network 1', 'Tweak its score', '#ffffff', '#e3b27a', 'font-size:13.5px;font-weight:700;fill:#b45309', BS)
+    + loopBox(256, 'Open Network 2', 'Start again', '#ffffff', '#e3b27a', 'font-size:13.5px;font-weight:700;fill:#b45309', BS)
+    + loopBox(488, 'Open Network 3', 'Start again', '#ffffff', '#e3b27a', 'font-size:13.5px;font-weight:700;fill:#b45309', BS)
+    + loopBox(720, '… Network N', 'No shared stock. No “what next?”', '#ffffff', '#e3b27a', 'font-size:13.5px;font-weight:700;fill:#b45309', BS)
+    + svgText(24, 172, 'Question answered: “How does this network look?”', 'font-size:13.5px;font-weight:700;fill:#b45309')
+    + svgText(24, 200, 'Shared value stays invisible. A contract that unlocks two networks looks mediocre in either one alone.', BS);
+  const s3 = bmH2('03', 'Two mornings, one loop')
+    + `<div class="doc-fig"><h3>Toggle the paradigm — same four steps, two worlds</h3>
+    <div class="bm-toggle">
+      <button id="bm-btnQ">QES morning</button><button id="bm-btnA" class="on">App morning</button>
+    </div>
+    <svg id="bm-svgApp" viewBox="0 0 960 290" role="img" aria-label="App decision loop">${SVG_DEFS}${gApp}</svg>
+    <svg id="bm-svgQes" class="hidden" viewBox="0 0 960 290" role="img" aria-label="QES isolated loop">${SVG_DEFS}${gQes}</svg>
+    <p class="bm-p">The Scoring Engine answers “how good is this?” The Optimization Engine answers “what move improves the suite, in what order?”
+    A run creates a proposal. Apply writes state. The sole writer is Apply.</p></div>`;
+
+  // 04 · Reach, not filing. Geometry is guarded by
+  // test_background_motivation_reach_geometry: every reach ball (r=115)
+  // contains a member dot and crosses the Wayne rect (360,70)-(600,270).
+  const reachBall = (cx, cy) => `<circle data-role="reach-ball" cx="${cx}" cy="${cy}" r="115" fill="none" stroke="#b45309" stroke-width="1.5" stroke-dasharray="5 4"/>`;
+  const outProv = (cx, cy) => `<circle data-role="provider-outside" cx="${cx}" cy="${cy}" r="9" fill="#b45309" stroke="#ffffff" stroke-width="2"/>`;
+  const inProv = (cx, cy) => `<circle data-role="provider-inside" cx="${cx}" cy="${cy}" r="9" fill="#0e7a6f" stroke="#ffffff" stroke-width="2"/>`;
+  const member = (cx, cy) => `<circle data-role="member" cx="${cx}" cy="${cy}" r="5" fill="#0b5d54"/>`;
+  const gReach = bBox(360, 70, 240, 200, '#eef5f4', '#0e7a6f')
+    + svgText(376, 94, 'WAYNE — MEMBERS INSIDE', EYE_T)
+    + `<g id="bm-reachGroup" opacity="0.15">`
+    + reachBall(280, 120) + reachBall(680, 120) + reachBall(285, 230) + reachBall(675, 230)
+    + outProv(280, 120) + outProv(680, 120) + outProv(285, 230) + outProv(675, 230) + `</g>`
+    + inProv(440, 140) + inProv(520, 190)
+    + member(390, 130) + member(570, 130) + member(480, 160) + member(530, 200)
+    + member(450, 220) + member(395, 230) + member(565, 230)
+    + svgText(24, 362, 'Large dot = provider · small dot = member · dashed circle = reach ball (same radius, illustrative). Each ball contains at least one member dot.', BS);
+  const s4 = bmH2('04', 'Reach, not filing')
+    + `<div class="doc-fig"><h3>Wayne members — who actually covers them?</h3>
+    <div class="bm-toggle">
+      <button id="bm-btnCounty" class="on">County-filed view</button><button id="bm-btnReach">Reach view</button>
+    </div>
+    <svg viewBox="0 0 960 380" role="img" aria-label="County filing versus provider reach">${gReach}</svg>
+    <p class="bm-readout">Covering entities for Wayne members: <span class="bm-big" id="bm-reachCount">179</span>
+    <span class="bm-caption" id="bm-reachLabel">filed in Wayne. The county-filed view stops here — and misses 56 entities.</span></p>
+    <p class="bm-p">Operational truth is geometry, not filing. On real data, 56 of the 235 entities that cover Wayne members do so only through
+    providers filed in other counties. A county-filed view cannot see 24% of the coverage.</p></div>`;
+
+  // 05 · What the model does not claim yet.
+  const s5 = bmH2('05', 'What the model does not claim yet')
+    + `<div class="doc-fig"><h3>Honest limits — stated, not hidden</h3>
+    <div class="bm-grid">
+      <div class="bm-card"><h4>Placeholder costs</h4><p>Fresh and extension costs (0.01 / 0.005) are placeholders. No calibration exists yet. Real contracting will supply the numbers.</p></div>
+      <div class="bm-card"><h4>LoB truth</h4><p>LoBs are a construct in this model. CMS does not publish the payer-network half. Treat LoB labels as decisions, not facts.</p></div>
+      <div class="bm-card"><h4>Contractability</h4><p>The universe assumes any of 264,731 entities can sign. Real providers have capacity, rates, exclusivity, and willingness.</p></div>
+      <div class="bm-card"><h4>Averages hide failure</h4><p>A suite average can rise while one network gets worse. Floors and a Pareto view guard that. One scalar does not.</p></div>
+    </div>
+    <div class="bm-note">Today this is a total optimizer for <b>access and adequacy</b> — not yet for payer operations as a whole.
+    QES asks, “How does this network look?” This app asks, “What should the payer do next, given everything it already has,
+    what everything else shares, and what each move actually costs?”</div></div>`;
+
+  return fig('Why this project — the three motivations', svg) + note + s1 + s2 + s3 + s4 + s5;
+}
+
+// Wire the Motivations page's interactive demos after renderDocs() swaps
+// body.innerHTML. House style: addEventListener, no inline handlers. State
+// lives in this closure, so revisiting the tab resets the demos.
+function wireDocMotivations() {
+  const $ = (id) => document.getElementById(id);
+  if (!$('bm-contractBtn')) return;
+  let contracted = false, extended = false;
+  const setScores = (a, b, c) => { $('bm-sA').textContent = a; $('bm-sB').textContent = b; $('bm-sC').textContent = c; };
+  const resetDemo = () => {
+    contracted = false; extended = false; setScores(52, 47, 61);
+    $('bm-costTotal').textContent = '0.0';
+    $('bm-costLog').textContent = 'Membership itself is free. The cost attaches to the contract, where it belongs.';
+    $('bm-contractOut').textContent = 'No contract yet. Networks A, B, C sit at their starting scores.';
+    $('bm-contractBtn').disabled = false;
+    $('bm-contractBtn').textContent = 'Contract Health System X · commercial';
+    $('bm-extendBtn').disabled = true;
+    $('bm-extendBtn').textContent = 'Extend X · + Medicaid (0.5)';
+  };
+  $('bm-contractBtn').addEventListener('click', () => {
+    if (contracted) return; contracted = true; setScores(78, 74, 83);
+    $('bm-costTotal').textContent = '1.0';
+    $('bm-costLog').textContent = 'Fresh contract: 1.0, paid once. Three networks improved on one payment.';
+    $('bm-contractOut').innerHTML = '<b>One contract, one cost (1.0).</b> Three networks improved. Five separate pages would never show this.';
+    $('bm-contractBtn').disabled = true;
+    $('bm-contractBtn').textContent = 'Contracted — Health System X · commercial';
+    $('bm-extendBtn').disabled = false;
+  });
+  $('bm-extendBtn').addEventListener('click', () => {
+    if (!contracted || extended) return; extended = true; setScores(79, 76, 85);
+    $('bm-costTotal').textContent = '1.5';
+    $('bm-costLog').textContent = 'Extension to Medicaid: +0.5. Total 1.5 — not 2.0. Extending an entity beats signing a fresh one.';
+    $('bm-contractOut').innerHTML = '<b>Extension, not a new contract.</b> The same entity now serves a second LoB at half price.';
+    $('bm-extendBtn').disabled = true;
+    $('bm-extendBtn').textContent = 'Extended — Health System X · + Medicaid';
+  });
+  $('bm-resetBtn').addEventListener('click', resetDemo);
+  const setMode = (m) => {
+    $('bm-svgApp').classList.toggle('hidden', m !== 'app');
+    $('bm-svgQes').classList.toggle('hidden', m !== 'qes');
+    $('bm-btnA').classList.toggle('on', m === 'app');
+    $('bm-btnQ').classList.toggle('on', m === 'qes');
+  };
+  $('bm-btnA').addEventListener('click', () => setMode('app'));
+  $('bm-btnQ').addEventListener('click', () => setMode('qes'));
+  const setReach = (m) => {
+    const reach = m === 'reach';
+    $('bm-reachGroup').setAttribute('opacity', reach ? '1' : '0.15');
+    $('bm-reachCount').textContent = reach ? '235' : '179';
+    $('bm-reachLabel').textContent = reach
+      ? 'entities cover Wayne members by reach. The 56 amber providers outside the county now count — because their reach balls contain members.'
+      : 'filed in Wayne. The county-filed view stops here — and misses 56 entities.';
+    $('bm-btnReach').classList.toggle('on', reach);
+    $('bm-btnCounty').classList.toggle('on', !reach);
+  };
+  $('bm-btnReach').addEventListener('click', () => setReach('reach'));
+  $('bm-btnCounty').addEventListener('click', () => setReach('county'));
 }
 
 function renderDocScoring() {
@@ -3460,7 +3841,7 @@ function renderDocHardware() {
     ${rule(290, 546, 206)}
     ${svgText(290, 228, 'web app (stdlib http server)', T_BODY)}
     ${svgText(290, 246, 'native C++ engine via ctypes', T_BODY)}
-    ${svgText(290, 264, 'roster_real.db · SQLite · 243 MB', T_BODY)}
+    ${svgText(290, 264, 'roster_real.db · SQLite · 285 MB', T_BODY)}
     ${rule(290, 546, 278)}
     ${svgText(290, 300, 'build → load → score → search', T_LBL)}
     ${svgText(290, 320, 'measured 2026-12-08 · SE-Michigan:', T_SUB)}
@@ -3470,9 +3851,9 @@ function renderDocHardware() {
     ${svgText(678, 66, 'Windows · Ryzen 7 9800X3D', T_TITLE)}
     ${svgText(678, 88, 'RTX 5090 32 GB · 64 GB DDR5-6000', T_BODY)}
     ${rule(678, 914, 102)}
-    ${svgText(678, 124, 'Engine — Strata 0.2.29 · Control 0.1.77', T_BODY)}
-    ${svgText(678, 142, 'Model — qwen4-35b-a3b-gsq-rco-iq3_s · IQ3_S', T_BODY)}
-    ${svgText(678, 160, '256K ctx · int8 KV · dflash2 · vision', T_SUB)}
+    ${svgText(678, 124, 'Engine — Strata 0.1.94 · Control 0.1.96', T_BODY)}
+    ${svgText(678, 142, 'Model — glimmer-ud-q5_k_xl · UD-Q5_K_XL', T_BODY)}
+    ${svgText(678, 160, '262144 ctx · fp16 KV · dflash draft · vision GPU', T_SUB)}
     ${svgText(678, 178, 'model resident in VRAM', T_SUB)}
     ${cardS(660, 240, 272, 166)}
     ${svgText(678, 264, 'GPU R&D TARGET', T_EYE)}
@@ -3488,41 +3869,57 @@ function renderDocHardware() {
     ${svgText(580, 78, 'model API', T_LBL)}
     <path d="M470,352 C545,392 600,388 660,368" fill="none" stroke="#0e7a6f" stroke-width="1.5" stroke-dasharray="5 4" marker-end="url(#docArrow)"/>
     ${svgText(470, 410, 'git + ssh → builds', T_LBL)}
-    ${svgText(24, 424, 'as of 2026-12-08 · roster_real.db built 2026-11-30 · fingerprint 970c6aa1…', T_SUB)}
+    ${svgText(24, 424, 'as of 2026-12-27 · engine timings measured 2026-12-08 · roster_real.db built 2026-11-30 · fingerprint 970c6aa1…', T_SUB)}
   </svg>`;
   const note = `<div class="doc-note">The optimizer itself is CPU bitset scoring (native C++ via ctypes) — the two Windows boxes are the R&amp;D track for the next engine generation, not a runtime dependency of this app.</div>`;
   return fig('System topology — where everything runs', svg) + note;
 }
 
+// Live row counts for the Data Layer tab, filled in from /api/table_counts
+// after render (the counts are read from SQLite, never hardcoded).
+function fillDataLayerCounts() {
+  fetch('/api/table_counts').then(r => r.json()).then(d => {
+    if (!d || !d.counts) return;
+    document.querySelectorAll('[data-table-count]').forEach(el => {
+      const n = d.counts[el.getAttribute('data-table-count')];
+      if (typeof n === 'number') el.textContent = n.toLocaleString();
+    });
+    const v = document.getElementById('doc-schema-version');
+    if (v && d.schema_version) v.textContent = 'schema v' + d.schema_version;
+  }).catch(() => {});
+}
+
 function renderDocDataLayer() {
   // Purpose: where the data lives and what each table is. One table, three groups.
+  // Row counts are placeholders filled by fillDataLayerCounts().
   const groups = [
     ['The universe — reference data, read-only', [
-      ['entities', 'Every organization and solo practice in the country. This is what you contract.', '264,731'],
-      ['providers', 'Work locations under an entity, each with a specialty and coordinates. The searchable universe.', '837,621'],
-      ['members', 'People in the sample population, with county and home location.', '2,166,060'],
-      ['cells', 'Member county × specialty. The unit every score averages over, and where the build radius lives.', '25,136'],
-      ['counties', 'County metadata, including county type (urban / suburban / rural). Drives the county-type radius rule.', '—'],
-      ['weights', 'Default metric weights, metric → value.', '—'],
+      ['entities', 'Every organization and solo practice in the country. This is what you contract.'],
+      ['providers', 'Work locations under an entity, each with a specialty and coordinates. The searchable universe.'],
+      ['members', 'People in the sample population, with county and home location.'],
+      ['cells', 'Member county × specialty. The unit every score averages over, and where the build radius lives.'],
+      ['counties', 'County metadata, including county type (urban / suburban / rural). Drives the county-type radius rule.'],
+      ['weights', 'Default metric weights, metric → value.'],
     ]],
     ['Your contracts — the data you edit', [
-      ['roster', 'The payer master set of contracted entities. A network can only seat entities that are on it.', '—'],
-      ['networks', 'Saved network definitions: geography, lines of business, weights, and the radius rule.', '—'],
-      ['network_entities', 'Which roster entities sit in which network.', '—'],
+      ['roster', 'The payer master set of contracted entities. A network can only seat entities that are on it.'],
+      ['networks', 'Saved network definitions: geography, lines of business, weights, and the radius rule.'],
+      ['network_entities', 'Which roster entities sit in which network.'],
     ]],
     ['Derived results — the app writes these', [
-      ['network_scores', 'One score row per network: adequacy, access, weighted, plus the detail JSON behind the report.', '—'],
-      ['network_entity_service', 'Members served per entity, computed inside the rescore.', '—'],
-      ['runs', 'Optimizer run history.', '—'],
-      ['build_info', 'Database fingerprint and schema version.', '—'],
+      ['network_scores', 'One score row per network: adequacy, access, weighted, plus the detail JSON behind the report.'],
+      ['network_entity_service', 'Members served per entity, computed inside the rescore.'],
+      ['runs', 'Optimizer run history.'],
+      ['build_info', 'Database fingerprint and schema version.'],
+      ['proposals', 'Durable optimizer plans — finished suite / per-network proposals with an inputs fingerprint, so a reload or restart re-attaches and a stale plan is refused on apply.'],
     ]],
   ];
   const body = groups.map(([label, rows]) =>
     `<tr><td colspan="3" style="padding-top:14px;color:#0b5d54;font-weight:700;font-size:11px;` +
     `text-transform:uppercase;letter-spacing:0.06em;border-bottom:1px solid #e8e0cd;">${label}</td></tr>` +
-    rows.map(([t, what, n]) =>
+    rows.map(([t, what]) =>
       `<tr><td style="font-family:ui-monospace,Menlo,monospace;color:#0b5d54;white-space:nowrap;">${t}</td>` +
-      `<td>${what}</td><td style="white-space:nowrap;color:#999;">${n}</td></tr>`).join('')).join('');
+      `<td>${what}</td><td style="white-space:nowrap;color:#31423f;" data-table-count="${t}">…</td></tr>`).join('')).join('');
   const table = `<table class="payer-table"><thead><tr><th>Table</th><th>What it holds</th><th>Rows</th></tr></thead>` +
     `<tbody>${body}</tbody></table>`;
   // Where the universe comes from: two public sources, pinned at build time.
@@ -3554,7 +3951,7 @@ function renderDocDataLayer() {
     `<div class="doc-note">Two public sources, pinned at build time; every table ` +
     `downstream is derived from them. The source set's fingerprint is recorded in build_info.</div>` +
     srcTable +
-    `<div class="doc-note">Everything lives in a single SQLite file, <b>data/roster_real.db</b> (schema v10). ` +
+    `<div class="doc-note">Everything lives in a single SQLite file, <b>data/roster_real.db</b> (<span id="doc-schema-version">schema v11</span>). ` +
     `The app reads and writes it with plain SQL — no database server, no ORM. The universe tables come from ` +
     `pinned public sources and never change; the contract tables are what you edit; the derived tables are ` +
     `written by the app and rebuilt on every rescore. Engine caches under engine/cache/ are derived files, ` +
@@ -3635,8 +4032,10 @@ function renderPayerRoster() {
       [(rollup.providers || 0).toLocaleString(), 'providers contracted'],
       [inNet, 'of them inside a network'],
       [(nets.members || 0).toLocaleString(), 'members in network geographies'],
-      [`${(rollup.networks || {}).counties || 0} <small>${((rollup.networks || {}).states || []).join(', ')}</small>`,
-       'counties · states in scope'],
+      [(nets.counties || 0).toLocaleString(), 'counties in scope'],
+      [(nets.states || []).length.toLocaleString()
+        + (nets.states && nets.states.length ? ` <small>${nets.states.join(', ').toUpperCase()}</small>` : ''),
+       'states in scope'],
     ];
     strip.innerHTML = cells.map(([v, k]) =>
       `<div class="s"><div class="v">${v}</div><div class="k">${esc(k)}</div></div>`).join('');
@@ -3826,7 +4225,10 @@ function renderUniverse() {
   if (strip) {
     const off = state.universe_offset || 0;
     const cells = [
-      [(rollup.entities || 0).toLocaleString(), 'entities available nationwide'],
+      [(rollup.entities || 0).toLocaleString()
+        + (rollup.entities_total && rollup.entities_total !== rollup.entities
+          ? ` <small>of ${rollup.entities_total.toLocaleString()} registered</small>` : ''),
+       'entities with provider records nationwide'],
       [(rollup.providers || 0).toLocaleString(), 'provider records nationwide'],
       [`<span class="cnt" title="${esc((rollup.specialties || []).join(' · '))}">${(rollup.specialties || []).length}</span>`, 'specialties in the data'],
       [total ? `${(off + 1).toLocaleString()}–${(off + rows.length).toLocaleString()}` : '—',
@@ -4038,12 +4440,16 @@ function renderNetworks() {
     else {
       const states = [...new Set(nets.flatMap(x => (x.states && x.states.length) ? x.states : [x.state]))].sort();
       const scored = nets.filter(x => x.score).length;
+      // Unscored splits two ways: has members but never scored, vs. no
+      // membership yet — "waiting for entities" only fits the second.
+      const unscoredWithMembers = nets.filter(x => !x.score && (x.entity_count || 0) > 0).length;
+      const emptyNets = nets.filter(x => !x.score && !(x.entity_count || 0)).length;
       const specs = [...new Set(nets.flatMap(x => x.specialties || []))].sort();
       const anyOpenSpec = nets.some(x => !(x.specialties && x.specialties.length));
       const reach = nets.reduce((t, x) => t + Number((x.overlap || {}).providers_here || 0), 0);
       const cells = [
         [nets.length, 'networks defined'],
-        [scored, `scored · ${nets.length - scored} waiting for entities`],
+        [scored, `scored${unscoredWithMembers ? ` · ${unscoredWithMembers} with members, unscored` : ''}${emptyNets ? ` · ${emptyNets} with no membership yet` : ''}`],
         [`<span class="cnt" title="${esc(states.join(' · '))}">${states.length}</span>`, 'states in the suite'],
         [anyOpenSpec ? 'all' : `<span class="cnt" title="${esc(specs.join(' · '))}">${specs.length}</span>`,
          'specialties across the suite'],
@@ -4051,7 +4457,7 @@ function renderNetworks() {
       ];
       summary.innerHTML = `<div class="strip">` + cells.map(([v, k]) =>
         `<div class="s"><div class="v">${v}</div><div class="k">${esc(k)}</div></div>`).join('') +
-        `</div><p class="hint">Each card below is the whole definition — geography, specialties, LOBs, the radius rule in force, the objective, and the score stored for it.</p>`;
+        `</div><p class="hint">Each card below is the whole definition — geography, specialties, LOBs, the radius rule in force, the objective, and the score stored for it. An amber left border means the card has no stored score yet.</p>`;
     }
   }
   paintStatus(state.log);
@@ -4296,8 +4702,12 @@ function renderNetChips() {
 
 function renderNetPills(elId, key, vocab) {
   const el = document.getElementById(elId);
+  // Specialties are stored snake_case; show them as display names.
+  const display = v => key === 'specialties'
+    ? v.split('_').map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' ')
+    : v;
   el.innerHTML = vocab.map(v =>
-    `<button class="lob-pill${netEdit[key].includes(v) ? ' on' : ''}" data-v="${esc(v)}" style="margin:0 4px 3px 0">${esc(v)}</button>`).join('');
+    `<button class="lob-pill${netEdit[key].includes(v) ? ' on' : ''}" data-v="${esc(v)}" title="${esc(v)}" style="margin:0 4px 3px 0">${esc(display(v))}</button>`).join('');
   el.querySelectorAll('button').forEach(b => b.addEventListener('click', () => {
     const v = b.dataset.v;
     netEdit[key] = netEdit[key].includes(v) ? netEdit[key].filter(x => x !== v) : [...netEdit[key], v];
@@ -4436,12 +4846,22 @@ function suiteMoveTable(moves) {
     || '<span class="lob-badge no-lob">none</span>';
   return '<table class="payer-table compact" style="font-size:12.5px"><thead><tr>'
     + '<th>#</th><th>Entity</th><th>Action</th><th>LoB</th><th class="num">Score gain</th><th class="num">Cost</th><th class="num">Net gain</th></tr></thead><tbody>'
-    + moves.map((m, i) => `<tr><td>${i + 1}</td><td><b>${esc(m.entity)}</b></td>`
+    + moves.map((m, i) => `<tr><td>${i + 1}</td><td><b>${planNameHtml(m.entity)}</b></td>`
       + `<td>${m.action === 'extend' ? '<span class="lob-badge">extend</span>' : '<span class="lob-badge">contract</span>'}</td>`
       + `<td>${m.lob ? badges([m.lob]) : '<span class="muted">any</span>'}</td>`
       + `<td class="num">+${Number(m.score_delta).toFixed(2)}</td><td class="num">-${Number(m.cost).toFixed(2)}</td>`
       + `<td class="num"><b>+${Number(m.gain).toFixed(2)}</b></td></tr>`).join('')
     + '</tbody></table>';
+}
+
+// The finished record's freshness lives on the progress envelope
+// (stale / proposal_id), not inside `result` — fold it in before rendering
+// so Apply disables and the stale banner shows on live and re-attached runs.
+function suitePlanFrom(rec) {
+  const plan = rec.result || rec;
+  if (rec.stale !== undefined) plan.stale = rec.stale;
+  if (rec.proposal_id !== undefined && plan.proposal_id === undefined) plan.proposal_id = rec.proposal_id;
+  return plan;
 }
 
 function renderSuitePlan(data) {
@@ -4474,7 +4894,7 @@ function renderSuitePlan(data) {
     : '';
   const pills = id => {
     const f = (data.final_membership || {})[id] || (nets[id] ? nets[id].final : []) || [];
-    return f.map(n => `<span class="lob-badge">${esc(n)}</span>`).join(' ') || '<span class="muted">empty</span>';
+    return f.map(n => `<span class="lob-badge" title="${esc(n)}">${esc(planName(n))}</span>`).join(' ') || '<span class="muted">empty</span>';
   };
   const finalHtml = Object.entries(nets).map(([id, n]) =>
     `<div style="margin-bottom:8px"><div class="muted" style="font-size:11.5px;margin-bottom:3px">${esc(n.name)}</div><div>${pills(id)}</div></div>`).join('');
@@ -4494,11 +4914,16 @@ function renderSuitePlan(data) {
     <p style="margin-top:18px">
       <span class="muted">objective ${Number(data.objective_before).toFixed(2)} → <b>${Number(data.objective_after).toFixed(2)}</b></span>
       <button id="suite-apply" class="btn" style="margin-left:12px" ${(moves.length && !data.stale) ? '' : 'disabled'}>Apply plan</button>
-      ${data.stale ? '<span class="muted" style="margin-left:10px">stale — inputs changed since this plan was searched; re-run to refresh</span>' : ''}
+      ${data.stale ? '<span class="stale-warn" style="margin-left:10px">stale — inputs changed since this plan was searched; re-run to refresh</span>' : ''}
     </p>`;
-  if (st) st.textContent = data.continued_from
-    ? `continuation of ${data.continued_from} — searched in ${data.elapsed}s`
-    : `searched in ${data.elapsed}s`;
+  if (st) {
+    st.textContent = data.stale
+      ? `stale — inputs changed since this plan was searched (searched in ${data.elapsed}s); re-run to refresh`
+      : (data.continued_from
+        ? `continuation of ${data.continued_from} — searched in ${data.elapsed}s`
+        : `searched in ${data.elapsed}s`);
+    st.className = data.stale ? 'stale-warn' : 'muted';
+  }
   const applyBtn = document.getElementById('suite-apply');
   if (applyBtn) applyBtn.addEventListener('click', applySuite);
   updateContinueBtn();
@@ -4598,7 +5023,7 @@ function watchSuiteRun(runId, baseMoves) {
       return;
     }
     if (rec.finished) {
-      renderSuitePlan(rec.error ? { error: rec.error } : (rec.result || rec));
+      renderSuitePlan(rec.error ? { error: rec.error } : suitePlanFrom(rec));
       finishSuiteRun();
       return;
     }
@@ -4616,6 +5041,7 @@ function suiteRounds() {
 async function runSuite() {
   await startSuiteRun({
     contract_cost: Number(document.getElementById('suite-cost').value || 0.01),
+    extend_cost: Number(document.getElementById('suite-extend-cost').value || 0.005),
     max_moves: suiteRounds(),
   }, null);
 }
@@ -4636,6 +5062,7 @@ async function continueSuite() {
   }, base);
   await startSuiteRun({
     contract_cost: Number(document.getElementById('suite-cost').value || 0.01),
+    extend_cost: Number(document.getElementById('suite-extend-cost').value || 0.005),
     continue_from: suitePlan.run_id, max_moves: n,
   }, base);
 }
@@ -4654,9 +5081,14 @@ async function attachLatestSuiteRun() {
   if (!rec || !rec.run_id) return;
   if (rec.finished) {
     if (rec.error) return;
-    renderSuitePlan(rec.result || rec);
+    renderSuitePlan(suitePlanFrom(rec));
     const st = document.getElementById('suite-status');
-    if (st) st.textContent = 'restored the last run — searched in ' + rec.elapsed + 's';
+    if (st) {
+      st.textContent = rec.stale
+        ? 'restored the last run — stale, inputs changed since it was searched; re-run to refresh'
+        : 'restored the last run — searched in ' + rec.elapsed + 's';
+      st.className = rec.stale ? 'stale-warn' : 'muted';
+    }
     return;
   }
   suiteRunning = true;
@@ -4732,11 +5164,11 @@ function renderOptPlan(data) {
     ? '<table class="payer-table compact" style="font-size:12.5px"><thead><tr>'
       + '<th>#</th><th>Move</th><th class="num">Δ weighted</th></tr></thead><tbody>'
       + moves.map((m, i) => m.action === 'add'
-          ? `<tr><td>${i + 1}</td><td><b>Add</b> ${esc(m.entity)}</td><td class="num">+${Number(m.delta).toFixed(2)}</td></tr>`
-          : `<tr><td>${i + 1}</td><td><b>Swap</b> out ${esc(m.out)} → in ${esc(m.in)}</td><td class="num">+${Number(m.delta).toFixed(2)}</td></tr>`).join('')
+          ? `<tr><td>${i + 1}</td><td><b>Add</b> ${planNameHtml(m.entity)}</td><td class="num">+${Number(m.delta).toFixed(2)}</td></tr>`
+          : `<tr><td>${i + 1}</td><td><b>Swap</b> out ${planNameHtml(m.out)} → in ${planNameHtml(m.in)}</td><td class="num">+${Number(m.delta).toFixed(2)}</td></tr>`).join('')
       + '</tbody></table>'
     : `<div class="muted" style="padding:8px 0">No improving move — the current membership is already optimal within the eligible set${data.enable_swaps ? ' (adds + swaps considered)' : ' (adds only)'}.</div>`;
-  const pills = ns => (ns || []).map(n => `<span class="lob-badge">${esc(n)}</span>`).join(' ') || '<span class="muted">empty</span>';
+  const pills = ns => (ns || []).map(n => `<span class="lob-badge" title="${esc(n)}">${esc(planName(n))}</span>`).join(' ') || '<span class="muted">empty</span>';
   const delta = Number(data.score_delta || 0);
   const reach = (data.out_of_reach || []);
   box.innerHTML = `
@@ -4752,11 +5184,11 @@ function renderOptPlan(data) {
     <div>${pills(data.start)}</div>
     <h3 style="font-size:13px; margin:18px 0 4px">Final membership</h3>
     <div>${pills(data.final)}</div>
-    ${reach.length ? `<p class="hint" style="margin-top:12px">${reach.length} eligible ${reach.length === 1 ? 'entity is' : 'entities are'} outside this network's reach — no provider within reach of a member cell: ${reach.map(esc).join(', ')}.</p>` : ''}
+    ${reach.length ? `<p class="hint" style="margin-top:12px">${reach.length} eligible ${reach.length === 1 ? 'entity is' : 'entities are'} outside this network's reach — no provider within reach of a member cell: ${reach.map(n => esc(planName(n))).join(', ')}.</p>` : ''}
     <p style="margin-top:18px">
       <span class="muted">weighted ${pct(data.score_before)} → <b>${pct(data.score_after)}</b></span>
       <button id="optnet-apply" class="btn" style="margin-left:12px" ${(moves.length && !data.stale) ? '' : 'disabled'}>Apply plan</button>
-      ${data.stale ? '<span class="muted" style="margin-left:10px">stale — inputs changed since this plan was searched; re-run to refresh</span>' : ''}
+      ${data.stale ? '<span class="stale-warn" style="margin-left:10px">stale — inputs changed since this plan was searched; re-run to refresh</span>' : ''}
     </p>`;
   if (st) st.textContent = `searched in ${data.elapsed}s`;
   const applyBtn = document.getElementById('optnet-apply');
@@ -4819,9 +5251,12 @@ async function attachLatestOptNet() {
   if (!data || !data.network_id) return;
   renderOptPlan(data);
   const st = document.getElementById('optnet-status');
-  if (st) st.textContent = data.stale
-    ? 'restored the last plan — stale, re-run to refresh'
-    : 'restored the last plan — searched in ' + data.elapsed + 's';
+  if (st) {
+    st.textContent = data.stale
+      ? 'restored the last plan — stale, re-run to refresh'
+      : 'restored the last plan — searched in ' + data.elapsed + 's';
+    st.className = data.stale ? 'stale-warn' : 'muted';
+  }
 }
 
 document.getElementById('optnet-run').addEventListener('click', runOptNet);
@@ -4832,6 +5267,17 @@ fetchNetworks().then(attachLatestOptNet);
 </body>
 </html>
 """
+
+
+# Pre-encoded shell + its ETag, computed once at import: every page load used
+# to re-encode the 170 KB document and resend it whole (Cache-Control: no-store).
+# Now a repeat visit revalidates with If-None-Match and gets a 304.
+_HTML_BYTES = HTML.encode()
+_HTML_ETAG = '"' + hashlib.sha1(_HTML_BYTES).hexdigest()[:16] + '"'
+
+
+def _etag_for(data: bytes) -> str:
+    return '"' + hashlib.sha1(data).hexdigest()[:16] + '"'
 
 
 # The Optimization section returned with O2 (2026-12-16): per-network membership
@@ -4889,9 +5335,12 @@ class _State:
             if self.db_path is not None:
                 conn = sqlite3.connect(str(self.db_path))
                 try:
+                    # state/county are stored lowercase; plain GROUP BY rides the
+                    # (state, county) index in order. lower(state) forced a temp
+                    # B-tree over all 2.17M members (1.76 s vs 0.21 s).
                     for st, ct, n in conn.execute(
-                            "SELECT lower(state), county, COUNT(*) FROM members GROUP BY 1,2"):
-                        census[(str(st), str(ct).lower())] = int(n)
+                            "SELECT state, county, COUNT(*) FROM members GROUP BY 1,2"):
+                        census[(str(st).lower(), str(ct).lower())] = int(n)
                 finally:
                     conn.close()
             self._member_census = census
@@ -4947,6 +5396,7 @@ class _State:
                 conn = sqlite3.connect(str(self.db_path))
                 try:
                     entities = conn.execute("SELECT COUNT(DISTINCT entity_id) FROM providers").fetchone()[0]
+                    entities_total = conn.execute("SELECT COUNT(*) FROM entities").fetchone()[0]
                     providers = conn.execute("SELECT COUNT(*) FROM providers").fetchone()[0]
                     specialties = [r[0] for r in conn.execute(
                         "SELECT DISTINCT specialty FROM providers ORDER BY 1")]
@@ -4958,7 +5408,12 @@ class _State:
                 counties_by_state: dict = {}
                 for st, co in sc_rows:
                     counties_by_state.setdefault(str(st), []).append(str(co))
-                self._nat_rollup = {"entities": int(entities), "providers": int(providers),
+                self._nat_rollup = {"entities": int(entities),
+                                    # entities without any provider record are
+                                    # browsable in the count but never listed —
+                                    # the UI says so instead of hiding the gap.
+                                    "entities_total": int(entities_total),
+                                    "providers": int(providers),
                                     "specialties": specialties,
                                     "counties": [c for st in sorted(counties_by_state) for c in counties_by_state[st]],
                                     "states": sorted(counties_by_state),
@@ -5026,13 +5481,15 @@ class _State:
             where.append("lower(e.name) LIKE ?")
             params.append(f"%{q.lower()}%")
         if state:
-            where.append("lower(p.state) = ?")
+            # Stored lowercase and the param is lowercased below: plain equality
+            # uses idx_providers_state_county (lower() full-scanned providers).
+            where.append("p.state = ?")
             params.append(state.strip().lower())
         if specialty:
             where.append("p.specialty = ?")
             params.append(specialty)
         if county:
-            where.append("lower(p.county) = ?")
+            where.append("p.county = ?")
             params.append(county.strip().lower())
         w = " AND ".join(where)
         order = self.UNIVERSE_SORTS.get(str(sort), self.UNIVERSE_SORTS["providers"])
@@ -5041,13 +5498,13 @@ class _State:
         # matching ones (not the entity's national footprint).
         pcond, pparams = ["1=1"], []
         if state:
-            pcond.append("lower(state) = ?")
+            pcond.append("state = ?")
             pparams.append(state.strip().lower())
         if specialty:
             pcond.append("specialty = ?")
             pparams.append(specialty)
         if county:
-            pcond.append("lower(county) = ?")
+            pcond.append("county = ?")
             pparams.append(county.strip().lower())
         pw = " AND ".join(pcond)
 
@@ -5056,10 +5513,13 @@ class _State:
             total = conn.execute(
                 f"SELECT COUNT(DISTINCT e.id) FROM entities e "
                 f"JOIN providers p ON p.entity_id = e.id WHERE {w}", params).fetchone()[0]
+            # GROUP BY e.id only: name/lobs are functionally dependent on id,
+            # and grouping by all three forced a temp B-tree over every entity
+            # (head 1.07 s vs 0.18 s on the national DB).
             head = conn.execute(
                 f"SELECT e.id, e.name, e.lobs, COUNT(*) AS n FROM entities e "
                 f"JOIN providers p ON p.entity_id = e.id WHERE {w} "
-                f"GROUP BY e.id, e.name, e.lobs ORDER BY {order} LIMIT ? OFFSET ?",
+                f"GROUP BY e.id ORDER BY {order} LIMIT ? OFFSET ?",
                 (*params, limit, offset)).fetchall()
             details: dict = {}
             if head:
@@ -5140,14 +5600,17 @@ class _State:
     def state_json(self, log=""):
         payer_roster = []
         _lob_counts: dict[str, int] = {}
-        roster_ids = [int(float(r["entity_id"])) for _, r in self.payer_roster.iterrows()
+        # One roster-table read per response: the payer_roster property reloads
+        # from SQLite on every access, so bind it once here.
+        roster_frame = self.payer_roster
+        roster_ids = [int(float(r["entity_id"])) for _, r in roster_frame.iterrows()
                       if r.get("entity_id") is not None]
         net_counts = _roster_network_counts(self.db_path, roster_ids)
         net_ids = sorted({i["id"] for rec in net_counts.values() for i in rec["in_networks"]})
         # The rail's per-network numbers are unions across the network's entities,
         # computed here from the stored id sets — never sums of per-entity counts.
         net_servicing = _network_service_aggregates(self.db_path, net_ids)
-        for _, r in self.payer_roster.iterrows():
+        for _, r in roster_frame.iterrows():
             try:
                 rec = net_counts.get(int(float(r["entity_id"])), {})
             except (TypeError, ValueError, KeyError):
@@ -5224,23 +5687,44 @@ class OptimizerHandler(BaseHTTPRequestHandler):
     def lock(self) -> threading.Lock:
         return self.server.app_lock  # type: ignore[attr-defined,no-any-return]
 
-    def _send_json(self, status: int, payload: dict):
-        body = json.dumps(payload).encode()
+    def _send_bytes(self, status: int, body: bytes, content_type: str,
+                    cache_control: str = "no-store", etag: str | None = None):
+        """Send raw bytes, gzip-compressed when the client accepts it.
+
+        With an `etag`, a matching If-None-Match answers 304 with no body —
+        the app shell and docs assets are static, so repeat visits cost one
+        header round-trip instead of the full (170 KB) document. API JSON
+        stays no-store and etag-free.
+        """
+        if etag and self.headers.get("If-None-Match") == etag:
+            self.send_response(304)
+            self.send_header("ETag", etag)
+            self.send_header("Cache-Control", cache_control)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if (status == 200 and len(body) > 1024
+                and "gzip" in (self.headers.get("Accept-Encoding") or "")):
+            body = gzip.compress(body, compresslevel=6)
+            encoding = "gzip"
+        else:
+            encoding = None
         self.send_response(status)
-        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Type", content_type)
+        if encoding:
+            self.send_header("Content-Encoding", encoding)
+        if etag:
+            self.send_header("ETag", etag)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", cache_control)
         self.end_headers()
         self.wfile.write(body)
 
+    def _send_json(self, status: int, payload: dict):
+        self._send_bytes(status, json.dumps(payload).encode(), "application/json")
+
     def _send_html(self, status: int, html: str):
-        body = html.encode()
-        self.send_response(status)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        self.wfile.write(body)
+        self._send_bytes(status, html.encode(), "text/html; charset=utf-8")
 
     def _read_body(self) -> dict:
         length = int(self.headers.get("Content-Length", "0") or 0)
@@ -5283,7 +5767,8 @@ class OptimizerHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = urlparse(self.path).path.rstrip("/")
         if path == "" or path == "/":
-            self._send_html(200, HTML)
+            self._send_bytes(200, _HTML_BYTES, "text/html; charset=utf-8",
+                             cache_control="no-cache", etag=_HTML_ETAG)
             return
         if path == "/docs":
             # The standalone explainer was retired 2026-12-01: Documentation now
@@ -5299,7 +5784,8 @@ class OptimizerHandler(BaseHTTPRequestHandler):
                 self._send_json(404, {"error": "docs asset not installed",
                                       "path": "docs/assets/architecture_diagram.html"})
                 return
-            self._send_html(200, data.decode("utf-8"))
+            self._send_bytes(200, data, "text/html; charset=utf-8",
+                             cache_control="public, max-age=86400", etag=_etag_for(data))
             return
         if path == "/assets/engine-tour":
             data = engine_tour_html_bytes()
@@ -5307,7 +5793,8 @@ class OptimizerHandler(BaseHTTPRequestHandler):
                 self._send_json(404, {"error": "docs asset not installed",
                                       "path": "docs/learning/engine_tour.html"})
                 return
-            self._send_html(200, data.decode("utf-8"))
+            self._send_bytes(200, data, "text/html; charset=utf-8",
+                             cache_control="public, max-age=86400", etag=_etag_for(data))
             return
         if path == "/assets/parallel-sections":
             data = parallel_sections_html_bytes()
@@ -5315,7 +5802,8 @@ class OptimizerHandler(BaseHTTPRequestHandler):
                 self._send_json(404, {"error": "docs asset not installed",
                                       "path": "docs/learning/parallel_sections.html"})
                 return
-            self._send_html(200, data.decode("utf-8"))
+            self._send_bytes(200, data, "text/html; charset=utf-8",
+                             cache_control="public, max-age=86400", etag=_etag_for(data))
             return
         if path == "/assets/search-strategy":
             data = search_strategy_html_bytes()
@@ -5323,11 +5811,38 @@ class OptimizerHandler(BaseHTTPRequestHandler):
                 self._send_json(404, {"error": "docs asset not installed",
                                       "path": "docs/learning/search_strategy.html"})
                 return
-            self._send_html(200, data.decode("utf-8"))
+            self._send_bytes(200, data, "text/html; charset=utf-8",
+                             cache_control="public, max-age=86400", etag=_etag_for(data))
             return
         if path == "/api/state":
             with self.lock:
                 self._send_json(200, self.app_state.state_json())
+            return
+        if path == "/api/table_counts":
+            # Live row counts for the Data Layer docs tab — read at request
+            # time, never hardcoded (the tab once showed '—' for 10 tables).
+            db_path = getattr(self.server, "app_db_path", None)
+            counts: dict[str, int] = {}
+            schema_version = None
+            if db_path:
+                conn = sqlite3.connect(str(db_path))
+                try:
+                    present = {r[0] for r in conn.execute(
+                        "SELECT name FROM sqlite_master WHERE type = 'table'")}
+                    for name in _TABLE_COUNTS:
+                        if name in present:
+                            counts[name] = int(conn.execute(
+                                f"SELECT COUNT(*) FROM \"{name}\"").fetchone()[0])
+                    row = conn.execute(
+                        "SELECT value FROM build_info WHERE key = 'schema_version'"
+                    ).fetchone()
+                    schema_version = row[0] if row else None
+                except sqlite3.Error:
+                    counts = {}
+                finally:
+                    conn.close()
+            self._send_json(200, {"counts": counts,
+                                  "schema_version": schema_version})
             return
         if path == "/api/optimize_suite_latest":
             # Re-attach on page load: the newest run (active, or the newest
@@ -5354,7 +5869,7 @@ class OptimizerHandler(BaseHTTPRequestHandler):
             # reads only the ephemeral run registry, under the registry lock.
             qs = parse_qs(urlparse(self.path).query)
             run_id = (qs.get("run") or [""])[0]
-            payload = _suite_progress(run_id)
+            payload = _suite_progress(run_id, self.server.app_db_path)  # type: ignore[attr-defined]
             if payload is None:
                 self._send_json(404, {"error": f"unknown run '{run_id}'"})
             else:

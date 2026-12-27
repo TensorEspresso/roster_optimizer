@@ -13,7 +13,7 @@ This repository is the merged product of two projects:
 
 The app's native engine is its own C++ bitset engine — county-local coverage masks materialized on demand, delta evaluation per candidate. It tackles the same pairwise-distance problem the GPU track benchmarks, but the two are separate pillars (`docs/PLAN.md` §8).
 
-**New here? Open the Documentation tab in the app** — the **Motivations** sub-tab (the three founding motivations, the first page), the **Hardware Stack** sub-tab (topology + the three machines, with measured timings), the **Data Layer** sub-tab (source pins → builder → the thirteen-table schema with real row counts), and the **Engine Tour** sub-tab — the interactive tour of the native C++ engine from `docs/learning/`, embedded live. Run `--web` and visit `http://<host>:8765/#docs`; `/docs` redirects there, and `/#docs/tour` opens the Engine Tour directly. (The standalone `explainer.html` and `tools/build_explainer.py` were retired 2026-12-01 — the in-app sub-tabs are the single docs surface.)
+**New here? Open the Documentation tab in the app** — the **Motivations** sub-tab (the three founding motivations, the first page), the **Hardware Stack** sub-tab (topology + the three machines, with measured timings), the **Data Layer** sub-tab (source pins → builder → the fourteen-table schema with live row counts), and the **Engine Tour** sub-tab — the interactive tour of the native C++ engine from `docs/learning/`, embedded live. Run `--web` and visit `http://<host>:8765/#docs`; `/docs` redirects there, and `/#docs/tour` opens the Engine Tour directly. (The standalone `explainer.html` and `tools/build_explainer.py` were retired 2026-12-01 — the in-app sub-tabs are the single docs surface.)
 
 ## Approach
 
@@ -60,7 +60,7 @@ On Windows the same steps work with `cmake -B build -G "Visual Studio 17 2022" -
 
 **The data layer is the database schema.** The web UI and the engine consume one SQLite store —
 `data/roster_real.db` in production (`--db` overrides; the parser default `data/roster.db` is the precursor
-build) — thirteen tables — through `database.load_*` and the schema in `schema.py`. No data files, no CSVs, no
+build) — fourteen tables — through `database.load_*` and the schema in `schema.py`. No data files, no CSVs, no
 JSON, no ingestion step in the runtime path.
 
 ### Build the dev database (precursor)
@@ -208,7 +208,7 @@ result = optimizer.optimize()
 roster_optimizer/
 ├── src/roster_optimizer/     # Package
 │   ├── config.py              # OptimizerConfig dataclass + validation
-│   ├── schema.py              # SQLite schema + DDL (13 tables incl. counties/networks/scores/service)
+│   ├── schema.py              # SQLite schema + DDL (14 tables incl. counties/networks/scores/service/proposals)
 │   ├── scope.py               # Scope derived from the networks table (no CLI geography input)
 │   ├── database.py            # SQLite loader — the canonical tuple
 │   ├── search.py               # Two-phase steepest-ascent local search (native engine only)

@@ -42,7 +42,9 @@ from roster_optimizer.web_app import (  # noqa: E402
     _network_membership_edit,
     _optimize_suite,
     _save_network,
+    _suite_candidates,
     _suite_latest,
+    _suite_networks,
     _suite_progress,
     _suite_start_run,
 )
@@ -360,6 +362,33 @@ def test_web_suite_run_streams_progress_and_stays_a_proposal(tmp_path):
     assert _contracted_map(db) == before
 
 
+def test_suite_progress_reports_staleness_on_the_live_path(tmp_path):
+    """The registry path recomputes `stale` from the run-start fingerprint,
+    like the durable snapshot — editing a network after the run ages it."""
+    if not _native_available():
+        pytest.skip("native engine library not built")
+    db = tmp_path / "roster.db"
+    _build(db)
+    _seed_roster(db, limit=3)
+    nid = _network(db, "Stale check")
+    run_id, err = _suite_start_run(db, {"contract_cost": 0.0, "max_moves": 3})
+    assert err is None and run_id
+    deadline = time.time() + 120
+    rec = None
+    while time.time() < deadline:
+        rec = _suite_progress(run_id, db)
+        if rec and rec["finished"]:
+            break
+        time.sleep(0.05)
+    assert rec is not None and rec["finished"] and rec["error"] is None
+    assert rec["stale"] is False
+    assert rec["proposal_id"] is not None
+    with sqlite3.connect(str(db)) as conn:
+        conn.execute("UPDATE networks SET suite_weight = 2.0 WHERE id = ?", (nid,))
+        conn.commit()
+    assert _suite_progress(run_id, db)["stale"] is True
+
+
 def test_suite_refuses_a_second_run_and_gates_engine_access(tmp_path):
     """While a run is active: a second start hands back the ACTIVE run's id so
     the UI joins its live stream instead of starting a second mutator, and
@@ -462,3 +491,153 @@ def test_suite_latest_returns_the_newest_unapplied_run(tmp_path):
     with web_app._suite_runs_lock:
         web_app._suite_runs[run1]["applied"] = True
     assert _suite_latest() is None
+
+
+def test_suite_candidates_offer_unheld_lobs_for_rostered_entities(tmp_path):
+    """Rostered entities are candidates for their UNHELD LoBs only: a
+    commercial-held entity is offered medicare (an extend), never re-offered
+    commercial; an entity holding every LoB is dropped entirely."""
+    if not _native_available():
+        pytest.skip("native engine library not built")
+    db = tmp_path / "roster.db"
+    _build(db)
+    ids = _seed_roster(db, limit=3)
+    with sqlite3.connect(str(db)) as conn:
+        names = [str(r[0]).lower() for r in conn.execute(
+            "SELECT e.name FROM roster r JOIN entities e ON e.id = r.entity_id "
+            "ORDER BY r.entity_id")]
+        # first seeded entity: commercial only; second: both LoBs; third: untagged
+        conn.execute("UPDATE entities SET lobs = ? WHERE id = ?",
+                     (json.dumps(["commercial"]), ids[0]))
+        conn.execute("UPDATE entities SET lobs = ? WHERE id = ?",
+                     (json.dumps(["commercial", "medicare"]), ids[1]))
+    _network(db, "Commercial", lobs=["commercial"])
+    _network(db, "Medicare", lobs=["medicare"])
+    nets, err = _suite_networks(db)
+    assert err is None and len(nets) == 2
+    cands = dict(_suite_candidates(db, nets, _contracted_map(db)))
+    assert cands[names[0]] == {"medicare"}          # extend into the unheld LoB
+    assert names[1] not in cands                     # holds every LoB: dropped
+    assert cands[names[2]] == {"commercial", "medicare"}  # contracted, untagged
+    # uncontracted entities still get the full universe
+    assert any(name not in _contracted_map(db)
+               and lobs == {"commercial", "medicare"}
+               for name, lobs in cands.items())
+
+
+def test_suite_extends_a_precontracted_entity(tmp_path):
+    """End-to-end: an entity already on the payer roster for commercial is
+    recommended as an extend into medicare, at half the contract cost."""
+    if not _native_available():
+        pytest.skip("native engine library not built")
+    db = tmp_path / "roster.db"
+    _build(db)
+    target = "entity_0079_macomb_orthopedic_surgery"
+    with sqlite3.connect(str(db)) as conn:
+        (eid,) = conn.execute("SELECT id FROM entities WHERE lower(name) = lower(?)",
+                              (target,)).fetchone()
+        conn.execute("INSERT INTO roster (entity_id, session, role) "
+                     "VALUES (?, 'default', 'member')", (eid,))
+        conn.execute("UPDATE entities SET lobs = ? WHERE id = ?",
+                     (json.dumps(["commercial"]), eid))
+    for name, counties, lobs in (("Commercial", ["wayne", "oakland"], ["commercial"]),
+                                 ("Medicare", ["macomb"], ["medicare"])):
+        nid, err = _save_network(db, {
+            "name": name, "states": ["mi"], "counties": counties, "specialties": [],
+            "lobs": lobs, "suite_weight": 1.0,
+            "weights": {"adequacy": 0.7, "distance": 0.3},
+            "radius_mode": "global", "radius_mi": 15.0})
+        assert err is None and nid > 0
+    before = _contracted_map(db)
+    res = _optimize_suite(db, {"contract_cost": 0.01, "max_moves": 5})
+    assert "error" not in res, res.get("error")
+    extends = [m for m in res["moves"] if m["action"] == "extend"]
+    assert extends, f"expected an extend move, got {res['moves']}"
+    assert any(m["entity"] == target.lower() and m["lob"] == "medicare"
+               and m["cost"] == pytest.approx(0.005) for m in extends)
+    # still a proposal: the payer roster is unchanged by running the search
+    assert _contracted_map(db) == before
+
+
+def test_suite_networks_give_duplicate_scopes_distinct_engines(tmp_path):
+    """Two networks with identical geography/specialties/radius share a warm
+    cache key, but the suite must hand each its own engine — otherwise the
+    second network's membership overwrites the first's."""
+    if not _native_available():
+        pytest.skip("native engine library not built")
+    db = tmp_path / "roster.db"
+    _build(db)
+    ids = _seed_roster(db, limit=2)
+    a = _network(db, "Commercial", lobs=["commercial"])
+    _network(db, "Medicare", lobs=["medicare"])
+    assert _network_membership_edit(db, a, str(ids[0]), add=True)[0]
+    with sqlite3.connect(str(db)) as conn:
+        (member,) = conn.execute("SELECT lower(name) FROM entities WHERE id = ?",
+                                 (ids[0],)).fetchone()
+    nets, err = _suite_networks(db)
+    assert err is None and len(nets) == 2
+    assert nets[0].engine is not nets[1].engine
+    assert set(nets[0].engine.roster_entities()) == {member}
+    assert nets[1].engine.roster_entities() == []
+    assert nets[0].saved_membership == [member]
+    assert nets[1].saved_membership == []
+
+
+def test_suite_extend_cost_is_independent_and_clamped(tmp_path):
+    """extend_cost is its own knob: an explicit value prices extends at that
+    value, omission falls back to half the contract cost, and a value above
+    the contract cost is clamped to it (an extend never costs more than a
+    fresh contract)."""
+    if not _native_available():
+        pytest.skip("native engine library not built")
+    db = tmp_path / "roster.db"
+    _build(db)
+    target = "entity_0079_macomb_orthopedic_surgery"
+    with sqlite3.connect(str(db)) as conn:
+        (eid,) = conn.execute("SELECT id FROM entities WHERE lower(name) = lower(?)",
+                              (target,)).fetchone()
+        conn.execute("INSERT INTO roster (entity_id, session, role) "
+                     "VALUES (?, 'default', 'member')", (eid,))
+        conn.execute("UPDATE entities SET lobs = ? WHERE id = ?",
+                     (json.dumps(["commercial"]), eid))
+    for name, counties, lobs in (("Commercial", ["wayne", "oakland"], ["commercial"]),
+                                 ("Medicare", ["macomb"], ["medicare"])):
+        nid, err = _save_network(db, {
+            "name": name, "states": ["mi"], "counties": counties, "specialties": [],
+            "lobs": lobs, "suite_weight": 1.0,
+            "weights": {"adequacy": 0.7, "distance": 0.3},
+            "radius_mode": "global", "radius_mi": 15.0})
+        assert err is None and nid > 0
+
+    res = _optimize_suite(db, {"contract_cost": 0.01, "extend_cost": 0.009,
+                               "max_moves": 5})
+    assert "error" not in res, res.get("error")
+    assert res["extend_cost"] == pytest.approx(0.009)
+    extends = [m for m in res["moves"] if m["action"] == "extend"]
+    assert extends and all(m["cost"] == pytest.approx(0.009) for m in extends)
+
+    res = _optimize_suite(db, {"contract_cost": 0.01, "max_moves": 5})
+    assert "error" not in res, res.get("error")
+    assert res["extend_cost"] == pytest.approx(0.005)  # default: half of contract
+
+    res = _optimize_suite(db, {"contract_cost": 0.01, "extend_cost": 5.0,
+                               "max_moves": 5})
+    assert "error" not in res, res.get("error")
+    assert res["extend_cost"] == pytest.approx(0.01)  # clamped to contract
+
+
+def test_suite_identical_scope_networks_get_separate_plans(tmp_path):
+    """End-to-end: identical-scope commercial + medicare networks must each
+    get their own moves and final membership (before the private-copy fix
+    both reported the same score and membership, all moves commercial)."""
+    if not _native_available():
+        pytest.skip("native engine library not built")
+    db = tmp_path / "roster.db"
+    _build(db)
+    a = _network(db, "Commercial", lobs=["commercial"])
+    b = _network(db, "Medicare", lobs=["medicare"])
+    res = _optimize_suite(db, {"contract_cost": 0.01, "max_moves": 5})
+    assert "error" not in res, res.get("error")
+    assert any(m["lob"] == "medicare" for m in res["moves"]), res["moves"]
+    finals = {str(k): set(v) for k, v in res["final_membership"].items()}
+    assert finals[str(a)] != finals[str(b)]

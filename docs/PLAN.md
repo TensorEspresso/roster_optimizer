@@ -13,7 +13,7 @@ unit is **(entity, LoB)** and network membership is **chosen, not derived**.
 DONE (S7b deferred; C++ bench binary open) · **Optimization Engine** O1.1/O1.2 + O2 shipped
 2026-12-16, **O3 shipped 2026-12-17–20**; lazy greedy shipped 2026-12-23 (swap ranking
 dropped — Phase 2 rare); O4 measured gates = the remaining build work · GPU track = separate
-pillar. Suite: 118 tests.
+pillar. Suite: 132 tests (2026-12-27).
 
 This document is the ONLY plan. It supersedes every earlier edition (the merged narrative and the
 full chronological log live in `docs/HISTORY.md`; pre-consolidation editions are in git).
@@ -90,7 +90,7 @@ Top bar, five sections. All built; the Optimization view is network-scoped (O2 s
 | **Networks** | Network definition: state→county cascade + specialty chips + radius rule (one global radius / editable radii per county type — urban / suburban / rural) + per-network objective weights; saved membership, the stored score with staleness flags, per-entity service rows. The networks table is the app's only scope source. | S7b only for overlapping suites (deferred); U2 rides the O work |
 | **Optimization** | **Live** (O2 shipped 2026-12-16; O3 shipped 2026-12-17–20; lazy greedy shipped 2026-12-23): the per-network membership optimizer (pick a network, run the scoped search over (roster ∩ target LoB ∩ reach), see the ordered move plan, then Apply to write membership + rescore) and the suite optimizer (run the collective objective over the whole suite, worker thread with live progress, continuation and re-attach; Apply contracts the plan and sets each network's membership). Running a plan is a read-only proposal until you Apply (`POST /api/optimize_network`, `POST /api/apply_network_plan`; `POST /api/optimize_suite`, `POST /api/apply_suite_plan`). The old shared-roster UI at `dab823e` stays tabled; O2 uses new `optnet-*` ids. | O4 (gates) |
 | **Healthcare Universe** | The whole national universe, **un-scoped**: name/state/specialty/county filters with state→county cascade, roll-up, Add/Remove per row, `out_of_scope` marking; no LOBs by design. Sub-second national search (SQLite-direct). | nothing pending |
-| **Documentation** | In-app sub-tabs — **Scoring Engine** (the provider/member journeys, the measured pair-test and byte budget, toy-example panels as native inline SVG), **Hardware Stack** (topology, three machines, measured timings, as-of stamp), **Data Layer** (source pins → builder → the thirteen-table schema with real counts), **Search Strategy** (steepest-ascent local search, shipped 2026-12-21). Deep links `/#docs` and `/#docs/scoring`; `/docs` 302s there. | build-out paused by owner 2026-12-01; O surfaces (suite optimizer, Search Strategy tab) have landed — resume due |
+| **Documentation** | In-app sub-tabs — **Scoring Engine** (the provider/member journeys, the measured pair-test and byte budget, toy-example panels as native inline SVG), **Hardware Stack** (topology, three machines, measured timings, as-of stamp), **Data Layer** (source pins → builder → the fourteen-table schema, live row counts from `/api/table_counts`), **Search Strategy** (steepest-ascent local search, shipped 2026-12-21). Deep links `/#docs` and `/#docs/scoring`; `/docs` 302s there. | build-out paused by owner 2026-12-01; O surfaces (suite optimizer, Search Strategy tab) have landed — resume due |
 
 **Product rules (locked; verified in-app):**
 
@@ -113,11 +113,11 @@ grouping, not an automatic match. This defines entity identity for O3.
 
 ## 3. Data layer
 
-`data/roster_real.db` — 242 MB, built in 15 min, SHA256-pinned sources, fingerprint →
-`build_info`. `schema.py` `SCHEMA_VERSION = 10` (additive migrations; `pragma user_version` is
-0 — the version lives in `build_info`). Thirteen tables: `entities`, `providers`, `members`,
+`data/roster_real.db` — 285 MB, built in 15 min, SHA256-pinned sources, fingerprint →
+`build_info`. `schema.py` `SCHEMA_VERSION = 11` (additive migrations; `pragma user_version` is
+0 — the version lives in `build_info`). Fourteen tables: `entities`, `providers`, `members`,
 `cells`, `counties`, `weights`, `roster`, `runs`, `build_info`, `networks`, `network_entities`,
-`network_scores`, `network_entity_service`.
+`network_scores`, `network_entity_service`, `proposals`.
 
 ### 3.1 Sources and measured counts (2026-11-30/12-01)
 - **Universe:** CMS NPD bulk NDJSON, `https://directory.cms.gov/downloads/NN-Resource.ndjson.zst`:
@@ -463,8 +463,10 @@ national scope reachable at all.
     suite makes scoring slow. (One engine instance is single-threaded by design — parallelism is
     across networks, not concurrent calls into one instance.)
   - **Remaining O3 follow-ons (not build):** calibrate contract/extend magnitudes and λ against
-    real runs; joint optimization (moves that only pay off together) only if greedy leaves value
-    on the table.
+    real runs — the `extend_cost` knob shipped (independent of `contract_cost`, defaulting to
+    0.5×, clamped to `[0, contract]`) and `tools/calibrate_costs.py` sweeps the grid, but the
+    0.01/0.005 defaults are still placeholders pending a sweep decision; joint optimization
+    (moves that only pay off together) only if greedy leaves value on the table.
 - **O4 — gates.** Every O1/O3 claim gets a measured baseline in `engine/bench/` (or `runs`), same
   discipline as `gpu/bench/`. A search improvement that changes scores beyond the S8 tolerance is
   a regression, not a win.

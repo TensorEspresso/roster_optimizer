@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>O4 — Measured Gates · Roster Optimizer</title>
+<style>
+  :root{
+    --bg:#0b1116; --panel:#101a22; --panel2:#0d151c; --line:#22343f;
+    --teal:#2dd4bf; --teal-dim:#134e4a; --amber:#fbbf24; --red:#f87171;
+    --green:#34d399; --blue:#7dd3fc; --muted:#94a3b8; --text:#e2e8f0;
+    --mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font:15px/1.55 -apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;padding:28px 24px 40px}
+  .wrap{max-width:1080px;margin:0 auto}
+  h1{font-size:26px;margin:0 0 4px}
+  h1 .tag{color:var(--teal);font-family:var(--mono);font-size:13px;vertical-align:middle;border:1px solid var(--teal-dim);border-radius:99px;padding:3px 10px;margin-left:10px;letter-spacing:.4px}
+  .sub{color:var(--muted);margin:0 0 26px}
+  h2{font-size:15px;letter-spacing:.12em;text-transform:uppercase;color:var(--teal);margin:30px 0 12px}
+  .grid{display:grid;gap:14px}
+  .g2{grid-template-columns:1fr 1fr}.g3{grid-template-columns:1fr 1fr 1fr}.g4{grid-template-columns:repeat(4,1fr)}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+  .card h3{margin:0 0 6px;font-size:14px}
+  .card p{margin:0;color:var(--muted);font-size:13.5px}
+  .card code{font-family:var(--mono);font-size:12.5px;color:var(--blue)}
+  .pill{display:inline-block;font-family:var(--mono);font-size:11px;padding:2px 8px;border-radius:99px;border:1px solid var(--line);margin-left:6px}
+  .ok{color:var(--green);border-color:#14532d}.warn{color:var(--amber);border-color:#713f12}.bad{color:var(--red);border-color:#7f1d1d}.info{color:var(--blue);border-color:#0c4a6e}
+  /* flow */
+  .flow{display:flex;align-items:stretch;gap:0;flex-wrap:wrap}
+  .node{flex:1 1 170px;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 16px;text-align:center}
+  .node b{display:block;font-size:14px;margin-bottom:4px}
+  .node span{color:var(--muted);font-size:12.5px}
+  .node.hot{border-color:var(--teal);background:#0c1f1d}
+  .arrow{display:flex;align-items:center;justify-content:center;width:44px;color:var(--teal);font-size:24px;flex:0 0 44px}
+  /* bars */
+  .bar-row{display:flex;align-items:center;gap:12px;margin:8px 0}
+  .bar-row label{width:110px;font-family:var(--mono);font-size:12px;color:var(--muted)}
+  .track{flex:1;background:#1e293b;border-radius:6px;height:22px;overflow:hidden}
+  .fill{height:100%;border-radius:6px;display:flex;align-items:center;justify-content:flex-end;padding-right:8px;font-family:var(--mono);font-size:12px;color:#06231f;font-weight:700}
+  .fill.exh{width:100%;background:#64748b;color:#f1f5f9}
+  .fill.lazy{width:14.3%;background:var(--teal)}
+  /* gate */
+  .gate{display:grid;grid-template-columns:1fr 44px 1fr;align-items:stretch;gap:0}
+  .gate .box{border-radius:12px;padding:16px;text-align:center}
+  .win{background:#052e1f;border:1px solid #14532d}
+  .lose{background:#2d0a0a;border:1px solid #7f1d1d}
+  .gate .box b{display:block;font-size:16px;margin-bottom:4px}
+  .gate .box span{color:var(--muted);font-size:13px}
+  .vs{display:flex;align-items:center;justify-content:center;color:var(--muted);font-family:var(--mono)}
+  table{width:100%;border-collapse:collapse;font-size:13.5px}
+  th,td{border:1px solid var(--line);padding:9px 12px;text-align:left;vertical-align:top}
+  th{background:var(--panel2);color:var(--teal);font-family:var(--mono);font-size:12px;letter-spacing:.06em}
+  td code{font-family:var(--mono);font-size:12.5px;color:var(--blue)}
+  .foot{margin-top:26px;color:var(--muted);font-size:12.5px;font-family:var(--mono)}
+  .callout{border-left:4px solid var(--teal);background:var(--panel);padding:12px 16px;border-radius:0 12px 12px 0;margin-top:18px}
+  .callout p{margin:0;color:var(--muted)}
+  .callout b{color:var(--text)}
+  .mono{font-family:var(--mono)}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<h1>O4 — Measured Gates <span class="tag">PLAN §5 · LAST PLANNED WORK</span></h1>
+<p class="sub">O4 is not a feature. It is the evidence layer: every performance claim made by O1/O3 gets a measured, stored, repeatable baseline — and future changes are judged against it.</p>
+
+<h2>1 · The problem — claims without real-data proof</h2>
+<div class="grid g4">
+  <div class="card"><h3>O1.2 · Touchable prefilter</h3><p>IN statewide: <b style="color:var(--text)">261,965 → 20,051</b> candidates. Exactness proven (max |delta| 0.000e+00). <span class="pill warn">timing unmeasured</span></p></div>
+  <div class="card"><h3>Lazy greedy <span class="pill info">just shipped</span></h3><p>Candidate evaluations <b style="color:var(--text)">1,344 → 193</b> — measured only on the <i>synthetic</i> fixture. <span class="pill bad">no real-network number</span></p></div>
+  <div class="card"><h3>O3 · Suite run</h3><p>Live suite search took <b style="color:var(--text)">~113 s</b>. No breakdown: search vs. membership re-derivation vs. engine build. <span class="pill bad">unmeasured</span></p></div>
+  <div class="card"><h3>O3 · Collective objective</h3><p>Fixture: <b style="color:var(--text)">7.82 → 91.18</b>. Contract/extend magnitudes uncalibrated against real runs. <span class="pill warn">fixture only</span></p></div>
+</div>
+
+<h2>2 · What O4 does — the loop</h2>
+<div class="flow">
+  <div class="node"><b>1 · Claim</b><span>“Lazy greedy is 7× faster” — stated, not proven on real data</span></div>
+  <div class="arrow">→</div>
+  <div class="node hot"><b>2 · Bench harness</b><span>New <code class="mono">engine/bench/bench_search.py</code> — runs the real paths on <code class="mono">data/roster_real.db</code></span></div>
+  <div class="arrow">→</div>
+  <div class="node"><b>3 · Stored baseline</b><span><code class="mono">engine/bench/baseline_2026-12-23.txt</code> — like the scoring baseline of 2026-12-08</span></div>
+  <div class="arrow">→</div>
+  <div class="node"><b>4 · Gate</b><span>Future changes judged against the baseline, inside the S8 tolerance</span></div>
+</div>
+<p class="sub" style="margin-top:12px">Existing precedent: the scoring engine already has this discipline — <code class="mono">baseline_2026-12-02.txt</code> → <code class="mono">baseline_2026-12-08.txt</code> (five perf networks, load/build/delta timings). O4 extends it from <i>scoring</i> to <i>optimization</i>.</p>
+
+<h2>3 · What gets measured</h2>
+<table>
+  <tr><th>Claim</th><th>Measurement</th><th>Real-data target</th></tr>
+  <tr><td>Lazy greedy speed</td><td>candidate evaluations + wall time, lazy vs. exhaustive</td><td>Perf networks 27–31 (MI / IN / TX / CA / FL)</td></tr>
+  <tr><td>Lazy greedy correctness</td><td>final score + additions sequence, lazy vs. exhaustive</td><td>Identical within S8 tolerance — else regression</td></tr>
+  <tr><td>O1.2 prefilter</td><td>candidate counts + wall time, on / off</td><td>IN statewide (261,965 → 20,051)</td></tr>
+  <tr><td>O3 suite runtime</td><td>end-to-end + per-phase breakdown</td><td>Live suite (currently ~113 s)</td></tr>
+  <tr><td>O3 objective</td><td>collective objective before / after on real networks</td><td>Saved networks in <code>data/roster_real.db</code></td></tr>
+</table>
+
+<h2>4 · The gate rule</h2>
+<div class="gate">
+  <div class="box win"><b>✓ WIN</b><span>Faster <b style="color:var(--green)">and</b> scores identical<br>within S8 tolerance</span></div>
+  <div class="vs">vs</div>
+  <div class="box lose"><b>✗ REGRESSION</b><span>Faster <b style="color:var(--red)">but</b> scores drift beyond<br>the S8 tolerance</span></div>
+</div>
+<p class="sub" style="margin-top:12px">“A search improvement that changes scores beyond the S8 tolerance is a regression, not a win.” — PLAN §5, O4</p>
+
+<h2>5 · Scale check — what we expect to see</h2>
+<div class="card">
+  <p style="margin-bottom:12px">Synthetic fixture (seed 42, 60 entities) — the only lazy-greedy number so far. O4 re-measures this on real networks, where the candidate pool is ~1,000× larger:</p>
+  <div class="bar-row"><label>exhaustive</label><div class="track"><div class="fill exh">1,344 evals</div></div></div>
+  <div class="bar-row"><label>lazy greedy</label><div class="track"><div class="fill lazy">193</div></div></div>
+  <p style="margin-top:12px;color:var(--muted)">Real-network numbers: <b style="color:var(--text)">TBD — that is exactly what O4 produces.</b> If lazy does not hold up at real scale, the baseline says so, and the claim gets corrected instead of asserted.</p>
+</div>
+
+<h2>6 · Deliverables</h2>
+<div class="grid g3">
+  <div class="card"><h3>Bench script</h3><p><code>engine/bench/bench_search.py</code> — lazy vs. exhaustive, prefilter on/off, suite end-to-end. Reuses <code>RosterOptimizer</code> / <code>_optimize_network</code> directly.</p></div>
+  <div class="card"><h3>Baseline file</h3><p><code>engine/bench/baseline_2026-12-23.txt</code> — stored, comparable across dates, following the 2026-12-08 format.</p></div>
+  <div class="card"><h3>Gate tests</h3><p>Assertions that lazy == exhaustive on a real network within tolerance, so CI catches drift — not just a one-off measurement.</p></div>
+</div>
+
+<div class="callout"><p><b>What O4 is not:</b> no new optimizer moves, no UI, no data refresh (that is D3), no GPU work. It is proof — the last planned item before the app is fully measured end to end.</p></div>
+
+<p class="foot">Roster Optimizer · O4 diagram · 2026-12-23 · Sources: docs/PLAN.md §5–6, engine/bench/baseline_2026-12-08.txt, engine/bench/baseline_store.py</p>
+
+</div>
+</body>
+</html>
