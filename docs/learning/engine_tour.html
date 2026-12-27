@@ -88,7 +88,12 @@
     display: grid; place-items: center; font-size: 9px; color: var(--muted-foreground, #5c6b6a);
   }
   .bit.on { background: var(--accent, #0e7a6f); border-color: var(--accent, #0e7a6f); }
+  /* Candidate mask of an entity NOT in the roster: hollow outline only, so
+     an empty roster shows no green except in the live ROSTER UNION row. */
+  .bit.cand { border: 1px solid var(--accent, #0e7a6f); background: transparent; }
   .bit.ghost { border: 1px dashed var(--accent, #0e7a6f); background: color-mix(in srgb, var(--accent, #0e7a6f) 20%, transparent); }
+  .bit-legend { display: flex; gap: 16px; flex-wrap: wrap; font-size: 11px; color: var(--muted-foreground, #5c6b6a); margin: 8px 0 2px; }
+  .bit-legend .sw { display: inline-block; width: 12px; height: 12px; border-radius: 3px; vertical-align: -2px; margin-right: 4px; }
   .bit.axis { border: none; width: auto; height: auto; font-size: 10px; }
   .gainnote { grid-column: 1 / -1; font-size: 11px; color: var(--accent, #0e7a6f); margin-top: 2px; }
   .bar { height: 8px; border-radius: 4px; background: color-mix(in srgb, var(--foreground, #31423f) 10%, transparent); overflow: hidden; }
@@ -164,6 +169,11 @@ score = np.bitwise_count(masks[in_roster].any(axis=0))      # score time: OR + p
         <div><span class="lbl">MASK CACHE</span><span id="cache-stats" class="k" style="font-size:12px">–</span></div>
       </div>
       <div class="lastaction k" id="last-action"></div>
+      <div class="bit-legend">
+        <span><span class="sw" style="background:var(--accent,#0e7a6f)"></span>in roster — mask folded into the union</span>
+        <span><span class="sw" style="border:1px solid var(--accent,#0e7a6f)"></span>candidate mask — not in the roster yet</span>
+        <span><b>ROSTER UNION</b> = the live OR over in-roster masks only</span>
+      </div>
       <div class="cellgrid" id="cells"></div>
     </div>
 
@@ -1178,12 +1188,17 @@ function renderCells() {
         lbl.textContent = "E" + i + " " + eng.toy.entities[i].name;
         grid.appendChild(lbl);
         const m = eng.mask(i, ci);
+        const inRoster = eng.roster.has(i);
         c.members.forEach((mi, bi) => {
           const bit = document.createElement("div");
           const on = (m >> bi) & 1;
           const ghost = state.hover === i && on && !((eng.unionBits[ci] >> bi) & 1);
-          bit.className = "bit" + (on ? (ghost ? " ghost" : " on") : "");
-          bit.title = eng.toy.members[mi].name + (on ? " covered" : " not covered");
+          // Solid only for in-roster masks: a non-roster entity's mask is a
+          // candidate, so an empty roster shows no green outside the union.
+          bit.className = "bit" + (on ? (ghost ? " ghost" : inRoster ? " on" : " cand") : "");
+          bit.title = eng.toy.members[mi].name + (on
+            ? (inRoster ? " covered — in roster" : " would be covered — candidate only")
+            : " not covered");
           grid.appendChild(bit);
         });
       });
