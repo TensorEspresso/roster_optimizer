@@ -26,6 +26,7 @@ import hashlib
 import json
 import os
 import pickle
+import re
 import shutil
 import sqlite3
 import threading
@@ -123,6 +124,97 @@ def search_strategy_html_bytes() -> bytes | None:
         except OSError:
             _search_strategy_html = None
     return _search_strategy_html
+
+
+def _scope_selector(sel: str, scope: str) -> str:
+    """Prefix one CSS selector with the learn-page wrapper class."""
+    s = sel.strip()
+    if s in ("body", "html", ":root"):
+        return scope
+    if s == "*":
+        return f"{scope} *"
+    m = re.match(r"^(?:body|html)(?=[\s.#:>\[+~]|$)(.*)$", s)
+    if m:
+        return scope + m.group(1)
+    return f"{scope} {s}"
+
+
+def _scope_css(css: str, scope: str) -> str:
+    """Rewrite a standalone page's stylesheet so it only styles its wrapper.
+
+    The three learning pages were standalone documents (own <style>, own
+    body). Rendered inline in the Documentation body they must not leak
+    `body` / `:root` rules into the app, so every selector is prefixed with
+    the wrapper class. @media/@supports recurse; @keyframes and friends pass
+    through verbatim. A light-palette reset pins the app-named theme vars
+    (--foreground, --accent, …) the tour uses with fallbacks, so they do not
+    resolve to the dark-canvas values defined on the app's :root.
+    """
+    css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+    out = [
+        f"{scope} {{ --foreground: #31423f; --muted-foreground: #5c6b6a; "
+        f"--accent: #0e7a6f; --border: #c3d2ce; --card: #ffffff; }}"
+    ]
+    i, n = 0, len(css)
+    while i < n:
+        j = css.find("{", i)
+        if j < 0:
+            break
+        prelude = css[i:j].strip()
+        depth, k = 0, j
+        while k < n:
+            if css[k] == "{":
+                depth += 1
+            elif css[k] == "}":
+                depth -= 1
+                if depth == 0:
+                    break
+            k += 1
+        inner = css[j + 1:k]
+        if prelude.startswith(("@media", "@supports")):
+            out.append(f"{prelude} {{ {_scope_css(inner, scope)} }}")
+        elif prelude.startswith("@"):
+            out.append(f"{prelude} {{ {inner.strip()} }}")
+        elif prelude:
+            sels = ", ".join(_scope_selector(s, scope) for s in prelude.split(",") if s.strip())
+            out.append(f"{sels} {{ {inner.strip()} }}")
+        i = k + 1
+    return "\n".join(out)
+
+
+# The three learning pages render inline in the Documentation body (not as
+# iframes): the server extracts each page's <style>, body markup and
+# <script>s once, scopes the CSS under a .learn-<slug> wrapper, and the
+# client mounts the fragment in place. The docs/learning/*.html files stay
+# the single source of truth.
+_LEARN_SOURCES = {
+    "tour": engine_tour_html_bytes,
+    "search": search_strategy_html_bytes,
+    "parallel": parallel_sections_html_bytes,
+}
+_LEARN_FRAGMENTS: dict[str, dict] = {}
+
+
+def _learning_fragment(slug: str) -> dict | None:
+    """{css, html, scripts} for a learning page, CSS scoped to .learn-<slug>."""
+    if slug in _LEARN_FRAGMENTS:
+        return _LEARN_FRAGMENTS[slug]
+    loader = _LEARN_SOURCES.get(slug)
+    if loader is None:
+        return None
+    raw = loader()
+    if raw is None:
+        return None
+    text = raw.decode("utf-8", errors="replace")
+    m = re.search(r"<style[^>]*>(.*?)</style>", text, re.S | re.I)
+    css = _scope_css(m.group(1), f".learn-{slug}") if m else ""
+    bm = re.search(r"<body[^>]*>(.*)</body>", text, re.S | re.I)
+    body = bm.group(1) if bm else ""
+    scripts = re.findall(r"<script[^>]*>(.*?)</script>", body, re.S | re.I)
+    html = re.sub(r"<script[^>]*>.*?</script>", "", body, flags=re.S | re.I).strip()
+    frag = {"css": css, "html": html, "scripts": scripts}
+    _LEARN_FRAGMENTS[slug] = frag
+    return frag
 
 
 def _parse_network_row(row) -> dict:
@@ -3019,7 +3111,23 @@ const VIEW_SUBS = {
   docs: 'How this system is built — diagrams first',
 };
 
+// Learning-page mount state lives up here: applyHash() runs during the
+// initial script evaluation, before the mountLearn() block below.
+let learnMounted = false;
+const learnTimers = new Set();
+const LEARN_SOURCES = {
+  tour: 'docs/learning/engine_tour.html',
+  search: 'docs/learning/search_strategy.html',
+  parallel: 'docs/learning/parallel_sections.html',
+};
+const LEARN_ROUTES = {
+  tour: '/assets/engine-tour',
+  search: '/assets/search-strategy',
+  parallel: '/assets/parallel-sections',
+};
+
 function showView(name) {
+  if (name !== 'docs') clearLearn();
   document.querySelectorAll('.nav-item').forEach(el => {
     el.classList.toggle('active', el.dataset.view === name);
   });
@@ -3089,6 +3197,7 @@ const DOC_TABS = [
 let docTab = 'motivations';
 
 function renderDocs() {
+  clearLearn();
   const bar = document.getElementById('doc-tabs');
   const body = document.getElementById('doc-body');
   if (!bar || !body) return;
@@ -3115,6 +3224,7 @@ function renderDocs() {
   body.innerHTML = (DOC_TABS.find(t => t.id === docTab) || DOC_TABS[0]).render();
   if (docTab === 'motivations') wireDocMotivations();
   if (docTab === 'datalayer') fillDataLayerCounts();
+  if (LEARN_SOURCES[docTab]) mountLearn(docTab);
 }
 
 function fig(title, svg) { return `<div class="doc-fig"><h3>${title}</h3>${svg}</div>`; }
@@ -3773,50 +3883,102 @@ function renderDocScoring() {
   return partA + partB + partC;
 }
 
-function renderDocTour() {
-  return `<div class="panel">
-    <div class="panel-title">Engine Tour · interactive</div>
-    <p style="margin:0 0 10px;font-size:13px;color:#31423f;line-height:1.55">
-      The compiled engine explained for Python people — the bitset mental model with a live
-      toy simulator, the ctypes bridge, a guided read of <code>engine.cpp</code>, the S1–S9
-      design history with measurements, and a hands-on lab. Source of truth:
-      <code>docs/learning/engine_tour.html</code> (the learning plan sits beside it).
-      <a href="/assets/engine-tour" target="_blank" rel="noopener">Open in a new tab</a>.
-    </p>
-    <iframe src="/assets/engine-tour" title="Engine Tour" loading="lazy"
-            style="width:100%;height:78vh;min-height:520px;border:1px solid #dfe7e5;border-radius:10px;background:#fff"></iframe>
-  </div>`;
+// The last three Documentation pages render inline like the rest: the
+// server extracts each docs/learning/*.html page (CSS scoped under a
+// .learn-<slug> wrapper, scripts returned separately) and mountLearn()
+// injects it into #doc-body, then executes its scripts in place. No
+// iframe, no nested page, no nested scroll — the file stays the single
+// source of truth, and the standalone /assets/* routes still serve it.
+function renderDocTour() { return '<div class="learn-mount" data-learn="tour"></div>'; }
+function renderDocSearch() { return '<div class="learn-mount" data-learn="search"></div>'; }
+function renderDocParallel() { return '<div class="learn-mount" data-learn="parallel"></div>'; }
+
+// Timers/rAF created while a learning page is mounted are tagged so leaving
+// the tab (or the Documentation view) can stop its simulations instead of
+// letting them fire against detached DOM.
+const _nativeSetInterval = window.setInterval.bind(window);
+const _nativeSetTimeout = window.setTimeout.bind(window);
+const _nativeRaf = window.requestAnimationFrame.bind(window);
+window.setInterval = (fn, ...args) => {
+  const id = _nativeSetInterval(fn, ...args);
+  if (learnMounted) learnTimers.add(id);
+  return id;
+};
+window.setTimeout = (fn, ...args) => {
+  const id = _nativeSetTimeout((...a) => { learnTimers.delete(id); fn(...a); }, ...args);
+  if (learnMounted) learnTimers.add(id);
+  return id;
+};
+window.requestAnimationFrame = (cb) => {
+  const id = _nativeRaf((t) => { learnTimers.delete(id); cb(t); });
+  if (learnMounted) learnTimers.add(id);
+  return id;
+};
+function clearLearn() {
+  if (!learnMounted) return;
+  learnMounted = false;
+  for (const id of learnTimers) {
+    clearInterval(id); clearTimeout(id); cancelAnimationFrame(id);
+  }
+  learnTimers.clear();
+  window.onerror = null;
+  document.querySelectorAll('style[data-learn-style]').forEach(el => el.remove());
 }
 
-function renderDocSearch() {
-  return `<div class="panel">
-    <div class="panel-title">Search Strategy · steepest-ascent local search</div>
-    <p style="margin:0 0 10px;font-size:13px;color:#31423f;line-height:1.55">
-      How the optimizer searches — the two-phase loop, the steepest-ascent
-      selection rule, the local-optimum trap, and what a non-greedy search
-      would look like. Source of truth:
-      <code>docs/learning/search_strategy.html</code>.
-      <a href="/assets/search-strategy" target="_blank" rel="noopener">Open in a new tab</a>.
-    </p>
-    <iframe src="/assets/search-strategy" title="Search Strategy" loading="lazy"
-            style="width:100%;height:78vh;min-height:520px;border:1px solid #dfe7e5;border-radius:10px;background:#fff"></iframe>
-  </div>`;
-}
-
-function renderDocParallel() {
-  return `<div class="panel">
-    <div class="panel-title">Parallel Sections · interactive</div>
-    <p style="margin:0 0 10px;font-size:13px;color:#31423f;line-height:1.55">
-      How the engine spends its CPU — one animated diagram per parallel section:
-      coverage scoring (parallel claim + sequential sum, with the serial fallback),
-      the per-county m1n fold, and the reach-index build with its per-thread buffers.
-      Step through them, toggle serial mode, and watch the worker counters move.
-      Source of truth: <code>docs/learning/parallel_sections.html</code>.
-      <a href="/assets/parallel-sections" target="_blank" rel="noopener">Open in a new tab</a>.
-    </p>
-    <iframe src="/assets/parallel-sections" title="Parallel Sections" loading="lazy"
-            style="width:100%;height:78vh;min-height:520px;border:1px solid #dfe7e5;border-radius:10px;background:#fff"></iframe>
-  </div>`;
+async function mountLearn(slug) {
+  const mount = document.querySelector('.learn-mount[data-learn="' + slug + '"]');
+  if (!mount) return;
+  let frag;
+  try {
+    const r = await fetch('/api/learn_fragment?slug=' + slug);
+    if (!r.ok) throw new Error('fragment ' + r.status);
+    frag = await r.json();
+  } catch (e) {
+    mount.innerHTML = '<p class="hint">Could not load ' + esc(LEARN_SOURCES[slug] || slug) + '.</p>';
+    return;
+  }
+  // Re-query: renderDocs() can run again while the fetch is in flight
+  // (initial load renders once bare and once from applyHash), replacing
+  // #doc-body — the mount captured above may be detached by then.
+  const mountEl = document.querySelector('.learn-mount[data-learn="' + slug + '"]');
+  if (!mountEl) return;
+  const wrap = document.createElement('div');
+  wrap.className = 'learn-' + slug;
+  const style = document.createElement('style');
+  style.dataset.learnStyle = slug;
+  style.textContent = frag.css;
+  document.head.appendChild(style);
+  wrap.innerHTML = frag.html;
+  const note = document.createElement('p');
+  note.className = 'hint';
+  note.style.cssText = 'margin:14px 0 0;font-size:12px;color:#5c6b6a';
+  note.innerHTML = 'Source of truth: <code>' + esc(LEARN_SOURCES[slug]) + '</code> — rendered inline; '
+    + '<a href="' + LEARN_ROUTES[slug] + '" target="_blank" rel="noopener">open the standalone page</a>.';
+  wrap.appendChild(note);
+  mountEl.appendChild(wrap);
+  if (!wrap.isConnected) return; // replaced again mid-mount; a newer mount owns the tab
+  learnMounted = true;
+  // The tour initialises on DOMContentLoaded, which has long fired by now:
+  // capture those registrations and run them once the scripts are in.
+  const dcl = [];
+  const origAdd = document.addEventListener.bind(document);
+  document.addEventListener = (type, fn, ...rest) => {
+    if (type === 'DOMContentLoaded') dcl.push(fn); else origAdd(type, fn, ...rest);
+  };
+  const bodyChildrenBefore = new Set(document.body.children);
+  for (const src of frag.scripts) {
+    const s = document.createElement('script');
+    // Isolate the page's top-level consts/functions (state, eng, sim1, …)
+    // from the app's global scope — an iframe used to provide that wall.
+    s.textContent = ';(function(){' + String.fromCharCode(10) + src + String.fromCharCode(10) + '})();';
+    document.body.appendChild(s);
+  }
+  document.addEventListener = origAdd;
+  window.onerror = null; // the parallel page installs its own; don't leak it
+  for (const el of [...document.body.children]) {
+    if (!bodyChildrenBefore.has(el) && el.tagName !== 'SCRIPT') wrap.appendChild(el);
+  }
+  for (const fn of dcl) { try { fn(); } catch (e) { console.error(e); } }
 }
 function renderDocHardware() {
   const cardS = (x, y, w, h, stroke) =>
@@ -5843,6 +6005,17 @@ class OptimizerHandler(BaseHTTPRequestHandler):
                     conn.close()
             self._send_json(200, {"counts": counts,
                                   "schema_version": schema_version})
+            return
+        if path == "/api/learn_fragment":
+            # One of the three learning pages, extracted for inline mounting
+            # in the Documentation body (CSS scoped, scripts returned for
+            # in-place execution). The /assets/* full-page routes remain.
+            slug = parse_qs(urlparse(self.path).query).get("slug", [""])[0]
+            frag = _learning_fragment(slug)
+            if frag is None:
+                self._send_json(404, {"error": "unknown learning fragment"})
+            else:
+                self._send_json(200, frag)
             return
         if path == "/api/optimize_suite_latest":
             # Re-attach on page load: the newest run (active, or the newest

@@ -3,17 +3,19 @@
 The Scoring Engine tab used to carry a real-network fixture snapshot (network 7
 "Test MI Comm") plus the geo coordinate asset. Both are gone: the toy network is
 the single example on the tab, and Part B numbers name their measured scope.
-The Engine Tour sub-tab (added 2026-12-09) embeds docs/learning/engine_tour.html
-at /assets/engine-tour — same fixed-name, read-once contract as the architecture
-diagram; the tour's own gates live with it in docs/learning/. The Parallel
-Sections sub-tab (added 2026-12-13) embeds docs/learning/parallel_sections.html
-at /assets/parallel-sections on the same contract. The Search Strategy sub-tab
-(added 2026-12-21) embeds docs/learning/search_strategy.html at
-/assets/search-strategy on the same contract.
+The three learning sub-tabs render inline in the Documentation body (2026-12-27,
+replacing iframes): the server extracts each docs/learning/*.html page's
+<style>, body and <script>s (CSS scoped under .learn-<slug>) via
+/api/learn_fragment, and the client mounts it in place. The standalone
+/assets/engine-tour, /assets/parallel-sections and /assets/search-strategy
+routes still serve the files (same fixed-name, read-once contract as the
+architecture diagram); the tour's own gates live with it in docs/learning/.
 """
 
 from roster_optimizer.web_app import (
     HTML,
+    _learning_fragment,
+    _scope_css,
     engine_tour_html_bytes,
     parallel_sections_html_bytes,
     search_strategy_html_bytes,
@@ -38,10 +40,33 @@ def test_page_size_tripwire():
 
 
 def test_engine_tour_tab_is_wired():
-    """The Engine Tour sub-tab exists and points at the fixed-name asset route."""
+    """The Engine Tour sub-tab renders inline (no iframe), mounted in place."""
     assert "{ id: 'tour'" in HTML, "DOC_TABS lost the Engine Tour entry"
     assert "function renderDocTour" in HTML, "renderDocTour is missing"
-    assert 'src="/assets/engine-tour"' in HTML, "the tour iframe lost its asset route"
+    assert 'data-learn="tour"' in HTML, "renderDocTour lost its mount point"
+    assert 'src="/assets/engine-tour"' not in HTML, "the tour must not be an iframe"
+    assert "async function mountLearn" in HTML, "mountLearn is missing"
+
+
+def test_learning_fragment_extraction():
+    """Fragments carry scoped CSS, script-free markup, and the page's scripts."""
+    frag = _learning_fragment("tour")
+    assert frag is not None
+    assert frag["css"].startswith(".learn-tour {"), "CSS must be scoped to the wrapper"
+    assert ".learn-tour body" not in frag["css"]
+    assert "<script" not in frag["html"], "scripts must ship separately"
+    assert frag["scripts"], "the tour simulator script was not extracted"
+    assert "The Native Scoring Engine" in frag["html"]
+    assert _learning_fragment("nope") is None
+
+
+def test_scope_css_scopes_selectors():
+    css = _scope_css("body { margin: 0 } :root { --x: 1 } .a, #b:hover { color: red }"
+                     " @media (max-width: 600px) { body { margin: 1px } }", ".learn-x")
+    assert ".learn-x { margin: 0 }" in css
+    assert ".learn-x { --x: 1 }" in css
+    assert ".learn-x .a, .learn-x #b:hover { color: red }" in css
+    assert "@media (max-width: 600px)" in css and ".learn-x { margin: 1px }" in css
 
 
 def test_engine_tour_asset_is_installed():
@@ -53,10 +78,11 @@ def test_engine_tour_asset_is_installed():
 
 
 def test_parallel_sections_tab_is_wired():
-    """The Parallel Sections sub-tab exists and points at the fixed-name asset route."""
+    """The Parallel Sections sub-tab renders inline (no iframe), mounted in place."""
     assert "{ id: 'parallel'" in HTML, "DOC_TABS lost the Parallel Sections entry"
     assert "function renderDocParallel" in HTML, "renderDocParallel is missing"
-    assert 'src="/assets/parallel-sections"' in HTML, "the parallel-sections iframe lost its asset route"
+    assert 'data-learn="parallel"' in HTML, "renderDocParallel lost its mount point"
+    assert 'src="/assets/parallel-sections"' not in HTML, "must not be an iframe"
 
 
 def test_parallel_sections_asset_is_installed():
@@ -77,10 +103,11 @@ def test_motivations_tab_is_first_and_wired():
 
 
 def test_search_strategy_tab_is_wired():
-    """The Search Strategy sub-tab exists and points at the fixed-name asset route."""
+    """The Search Strategy sub-tab renders inline (no iframe), mounted in place."""
     assert "{ id: 'search'" in HTML, "DOC_TABS lost the Search Strategy entry"
     assert "function renderDocSearch" in HTML, "renderDocSearch is missing"
-    assert 'src="/assets/search-strategy"' in HTML, "the search-strategy iframe lost its asset route"
+    assert 'data-learn="search"' in HTML, "renderDocSearch lost its mount point"
+    assert 'src="/assets/search-strategy"' not in HTML, "must not be an iframe"
 
 
 def test_background_sections_are_inline_on_motivations():
