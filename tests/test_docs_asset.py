@@ -12,14 +12,20 @@ routes still serve the files (same fixed-name, read-once contract as the
 architecture diagram); the tour's own gates live with it in docs/learning/.
 """
 
+from pathlib import Path
+
 from roster_optimizer.web_app import (
     HTML,
     _learning_fragment,
     _scope_css,
+    demo_agenda_md_bytes,
     engine_tour_html_bytes,
     parallel_sections_html_bytes,
     search_strategy_html_bytes,
 )
+
+WEB_APP = Path(__file__).resolve().parents[1].joinpath(
+    "src/roster_optimizer/web_app.py").read_text()
 
 
 def test_page_carries_one_example():
@@ -34,9 +40,33 @@ def test_page_size_tripwire():
     # integrated inline on the Motivations page (2026-12-26, replacing the
     # embedded asset). 175,083 bytes after the 2026-12-27 audit fixes
     # (hash routing, live table counts, suite staleness, display names).
+    # 182,192 bytes after the P0-3/4/5 polish (2026-12-27): one display
+    # casing formatter set, mobile table-scroll wraps, provenance line.
+    # 191,679 bytes after the P1 polish: onboarding empty state, CSV
+    # export + undo toast, live universe filters, a11y + print CSS.
+    # 199,440 bytes after the Networks accordion (variant A): whole-card
+    # expansion, definition grid, detail cache, editor mounted inside the
+    # card instead of a separate panel.
+    # 206,322 bytes after the UI consistency pass: shared header spacing,
+    # Roster row expansion + rail bars, Optimization control widths,
+    # Universe pager grouping, Docs segmented tab bar.
+    # 211,335 bytes after the Demo Agenda tab: /assets/demo-agenda route,
+    # in-place Markdown renderer, agenda light-paper CSS.
     # The one-example assertions above are the real guard; this number is
     # the tripwire against unreviewed growth.
-    assert len(HTML) < 178_000, f"page grew to {len(HTML)} bytes"
+    assert len(HTML) < 215_000, f"page grew to {len(HTML)} bytes"
+
+
+def test_demo_agenda_tab_is_wired():
+    """The Demo Agenda tab renders the .md file in place (single source)."""
+    assert "{ id: 'agenda'" in HTML, "DOC_TABS lost the Demo Agenda entry"
+    assert "function renderDocAgenda" in HTML, "renderDocAgenda is missing"
+    assert "async function mountAgenda" in HTML, "mountAgenda is missing"
+    assert "fetch('/assets/demo-agenda')" in HTML, "agenda must fetch the served file"
+    assert "def demo_agenda_md_bytes" in WEB_APP, "loader is missing"
+    assert 'path == "/assets/demo-agenda"' in WEB_APP, "route is missing"
+    data = demo_agenda_md_bytes()
+    assert data and b"# Roster Optimizer" in data, "agenda file not installed"
 
 
 def test_engine_tour_tab_is_wired():

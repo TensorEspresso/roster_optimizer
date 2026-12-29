@@ -23,10 +23,10 @@ FORBIDDEN = {
 }
 
 REQUIRED = [
-    r"Entities in network \(\$\{n\.entity_count \|\| 0\}\)",   # the button
+    r"Entities in network: \$\{n\.entity_count \|\| 0\}",      # the header chip
     r"Members \(people\)",                                     # the score table
     r"Entities in network</th>",                               # the score table
-    r"objective: adequacy \$\{adeq\} / access \$\{acc\}",       # per card
+    r"Objective \$\{adeq\} / \$\{acc\}",                       # per card (header chip)
     r"suite weight ×\$\{n\.suite_weight\}",                     # header, not "weight"
     r"members \(people\)",                                     # scope line
 ]

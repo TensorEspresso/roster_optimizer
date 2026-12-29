@@ -244,7 +244,7 @@ roster_optimizer/
 │   ├── build_real_database.py # National builder: CMS NPD + QHP → data/roster_real.db
 │   ├── import_county_types.py # Populates counties (urban/suburban/rural from QHP countyclass)
 │   └── bench_scoring_engine.py # Engine phase-timing bench (writes the engine/bench baselines)
-└── tests/                     # 21 files, 92 tests — schema, roster/LOB, network scope/service/staleness, engine gates, markup/terminology, suite objective + suite optimizer
+└── tests/                     # 25 files, 140 tests — schema, roster/LOB, network scope/service/staleness, engine gates, markup/terminology, suite objective + suite optimizer
 ```
 
 ## Development
@@ -252,7 +252,7 @@ roster_optimizer/
 ```bash
 ruff check .                   # Lint (use --fix --unsafe-fixes)
 mypy src/roster_optimizer     # Type check (disallow_untyped_defs = false)
-python -m pytest tests/       # 92 tests — schema, roster/LOB, network scope/service/staleness, engine gates, markup/terminology, suite objective + suite optimizer
+python -m pytest tests/       # 140 tests — schema, roster/LOB, network scope/service/staleness, engine gates, markup/terminology, suite objective + suite optimizer
 ```
 
 ## License

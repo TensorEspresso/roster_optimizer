@@ -126,6 +126,26 @@ def search_strategy_html_bytes() -> bytes | None:
     return _search_strategy_html
 
 
+# The demo agenda is served at /assets/demo-agenda as Markdown. Same
+# fixed-name, read-once contract; the tab renders it in place so the .md
+# stays the single source of truth.
+_demo_agenda_md: bytes | None = None
+_demo_agenda_md_read = False
+
+
+def demo_agenda_md_bytes() -> bytes | None:
+    """docs/presentation_agenda_2027-01-06.md, or None when not installed."""
+    global _demo_agenda_md, _demo_agenda_md_read
+    if not _demo_agenda_md_read:
+        _demo_agenda_md_read = True
+        try:
+            _demo_agenda_md = (Path(__file__).resolve().parents[2]
+                               / "docs" / "presentation_agenda_2027-01-06.md").read_bytes()
+        except OSError:
+            _demo_agenda_md = None
+    return _demo_agenda_md
+
+
 def _scope_selector(sel: str, scope: str) -> str:
     """Prefix one CSS selector with the learn-page wrapper class."""
     s = sel.strip()
@@ -1955,6 +1975,7 @@ def _suite_proposal_snapshot(db_path, row: dict) -> dict:
         "continued_from": payload.get("continued_from"),
         "base_moves": [],
         "elapsed": payload.get("elapsed"),
+        "searched_at": row.get("created_at"),
         "result": payload,
         "proposal_id": row["id"],
         "stale": payload["stale"],
@@ -2342,6 +2363,7 @@ def _suite_progress(run_id: str, db_path=None) -> dict | None:
             "continued_from": rec.get("continued_from"),
             "base_moves": [dict(m) for m in rec.get("base_moves") or []],
             "elapsed": elapsed,
+            "searched_at": time.strftime('%Y-%m-%d %H:%M:%S', time.gmtime(rec['t0'])) if rec.get('t0') else None,
             "proposal_id": rec.get("proposal_id"),
             "stale": stale,
             "result": rec["result"],
@@ -2609,7 +2631,7 @@ HTML = """<!DOCTYPE html>
   /* D theme — dark workspace: top-bar nav, dark canvas, teal accent, light doc paper. */
   :root { color-scheme: dark;
     --bg:#0a0f1a; --surface:#0f1626; --surface-2:#121b2c; --border:#1e2a3d; --border-soft:#172135;
-    --ink:#e7ecf5; --muted:#93a1b5; --faint:#64748b;
+    --ink:#e7ecf5; --muted:#93a1b5; --faint:#8296ad;
     --accent:#2dd4bf; --accent-strong:#5eead4; --accent-soft:#0c2b28; --accent-ink:#04211d;
     --btn:#2dd4bf; --btn-ink:#04211d; --btn-hover:#5eead4;
     --radius:14px; --row-hover:#121b2c;
@@ -2648,6 +2670,27 @@ HTML = """<!DOCTYPE html>
   .main-head { display: flex; align-items: baseline; gap: 14px; margin-bottom: 16px; }
   .main-head h1 { font-size: 22px; margin: 0; }
   .main-head .sub { color: var(--muted); font-size: 13px; margin: 0; }
+  .provenance { font-size: 11px; color: var(--muted); margin: -8px 0 14px; }
+  .undo-toast { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%);
+                z-index: 60; display: flex; align-items: center; gap: 10px;
+                background: var(--surface-2); border: 1px solid var(--border);
+                border-radius: 10px; padding: 9px 12px; font-size: 12.5px;
+                box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45); max-width: calc(100vw - 32px); }
+  /* Empty-roster onboarding: three numbered steps instead of a definition. */
+  .onboarding { padding: 6px 0 2px; }
+  .onboarding-title { font-size: 13.5px; font-weight: 700; margin: 0 0 12px; }
+  .onboarding-steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+  .ob-step { display: flex; gap: 10px; background: var(--surface-2); border: 1px solid var(--border);
+             border-radius: var(--radius); padding: 12px; font-size: 12.5px; }
+  .ob-step p { color: var(--muted); margin: 4px 0 10px; line-height: 1.45; }
+  .ob-step a { text-decoration: none; display: inline-block; padding: 4px 10px;
+               border: 1px solid var(--border); border-radius: 6px;
+               background: var(--surface); color: var(--ink); font-size: 11.5px; font-weight: 600; }
+  .ob-step a:hover { background: var(--surface-2); }
+  .ob-num { flex-shrink: 0; width: 22px; height: 22px; border-radius: 99px; background: var(--accent);
+            color: var(--accent-ink); font-weight: 800; font-size: 12px;
+            display: flex; align-items: center; justify-content: center; }
+  @media (max-width: 700px) { .onboarding-steps { grid-template-columns: minmax(0, 1fr); } }
   .view { display: none; }
   .view.active { display: block; }
   @media (max-width: 900px) {
@@ -2657,13 +2700,34 @@ HTML = """<!DOCTYPE html>
     .tb-foot { display: none; }
     .main { padding: 16px; }
   }
-  /* Documentation renders as light paper on the dark canvas — figures are embedded assets. */
-  .doc-tabs { display: flex; gap: 8px; flex-wrap: wrap; }
-  .doc-tab { border: 1px solid var(--border); padding: 6px 14px; border-radius: 16px;
-             cursor: pointer; font-size: 13px; background: var(--surface); color: var(--muted); }
-  .doc-tab.on { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+  /* Documentation renders as light paper on the dark canvas — figures are embedded assets.
+     The tab bar itself stays on the dark canvas and mirrors the top-bar active
+     state: one segmented control, active tab filled with the accent. */
+  .doc-tabs { display: inline-flex; gap: 3px; flex-wrap: wrap; background: var(--surface);
+              border: 1px solid var(--border); border-radius: 999px; padding: 3px; }
+  .doc-tab { border: 0; padding: 7px 14px; border-radius: 999px;
+             cursor: pointer; font-size: 13px; font-weight: 600; background: transparent; color: var(--muted); }
+  .doc-tab:hover { color: var(--ink); }
+  .doc-tab.on { background: var(--accent); color: var(--accent-ink); font-weight: 700; }
+  .doc-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   #doc-body { background: #fbfdfd; border: 1px solid var(--border); border-radius: var(--radius);
               padding: 16px 18px; color: #31423f; }
+  /* Demo Agenda: rendered Markdown, same light-paper palette as the docs. */
+  .agenda-md h1 { font-size: 20px; color: #0b5d54; margin: 0 0 12px; }
+  .agenda-md h2 { font-size: 15px; color: #0b5d54; margin: 22px 0 8px; }
+  .agenda-md h3 { font-size: 13px; color: #0b5d54; margin: 16px 0 6px; }
+  .agenda-md p { line-height: 1.55; margin: 8px 0; }
+  .agenda-md hr { border: 0; border-top: 1px solid #dfe7e5; margin: 18px 0; }
+  .agenda-md blockquote { border-left: 3px solid #2dd4bf; background: #eef6f4;
+                          margin: 12px 0; padding: 10px 14px; border-radius: 0 8px 8px 0; }
+  .agenda-md blockquote p { margin: 0; }
+  .agenda-md ul, .agenda-md ol { line-height: 1.55; margin: 8px 0; padding-left: 22px; }
+  .agenda-md li { margin: 4px 0; }
+  .agenda-md code { background: #eef3f2; border-radius: 4px; padding: 1px 5px; font-size: 12px; }
+  .agenda-md table { border-collapse: collapse; width: 100%; font-size: 12.5px; margin: 10px 0; }
+  .agenda-md th { text-align: left; color: #0b5d54; font-size: 11px; text-transform: uppercase;
+                  letter-spacing: .04em; padding: 6px 10px 6px 0; border-bottom: 1px solid #c3d2ce; }
+  .agenda-md td { padding: 7px 10px 7px 0; border-bottom: 1px solid #eef0ec; vertical-align: top; }
   .doc-fig { border: 1px solid #dfe7e5; border-radius: 10px; padding: 12px 14px;
              margin-bottom: 14px; background: #fbfdfd; }
   .doc-fig h3 { margin: 0 0 8px; font-size: 12px; color: #0b5d54;
@@ -2726,14 +2790,15 @@ HTML = """<!DOCTYPE html>
   button { background: var(--btn); color: var(--btn-ink); border: none; border-radius: 8px;
            padding: 8px 14px; font-size: 12.5px; font-weight: 600; cursor: pointer; }
   button:hover { background: var(--btn-hover); }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
   button:disabled { opacity: 0.45; cursor: default; }
   button.small { padding: 4px 9px; font-size: 11.5px; border-radius: 6px; }
   button.ghost { background: var(--surface); color: var(--ink); border: 1px solid var(--border); }
   button.ghost:hover { background: var(--surface-2); }
   table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
   th { text-align: left; font-size: 11px; text-transform: uppercase; color: var(--muted); letter-spacing: 0.4px;
-       padding: 0 8px 8px 0; border-bottom: 1px solid var(--border); }
-  td { padding: 7px 8px 7px 0; border-bottom: 1px solid var(--border-soft); vertical-align: middle; }
+       padding: 0 14px 8px 0; border-bottom: 1px solid var(--border); }
+  td { padding: 7px 14px 7px 0; border-bottom: 1px solid var(--border-soft); vertical-align: middle; }
   tr:last-child td { border-bottom: none; }
   tbody tr:hover td { background: var(--row-hover); }
   .badge { display: inline-block; padding: 2px 8px; background: var(--com-bg); color: var(--com-ink);
@@ -2749,8 +2814,12 @@ HTML = """<!DOCTYPE html>
   .payer-rollup .n { color: var(--accent); }
   .payer-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
   .payer-table th { text-align: left; color: var(--muted); font-size: 10.5px; text-transform: uppercase;
-                    letter-spacing: 0.06em; padding: 6px 8px 6px 0; border-bottom: 1px solid var(--border); }
-  .payer-table td { padding: 7px 8px 7px 0; border-bottom: 1px solid var(--border-soft); vertical-align: middle; }
+                    letter-spacing: 0.06em; padding: 6px 14px 6px 0; border-bottom: 1px solid var(--border);
+                    white-space: nowrap; }
+  .payer-table td { padding: 7px 14px 7px 0; border-bottom: 1px solid var(--border-soft); vertical-align: middle; }
+  /* Numeric columns keep a minimum width so uppercase headers never collide
+     with their neighbour when the split layout squeezes the table. */
+  .payer-table th.num, .payer-table td.num { min-width: 92px; }
   .payer-table tr:last-child td { border-bottom: none; }
   .universe-toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 10px 0;
     /* Keep filters + pager reachable while scrolling a 50-row page: the
@@ -2759,8 +2828,13 @@ HTML = """<!DOCTYPE html>
   .universe-toolbar input, .universe-toolbar select {
     padding: 7px 9px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-2);
     color: var(--ink); font: inherit; font-size: 12.5px; min-width: 150px; flex: 1; }
-  .universe-toolbar input[type="search"] { flex: 2; min-width: 200px; }
+  .universe-toolbar input[type="search"] { flex: 2; min-width: 240px; }
+  /* Filters on the left, one pager cluster on the right (divider included). */
+  .uni-filters { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; flex: 1 1 auto; min-width: 0; }
+  .uni-pager { display: flex; gap: 6px; align-items: center; flex: none;
+               border-left: 1px solid var(--border); padding-left: 12px; white-space: nowrap; }
   .universe-toolbar .pager-info { font-size: 11.5px; color: var(--muted); white-space: nowrap; }
+  @media (max-width: 900px) { .uni-pager { border-left: none; padding-left: 0; } }
   .lob-badge { display: inline-block; background: var(--com-bg); color: var(--com-ink);
                border: 1px solid #164e48; border-radius: 999px; padding: 2px 9px; font-size: 10.5px;
                font-weight: 600; margin-right: 4px; margin-bottom: 2px; white-space: nowrap; }
@@ -2778,7 +2852,44 @@ HTML = """<!DOCTYPE html>
   .net-card { border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: var(--radius);
               padding: 12px 14px; margin: 10px 0; background: var(--surface-2); }
   .net-card.unscored { border-left-color: var(--warn-ink); }
+  .net-card.open { border-color: #164e48; box-shadow: 0 0 0 1px #164e48, 0 10px 30px rgba(0,0,0,.35); }
   .net-card-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 2px; }
+  /* Accordion A: the whole header toggles the card in place. */
+  .net-head { display: flex; align-items: center; gap: 12px; cursor: pointer; user-select: none; }
+  .net-head:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 8px; }
+  .net-head .titles { flex: 1; min-width: 0; }
+  .net-head .nm { font-size: 15.5px; font-weight: 700; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .net-chips { display: flex; gap: 5px; flex-wrap: wrap; margin-top: 5px; }
+  .net-chip { display: inline-flex; align-items: center; background: var(--surface-3, #16223a);
+              border: 1px solid var(--border); color: var(--muted); border-radius: 999px;
+              padding: 3px 9px; font-size: 11.5px; font-weight: 600; white-space: nowrap; }
+  .net-chip.teal { background: var(--accent-soft); border-color: #164e48; color: var(--accent); }
+  .net-chip.amber { background: var(--warn-bg); border-color: #5a4313; color: var(--warn-ink); }
+  .net-dot { width: 9px; height: 9px; border-radius: 50%; flex: none; }
+  .net-dot.ok { background: var(--accent); box-shadow: 0 0 8px rgba(45,212,191,.7); }
+  .net-dot.warn { background: var(--warn-ink); box-shadow: 0 0 8px rgba(240,180,92,.6); }
+  .net-score-big { text-align: right; flex: none; }
+  .net-score-big .big { font-size: 20px; font-weight: 800; font-variant-numeric: tabular-nums; color: var(--accent-strong); }
+  .net-score-big .lbl { font-size: 10.5px; color: var(--faint); text-transform: uppercase; letter-spacing: .5px; }
+  .net-chevron { color: var(--faint); font-size: 13px; transition: transform .25s ease; flex: none; }
+  .net-head[aria-expanded="true"] .net-chevron { transform: rotate(180deg); }
+  .net-expand { display: grid; grid-template-rows: 0fr; transition: grid-template-rows .32s ease; }
+  .net-expand.open { grid-template-rows: 1fr; }
+  .net-expand > .net-expand-inner { overflow: hidden; min-height: 0; }
+  .net-expand-inner > .net-body { padding-top: 14px; border-top: 1px solid var(--border-soft); margin-top: 12px; }
+  .net-def-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 14px; }
+  @media (max-width: 760px) { .net-def-grid { grid-template-columns: 1fr 1fr; } }
+  .net-def-cell { background: var(--surface); border: 1px solid var(--border-soft); border-radius: 10px; padding: 10px 12px; }
+  .net-def-cell .k { font-size: 10.5px; text-transform: uppercase; letter-spacing: .5px; color: var(--faint);
+                     font-weight: 700; margin-bottom: 4px; }
+  .net-def-cell .v { font-size: 13px; line-height: 1.45; }
+  .net-def-cell .v .sub2 { color: var(--muted); font-size: 11.5px; }
+  .net-mem-grid { display: grid; grid-template-columns: 1.15fr 1fr; gap: 14px; margin-top: 8px; }
+  @media (max-width: 760px) { .net-mem-grid { grid-template-columns: 1fr; } }
+  .net-foot { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 14px; }
+  /* The editor lives inside the expanded card now (no separate panel). */
+  #net-editor-panel { border: 1px solid var(--accent); border-radius: 12px; padding: 14px 16px; margin: 14px 0 0; }
+  #net-editor-panel .net-form { margin-top: 4px; }
   details.sec { border-bottom: 1px solid var(--border-soft); padding-bottom: 12px; margin-bottom: 12px; }
   details.sec:last-of-type { border-bottom: none; padding-bottom: 0; margin-bottom: 0; }
   details.sec summary { list-style: none; cursor: pointer; display: flex; align-items: center;
@@ -2825,10 +2936,54 @@ HTML = """<!DOCTYPE html>
   .lines { display: flex; flex-direction: column; gap: 7px; }
   .line { display: flex; justify-content: space-between; gap: 10px; font-size: 12.5px; }
   .line b { font-variant-numeric: tabular-nums; }
+  /* Roster row expansion (accordion, same pattern as Networks): the detail
+     row carries the per-network breakdown the tooltips used to hold. */
+  .row-toggle { border: 1px solid transparent; background: none; color: var(--faint);
+                font-size: 12px; padding: 2px 5px; border-radius: 6px; vertical-align: middle; }
+  .row-toggle:hover { border-color: var(--border); color: var(--accent-strong); background: var(--surface-2); }
+  .row-toggle .chev { display: inline-block; transition: transform .2s ease; }
+  .row-toggle[aria-expanded="true"] .chev { transform: rotate(180deg); }
+  tr.roster-detail td { background: var(--surface); padding: 12px 14px 14px 34px; }
+  tr.roster-detail:hover td { background: var(--surface); }
+  .roster-detail-inner .payer-table { font-size: 12px; }
+  .roster-detail-inner .payer-table th { padding-top: 2px; }
+  /* Rail: one network per block, members coverage as a bar, not a sentence. */
+  .rail .net-block { padding: 8px 0; border-bottom: 1px solid var(--border-soft); }
+  .rail .net-block:last-of-type { border-bottom: none; }
+  .rail .net-block .top { display: flex; justify-content: space-between; gap: 10px; font-size: 12.5px; }
+  .rail .net-block .top b { font-variant-numeric: tabular-nums; }
+  .rail .net-block .sub { font-size: 11.5px; color: var(--muted); margin-top: 2px; font-variant-numeric: tabular-nums; }
+  .mini-bar { height: 6px; border-radius: 999px; background: var(--track, #1a2436); overflow: hidden; margin-top: 6px; }
+  .mini-bar i { display: block; height: 100%; background: var(--accent); border-radius: 999px; }
+  .mini-bar i.low { background: var(--warn-ink); }
+  .lob-mix-row { margin-bottom: 10px; }
+  .lob-mix-row .top { display: flex; justify-content: space-between; font-size: 12.5px; }
+  .lob-mix-row .top b { font-variant-numeric: tabular-nums; }
   .hint { font-size: 11.5px; color: var(--faint); margin: 9px 0 0; line-height: 1.5; }
-  .compact td { height: 32px; padding: 7px 8px 7px 0; }
+  .compact td { height: 32px; padding: 7px 14px 7px 0; }
   .compact th.num, .compact td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
   .compact td.nm { max-width: 250px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* Plan tables scroll inside their panel instead of widening the page;
+     entity cells ellipsize (full identity stays in the title tooltip). */
+  .table-scroll .plan-table { min-width: 560px; }
+  .plan-table td.nm { max-width: 300px; }
+  @media print {
+    body { background: #fff; color: #000; }
+    .topbar, .tb-foot, .provenance, button, .infobtn, .universe-toolbar,
+    .status, .doc-tabs { display: none !important; }
+    .panel, .payer-roster, .strip, .net-card, .rail .panel {
+      background: #fff; color: #000; border-color: #999; }
+    .strip .v, .strip .k, .muted, .hint, .sub { color: #000; }
+    td, th { border-color: #999; }
+    .table-scroll { overflow: visible; }
+  }
+  @media (max-width: 600px) {
+    .main { padding: 12px; }
+    .compact td.nm { max-width: 170px; }
+    .universe-toolbar input, .universe-toolbar select { flex: 1 1 100%; min-width: 0; }
+    .universe-toolbar input[type="search"] { flex: 1 1 100%; }
+    .strip .s { min-width: 140px; }
+  }
   .compact th { white-space: nowrap; }
   /* Numeric headers stay on one line (SERVICING / MEMBERS SERVED / SCORE GAIN
      wrapped into squeezed two-liners); the table scrolls horizontally if
@@ -2878,6 +3033,11 @@ HTML = """<!DOCTYPE html>
     border-radius: 8px; padding: 7px 9px; font-size: 12.5px; }
   select option { background: var(--surface); color: var(--ink); }
   .sel-group > label { display: block; font-size: 12px; font-weight: 600; color: var(--muted); margin-bottom: 7px; }
+  /* Optimization control rows: one flex recipe, one numeric-input width. */
+  .opt-controls { display: flex; gap: 12px; align-items: flex-end; flex-wrap: wrap; }
+  .opt-controls .sel-group { margin: 0; }
+  .opt-input { width: 96px; }
+  .opt-controls select { width: 100%; }
   .sel-pills { display: flex; flex-wrap: wrap; gap: 5px; }
   .sel-actions { display: flex; flex-direction: column; gap: 6px; justify-content: center; }
   .sel-actions .btn { padding: 9px 18px; border-radius: 8px; border: none; background: var(--btn);
@@ -2895,14 +3055,14 @@ HTML = """<!DOCTYPE html>
       <div class="brand-mark">R</div>
       <div><span class="tb-name">Roster Optimizer</span><span class="tb-sub">Payer network planning</span></div>
     </div>
-    <nav class="tb-nav">
-      <a class="nav-item active" data-view="roster" href="#"><svg class="icon" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2.5" y="2.5" width="11" height="11" rx="2"/><path d="M5.5 6h5M5.5 8.5h5M5.5 11h3"/></svg>Roster</a>
+    <nav class="tb-nav" aria-label="Views">
+      <a class="nav-item active" data-view="roster" href="#" aria-current="page"><svg class="icon" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2.5" y="2.5" width="11" height="11" rx="2"/><path d="M5.5 6h5M5.5 8.5h5M5.5 11h3"/></svg>Roster</a>
       <a class="nav-item" data-view="networks" href="#"><svg class="icon" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="4" cy="4" r="2"/><circle cx="12" cy="5" r="2"/><circle cx="7" cy="12" r="2"/><path d="M5.6 5.2 10.4 10M6 3.6 10 4.4M4.6 5.8 6.4 10.2"/></svg>Networks</a>
       <a class="nav-item" data-view="optimization" href="#"><svg class="icon" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11"/><circle cx="6" cy="4.5" r="1.6"/><circle cx="10.5" cy="8" r="1.6"/><circle cx="5" cy="11.5" r="1.6"/></svg>Optimization</a>
       <a class="nav-item" data-view="universe" href="#"><svg class="icon" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="5.5"/><path d="M2.5 8h11M8 2.5c-4 4-4 7 0 11 4-4 4-7 0-11"/></svg>Healthcare Universe</a>
       <a class="nav-item" data-view="docs" href="#"><svg class="icon" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 3.5h4.5a1.5 1.5 0 0 1 1.5 1.5v8a1.2 1.2 0 0 0-1.2-1.2H3zM13 3.5H9.5a1.5 1.5 0 0 0-1.5 1.5v8a1.2 1.2 0 0 1 1.2-1.2H13z"/></svg>Documentation</a>
     </nav>
-    <div class="tb-foot">Real CMS data — 264,731 entities · 2.17M members · native C++ engine</div>
+    <div class="tb-foot" title=""></div>
   </header>
 
   <main class="main">
@@ -2911,13 +3071,15 @@ HTML = """<!DOCTYPE html>
     <p class="sub" id="view-subtitle">Payer-level master roster · contracted entities × LOBs</p>
     <div class="status" id="app-status"></div>
   </div>
+  <p class="provenance" id="provenance"></p>
 
   <div class="view active" data-view="roster">
   <div class="strip" id="payer-strip"></div>
   <div class="split">
     <div class="payer-roster" id="payer-roster" style="margin-bottom:0">
       <h2 class="panel-title">Payer roster <span class="muted" id="payer-count"></span>
-        <button class="infobtn" title="Every contracted entity across the payer, tagged with line of business. Geography and specialty scope live on the network, not here.">i</button>
+        <button class="small ghost" id="payer-export" title="Download the contracted roster as CSV">Export CSV</button>
+        <button type="button" class="infobtn" aria-label="About the payer roster" title="Every contracted entity across the payer, tagged with line of business. Geography and specialty scope live on the network, not here.">i</button>
       </h2>
       <div class="table-scroll">
       <table class="payer-table compact" id="payer-table">
@@ -2928,10 +3090,21 @@ HTML = """<!DOCTYPE html>
         <tbody id="payer-rows"></tbody>
       </table>
       </div>
-      <div class="muted" id="payer-empty" style="padding: 8px 0;">No entities contracted yet. Contract from the
-        <a href="#universe">Healthcare Universe</a> (Add), or run a
-        <a href="#optimization">suite optimization</a> and apply its plan — both write the roster here.</div>
-      <p class="hint">Hover a count for the per-network breakdown. <strong>Servicing providers</strong> counts records inside a network the entity belongs to that reach at least one of that network's members within its radius; <strong>Members served</strong> counts the members reached — that is the number that shows a real gap. A network name followed by <em>?</em> reaches the entity but the entity is not in it.</p>
+      <div class="onboarding" id="payer-empty">
+        <p class="onboarding-title">No entities contracted yet — start here</p>
+        <div class="onboarding-steps">
+          <div class="ob-step"><span class="ob-num">1</span>
+            <div><strong>Define a network</strong><p>Geography, specialties, radius rule and objective — scoring runs per network.</p>
+            <a class="small ghost" href="#networks">Open Networks</a></div></div>
+          <div class="ob-step"><span class="ob-num">2</span>
+            <div><strong>Contract entities</strong><p>Add from the Healthcare Universe, or let a suite optimization propose them.</p>
+            <a class="small ghost" href="#universe">Browse the Universe</a></div></div>
+          <div class="ob-step"><span class="ob-num">3</span>
+            <div><strong>Optimize &amp; apply</strong><p>Run a plan, review the ordered moves, then Apply — nothing writes until you do.</p>
+            <a class="small ghost" href="#optimization">Open Optimization</a></div></div>
+        </div>
+      </div>
+      <p class="hint" id="payer-hint">Click a row&rsquo;s chevron for the per-network breakdown. <strong>Servicing providers</strong> counts records inside a network the entity belongs to that reach at least one of that network's members within its radius; <strong>Members served</strong> counts the members reached — that is the number that shows a real gap. A network name followed by <em>?</em> reaches the entity but the entity is not in it.</p>
     </div>
     <div class="rail" id="roster-rail"></div>
   </div>
@@ -2941,28 +3114,33 @@ HTML = """<!DOCTYPE html>
     <div class="panel">
       <h2 class="panel-title" style="display:flex;align-items:center;gap:10px">Networks
         <button class="small" id="net-new">+ New network</button>
-        <button class="infobtn" title="A network is a stored definition — geography, specialties, LOBs, the radius rule in force, objective weights, network weight. Its score is computed once and stored; it is re-computed when the entities in the network change, not on every page load.">i</button></h2>
+        <button class="small ghost" id="net-export" title="Download all network definitions and stored scores as CSV">Export CSV</button>
+        <button type="button" class="infobtn" aria-label="About networks" title="A network is a stored definition — geography, specialties, LOBs, the radius rule in force, objective weights, network weight. Its score is computed once and stored; it is re-computed when the entities in the network change, not on every page load.">i</button></h2>
       <div id="net-suite-summary" style="margin-bottom:12px"></div>
       <div id="net-empty" class="muted">No networks yet — use <b>+ New network</b> above to define the first one (geography, specialties, radius rule, objective). Networks are the app's scope: scoring and optimization run over them.</div>
       <div id="net-list"></div>
     </div>
 
+    <!-- Editor home: the panel is DOM-moved into the expanded card it edits
+         (openNetEditor / mountNetEditor) and returned here when closed, so its
+         one-time listeners survive the move. It is never shown in place. -->
+    <div id="net-editor-home">
     <div class="panel" id="net-editor-panel" style="display:none">
       <h2 class="panel-title" id="net-editor-title">New network</h2>
       <div class="net-form">
         <div class="sel-group" style="margin-bottom:10px">
           <label>Name</label>
-          <input type="text" id="net-name" placeholder="e.g. SE Michigan — Commercial" size="34">
+          <input type="text" id="net-name" aria-label="Network name" placeholder="e.g. SE Michigan — Commercial" size="34">
         </div>
         <div class="sel-group" style="margin-bottom:10px">
           <label>States <span class="muted">type + Enter to add · click a chip to remove</span></label>
-          <input type="text" id="net-state-input" list="net-state-list" placeholder="add state…" autocomplete="off" size="14">
+          <input type="text" id="net-state-input" list="net-state-list" aria-label="Add state" placeholder="add state…" autocomplete="off" size="14">
           <datalist id="net-state-list"></datalist>
           <div id="net-state-chips" style="margin-top:5px"></div>
         </div>
         <div class="sel-group" style="margin-bottom:10px">
           <label>Counties <span class="muted">type + Enter to add · click a chip to remove · none selected = all in state</span></label>
-          <input type="text" id="net-county-input" list="net-county-list" placeholder="add county…" autocomplete="off" size="22">
+          <input type="text" id="net-county-input" list="net-county-list" aria-label="Add county" placeholder="add county…" autocomplete="off" size="22">
           <datalist id="net-county-list"></datalist>
           <div id="net-county-chips" style="margin-top:5px"></div>
         </div>
@@ -2977,7 +3155,7 @@ HTML = """<!DOCTYPE html>
         <div class="sel-group" style="margin-bottom:10px">
           <label>Radius</label>
           <label class="radio-row"><input type="radio" name="net-radius-mode" value="global" checked> Global radius — one value for every cell in the network
-            <input type="number" id="net-radius-miles" min="1" max="100" step="1" value="15"> mi</label>
+            <input type="number" id="net-radius-miles" aria-label="Global radius in miles" min="1" max="100" step="1" value="15"> mi</label>
           <label class="radio-row"><input type="radio" name="net-radius-mode" value="county_type"> County-type radii — one editable value per county type</label>
           <div id="net-radii-grid" style="display:none;margin:4px 0 2px 18px"></div>
         </div>
@@ -2986,8 +3164,8 @@ HTML = """<!DOCTYPE html>
           <div id="net-weights"></div>
         </div>
         <div class="sel-group" style="margin-bottom:10px">
-          <label>Network weight <span class="muted" title="How much this network counts in the objective across all your networks — its share of the collective optimization once the roster optimizer scores the whole suite together (Phase 3). Higher weight = more influence; equal weights = all networks matter equally.">ℹ relative importance in the all-networks objective (used by the collective optimizer)</span></label>
-          <input type="number" id="net-suite-weight" min="0" max="10" step="0.1" value="1" size="4">
+          <label>Network weight <span class="muted" title="How much this network counts in the objective across all your networks — its share of the collective optimization once the roster optimizer scores the whole suite together. Higher weight = more influence; equal weights = all networks matter equally.">ℹ relative importance in the all-networks objective (used by the collective optimizer)</span></label>
+          <input type="number" id="net-suite-weight" aria-label="Network weight" min="0" max="10" step="0.1" value="1" size="4">
         </div>
         <div class="sel-actions" style="margin-top:12px">
           <button id="net-save" class="btn">Save network</button>
@@ -2995,6 +3173,7 @@ HTML = """<!DOCTYPE html>
         </div>
       </div>
     </div>
+    </div><!-- /net-editor-home -->
 
   </div><!-- /view[networks] -->
 
@@ -3007,18 +3186,18 @@ HTML = """<!DOCTYPE html>
       gain beats its cost. The plan builds itself in this panel while the search runs; the search writes
       nothing. Review the plan, then apply: applying is the step that writes the contracts and the
       membership, and rescores each network. Until you apply, nothing changes.</p>
-      <div style="display:flex; gap:12px; align-items:flex-end; flex-wrap:wrap">
-        <div class="sel-group" style="margin:0">
+      <div class="opt-controls">
+        <div class="sel-group">
           <label>Contract cost</label>
-          <input type="number" id="suite-cost" min="0" step="0.01" value="0.01" style="width:84px">
+          <input type="number" id="suite-cost" class="opt-input" aria-label="Contract cost" min="0" step="0.01" value="0.01">
         </div>
-        <div class="sel-group" style="margin:0">
+        <div class="sel-group">
           <label>Extend cost</label>
-          <input type="number" id="suite-extend-cost" min="0" step="0.001" value="0.005" title="Cost of amending an existing contract into a new LoB — capped at the contract cost" style="width:84px">
+          <input type="number" id="suite-extend-cost" class="opt-input" aria-label="Extend cost" min="0" step="0.001" value="0.005" title="Cost of amending an existing contract into a new LoB — capped at the contract cost">
         </div>
-        <div class="sel-group" style="margin:0">
+        <div class="sel-group">
           <label>Rounds</label>
-          <input type="number" id="suite-rounds" min="1" max="200" value="20" title="Max contracts proposed per run — restart, or continue from the plan on the panel" style="width:72px">
+          <input type="number" id="suite-rounds" class="opt-input" aria-label="Rounds" min="1" max="200" value="20" title="Max contracts proposed per run — restart, or continue from the plan on the panel">
         </div>
         <button id="suite-run" class="btn" style="margin-bottom:2px">Optimize suite</button>
         <button id="suite-continue" class="btn" style="margin-bottom:2px" disabled
@@ -3034,10 +3213,10 @@ HTML = """<!DOCTYPE html>
       the contracted roster — those holding the network's target LOBs — ordered by each add's weighted
       gain under the network's own objective. Review the plan, then apply it: applying writes the
       membership and rescores the network. Nothing runs by itself.</p>
-      <div style="display:flex; gap:12px; align-items:flex-end; flex-wrap:wrap">
-        <div class="sel-group" style="margin:0; flex:1; min-width:240px">
+      <div class="opt-controls">
+        <div class="sel-group" style="flex:1; min-width:240px">
           <label>Network</label>
-          <select id="optnet-select" style="width:100%"></select>
+          <select id="optnet-select" aria-label="Network"></select>
         </div>
         <button id="optnet-run" class="btn" style="margin-bottom:2px">Optimize membership</button>
       </div>
@@ -3051,24 +3230,27 @@ HTML = """<!DOCTYPE html>
     <div class="strip" id="universe-strip"></div>
     <div class="payer-roster" id="universe-panel" style="margin-bottom:0">
       <h2 class="panel-title">Healthcare Universe <span class="muted" id="universe-count"></span>
-        <button class="infobtn" title="Every entity nationwide, independent of the geography scope — the scope only drives live scoring. LOB tags are contract-level and live on the roster, so the universe shows none. Add contracts an entity to the payer roster; out-of-scope entities go live in the engine the moment a geography covers them.">i</button>
+        <button type="button" class="infobtn" aria-label="About the Healthcare Universe" title="Every entity nationwide, independent of the geography scope — the scope only drives live scoring. LOB tags are contract-level and live on the roster, so the universe shows none. Add contracts an entity to the payer roster; out-of-scope entities go live in the engine the moment a geography covers them.">i</button>
       </h2>
       <div class="universe-toolbar" id="universe-toolbar">
-        <input type="search" id="uni-q" placeholder="Search entity name (filters as you type)…">
-        <select id="uni-state"><option value="">All states</option></select>
-        <select id="uni-specialty"><option value="">All specialties</option></select>
-        <select id="uni-sort" title="Order of the list">
-          <option value="providers">Most providers</option>
-          <option value="providers_asc">Fewest providers</option>
-          <option value="name">Name A–Z</option>
-        </select>
-        <input type="search" id="uni-county" list="uni-county-list" placeholder="County (e.g. wayne)…">
-        <datalist id="uni-county-list"></datalist>
-        <button class="small" id="uni-apply">Apply</button>
-        <button class="small ghost" id="uni-reset">Reset</button>
-        <button class="small ghost" id="uni-prev">‹ Prev</button>
-        <button class="small ghost" id="uni-next">Next ›</button>
-        <span class="pager-info" id="uni-page-info"></span>
+        <div class="uni-filters">
+          <input type="search" id="uni-q" aria-label="Search entity name (filters as you type)" placeholder="Search entity name…">
+          <select id="uni-state" aria-label="State"><option value="">All states</option></select>
+          <select id="uni-specialty" aria-label="Specialty"><option value="">All specialties</option></select>
+          <select id="uni-sort" aria-label="Sort order" title="Order of the list">
+            <option value="providers">Most providers</option>
+            <option value="providers_asc">Fewest providers</option>
+            <option value="name">Name A–Z</option>
+          </select>
+          <input type="search" id="uni-county" list="uni-county-list" aria-label="County" placeholder="County (e.g. wayne)…">
+          <datalist id="uni-county-list"></datalist>
+          <button class="small ghost" id="uni-reset">Reset</button>
+        </div>
+        <div class="uni-pager" aria-label="Pagination">
+          <span class="pager-info" id="uni-page-info"></span>
+          <button class="small ghost" id="uni-prev">‹ Prev</button>
+          <button class="small ghost" id="uni-next">Next ›</button>
+        </div>
       </div>
       <div class="table-scroll">
       <table class="payer-table compact" id="universe-table">
@@ -3089,18 +3271,102 @@ HTML = """<!DOCTYPE html>
   </main><!-- /main -->
 
 <script>
-const state = { distance_weight: 0, weights: {}, county_type_radii: {}, providers: 0, members: 0, log: '', scope: null, payer_roster: [], payer_rollup: null, universe_rows: [], universe_total: 0, universe_offset: 0, universe_limit: 50, universe_q: '', universe_state: '', universe_specialty: '', universe_county: '', universe_rollup: null, universe_sort: 'providers', networks: [] };
+const state = { distance_weight: 0, weights: {}, county_type_radii: {}, providers: 0, members: 0, log: '', provenance: null, scope: null, payer_roster: [], payer_rollup: null, universe_rows: [], universe_total: 0, universe_offset: 0, universe_limit: 50, universe_q: '', universe_state: '', universe_specialty: '', universe_county: '', universe_rollup: null, universe_sort: 'providers', networks: [] };
 let lobEdit = null;  // { entity, lobs } — inline LOB editor on the Roster page
 function pct(x) { return (x === null || x === undefined) ? '—' : Number(x).toFixed(2) + '%'; }
 function esc(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
-// Plan tables carry engine identities ("name (organization-123…)") in lower
-// case. Display the bare name, capitalised, and keep the full identity in
-// the title tooltip — the NPI suffix is disambiguation, not a name.
-function planName(n) {
-  const bare = String(n).replace(/ \\(organization-\\d+\\)$/i, '');
-  return bare.charAt(0).toUpperCase() + bare.slice(1);
+// ── Display casing ──────────────────────────────────────────────────────
+// Stored values are machine-cased (entities ALL-CAPS from CMS or lowercase
+// engine identities, states/counties/specialties/LOBs lowercase or
+// snake_case). Every view must go through these formatters so the same
+// record reads the same everywhere; raw values stay in data attributes,
+// tooltips, and API payloads. Rules: states UPPER, counties and LOBs
+// Title Case, specialties Title Case from snake_case, entities Title Case
+// with short all-caps acronyms (NHPP, LLC, PC) preserved and small words
+// ("of", "the", "and") lowered mid-name.
+const _SMALL_WORDS = new Set(['of', 'the', 'and', 'for', 'in', 'on', 'at', 'to', 'a', 'an', 'by', '&']);
+const _ENTITY_ACRONYMS = new Set(['llc', 'pc', 'pa', 'pllc', 'md', 'do', 'nhpp', 'ekg', 'nyu']);
+function _titleWord(w, isFirst, wasAllCaps) {
+  const lower = w.toLowerCase();
+  if (_ENTITY_ACRONYMS.has(lower)) return lower.toUpperCase();
+  if (!isFirst && _SMALL_WORDS.has(lower)) return lower;
+  return lower.charAt(0).toUpperCase() + lower.slice(1);
 }
-function planNameHtml(n) { return `<span title="${esc(n)}">${esc(planName(n))}</span>`; }
+function _titleCaseWords(s) {
+  // Split on whitespace / hyphens, keeping separators, so "system-ekg"
+  // becomes "System-EKG" rather than one lump word.
+  return String(s).split(/([\\s-]+)/).map((part, i) =>
+    /[\\s-]/.test(part) ? part
+      : _titleWord(part, i === 0, /^[A-Z0-9]+$/.test(part))).join('');
+}
+// Plan tables carry engine identities ("name (organization-123…)") in lower
+// case; CMS names arrive ALL-CAPS. Display the bare name title-cased and
+// keep the full identity in the title tooltip — the suffix is
+// disambiguation, not a name. Already mixed-case names pass through.
+function entityName(n) {
+  const bare = String(n).replace(/ \\(organization-\\d+\\)$/i, '');
+  if (/[a-z]/.test(bare) && /[A-Z]/.test(bare)) return bare;
+  return _titleCaseWords(bare);
+}
+function entityNameHtml(n) { return `<span title="${esc(n)}">${esc(entityName(n))}</span>`; }
+function stateName(s) { return String(s).toUpperCase(); }
+function countyName(c) { return _titleCaseWords(String(c)); }
+function specialtyName(s) {
+  return String(s).split('_').map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
+}
+function lobName(l) { return _titleCaseWords(String(l)); }
+// Specialties cell: first specialty name + "+N" for the rest, full list in
+// the tooltip. A bare count ("8") says nothing; the name does.
+function specCellHtml(specs) {
+  const list = specs || [];
+  if (!list.length) return '<span class="muted">—</span>';
+  const label = specialtyName(list[0]) + (list.length > 1 ? ` +${list.length - 1}` : '');
+  return `<span class="cnt" title="${esc(list.map(specialtyName).join(' · '))}">${esc(label)}</span>`;
+}
+// Back-compat aliases for the old plan-only names.
+const planName = entityName;
+const planNameHtml = entityNameHtml;
+
+// Download a rendered table as CSV (roster, plans, network list).
+function downloadCsv(filename, rows) {
+  const cell = v => {
+    const s = String(v ?? '');
+    return /[",\\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+  };
+  const csv = rows.map(r => r.map(cell).join(',')).join('\\n');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
+  a.download = filename;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+// Undo toast: reversible actions (un-contract) run immediately and offer
+// Undo for 6 s, instead of a blocking confirm. Irreversible actions
+// (delete network) keep the confirm.
+let undoTimer = null;
+function showUndoToast(message, undoFn) {
+  const old = document.querySelector('.undo-toast'); if (old) old.remove();
+  clearTimeout(undoTimer);
+  const el = document.createElement('div');
+  el.className = 'undo-toast'; el.setAttribute('role', 'status');
+  el.innerHTML = `<span>${esc(message)}</span> <button type="button" class="small">Undo</button>` +
+    ` <button type="button" class="small ghost" aria-label="Dismiss notification">×</button>`;
+  document.body.appendChild(el);
+  const dismiss = () => { el.remove(); clearTimeout(undoTimer); };
+  const [undoBtn, dismissBtn] = el.querySelectorAll('button');
+  undoBtn.addEventListener('click', async () => { dismiss(); await undoFn(); });
+  dismissBtn.addEventListener('click', dismiss);
+  undoTimer = setTimeout(dismiss, 6000);
+}
+async function undoUncontract(entity, lobs) {
+  const data = await api('/api/add_roster', { entity });
+  if (!data.error && lobs && lobs.length) {
+    await api('/api/set_lobs', { entity, lobs });
+  }
+  applyState(data);
+  fetchUniverse(false);
+}
 
 const VIEW_TITLES = { roster: 'Roster', networks: 'Networks', optimization: 'Optimization', universe: 'Healthcare Universe', docs: 'Documentation' };
 const VIEW_SUBS = {
@@ -3129,7 +3395,10 @@ const LEARN_ROUTES = {
 function showView(name) {
   if (name !== 'docs') clearLearn();
   document.querySelectorAll('.nav-item').forEach(el => {
-    el.classList.toggle('active', el.dataset.view === name);
+    const on = el.dataset.view === name;
+    el.classList.toggle('active', on);
+    if (on) el.setAttribute('aria-current', 'page');
+    else el.removeAttribute('aria-current');
   });
   document.querySelectorAll('.view').forEach(el => {
     el.classList.toggle('active', el.dataset.view === name);
@@ -3165,14 +3434,14 @@ function applyHash() {
     if (DOC_TABS.some(t => t.id === tab)) docTab = tab;
     renderDocs();
   }
-  // A second segment on #networks opens that network's membership panel, once
-  // the async network list has actually rendered (/api/networks takes a
-  // couple of seconds).
+  // A second segment on #networks expands that network's card, once the
+  // async network list has actually rendered (/api/networks takes a couple
+  // of seconds).
   if (want === 'networks' && parts[1]) {
     let tries = 0;
     const open = () => {
-      const btn = document.querySelector('button[data-detail="' + parts[1] + '"]');
-      if (btn) { btn.click(); return; }
+      const head = document.querySelector('.net-head[data-toggle="' + parts[1] + '"]');
+      if (head) { if (head.getAttribute('aria-expanded') !== 'true') head.click(); return; }
       if (++tries < 40) setTimeout(open, 250);
     };
     open();
@@ -3192,6 +3461,7 @@ const DOC_TABS = [
   { id: 'search',    label: 'Search Strategy', render: renderDocSearch },
   { id: 'tour',      label: 'Engine Tour',     render: renderDocTour },
   { id: 'parallel',  label: 'Parallel Sections', render: renderDocParallel },
+  { id: 'agenda',    label: 'Demo Agenda',     render: renderDocAgenda },
 ];
 // The Motivations page is the first page of the section and the default selection.
 let docTab = 'motivations';
@@ -3224,6 +3494,7 @@ function renderDocs() {
   body.innerHTML = (DOC_TABS.find(t => t.id === docTab) || DOC_TABS[0]).render();
   if (docTab === 'motivations') wireDocMotivations();
   if (docTab === 'datalayer') fillDataLayerCounts();
+  if (docTab === 'agenda') mountAgenda();
   if (LEARN_SOURCES[docTab]) mountLearn(docTab);
 }
 
@@ -3893,6 +4164,85 @@ function renderDocTour() { return '<div class="learn-mount" data-learn="tour"></
 function renderDocSearch() { return '<div class="learn-mount" data-learn="search"></div>'; }
 function renderDocParallel() { return '<div class="learn-mount" data-learn="parallel"></div>'; }
 
+// Demo Agenda: the Markdown file is the single source of truth, served at
+// /assets/demo-agenda and rendered in place (same pattern as the learning
+// tabs, but Markdown instead of a standalone HTML page).
+function renderDocAgenda() {
+  return '<div class="agenda-md" id="agenda-mount"><p class="muted">Loading demo agenda…</p></div>';
+}
+
+async function mountAgenda() {
+  const mount = document.getElementById('agenda-mount');
+  if (!mount) return;
+  try {
+    const res = await fetch('/assets/demo-agenda');
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    mount.innerHTML = agendaMarkdownToHtml(await res.text());
+  } catch (e) {
+    mount.innerHTML = '<p class="muted">Demo agenda unavailable (' + esc(e.message) +
+      '). The source file is docs/presentation_agenda_2027-01-06.md.</p>';
+  }
+}
+
+// Minimal Markdown for the agenda's constructs: headings, tables,
+// blockquotes, lists, rules, bold / italic / code. Input is escaped first,
+// so the only markup in the output is what this function builds.
+function agendaInline(s) {
+  const codes = [];
+  s = s.replace(/`([^`]+)`/g, (_, c) => { codes.push(c); return '\u0001' + (codes.length - 1) + '\u0001'; });
+  s = s.replace(/\\*\\*([^*]+)\\*\\*/g, '<strong>$1</strong>');
+  s = s.replace(/\\*([^*]+)\\*/g, '<em>$1</em>');
+  s = s.replace(/\u0001(\\d+)\u0001/g, (_, i) => '<code>' + codes[+i] + '</code>');
+  return s;
+}
+
+function agendaMarkdownToHtml(md) {
+  const lines = md.replace(/\\r\\n?/g, '\\n').split('\\n');
+  const out = [];
+  let i = 0;
+  const isTableRow = l => /^\\s*\\|.*\\|\\s*$/.test(l);
+  const isTableSep = l => /^\\s*\\|?[\\s:|-]+\\|?\\s*$/.test(l) && l.includes('-');
+  const cellsOf = l => l.trim().replace(/^\\|/, '').replace(/\\|$/, '').split('|').map(c => c.trim());
+  while (i < lines.length) {
+    const line = lines[i];
+    if (!line.trim()) { i++; continue; }
+    if (/^---+\\s*$/.test(line)) { out.push('<hr>'); i++; continue; }
+    const h = line.match(/^(#{1,3})\\s+(.*)$/);
+    if (h) { const lvl = h[1].length; out.push(`<h${lvl}>${agendaInline(esc(h[2]))}</h${lvl}>`); i++; continue; }
+    if (line.startsWith('> ')) {
+      const q = [];
+      while (i < lines.length && lines[i].startsWith('> ')) { q.push(lines[i].slice(2)); i++; }
+      out.push(`<blockquote><p>${agendaInline(esc(q.join(' ')))}</p></blockquote>`);
+      continue;
+    }
+    if (isTableRow(line) && i + 1 < lines.length && isTableSep(lines[i + 1])) {
+      const head = cellsOf(line); i += 2;
+      const rows = [];
+      while (i < lines.length && isTableRow(lines[i])) { rows.push(cellsOf(lines[i])); i++; }
+      out.push('<table><thead><tr>' + head.map(c => `<th>${agendaInline(esc(c))}</th>`).join('') +
+        '</tr></thead><tbody>' + rows.map(r => '<tr>' + r.map(c => `<td>${agendaInline(esc(c))}</td>`).join('') + '</tr>').join('') + '</tbody></table>');
+      continue;
+    }
+    if (/^[-*] /.test(line)) {
+      const items = [];
+      while (i < lines.length && /^[-*] /.test(lines[i])) { items.push(lines[i].slice(2)); i++; }
+      out.push('<ul>' + items.map(x => `<li>${agendaInline(esc(x))}</li>`).join('') + '</ul>');
+      continue;
+    }
+    if (/^\\d+\\. /.test(line)) {
+      const items = [];
+      while (i < lines.length && /^\\d+\\. /.test(lines[i])) { items.push(lines[i].replace(/^\\d+\\. /, '')); i++; }
+      out.push('<ol>' + items.map(x => `<li>${agendaInline(esc(x))}</li>`).join('') + '</ol>');
+      continue;
+    }
+    const para = [line];
+    i++;
+    while (i < lines.length && lines[i].trim() && !/^(#{1,3}\\s|---+\\s*$|> |- |\\d+\\. )/.test(lines[i]) && !isTableRow(lines[i])) { para.push(lines[i]); i++; }
+    out.push(`<p>${agendaInline(esc(para.join(' ')))}</p>`);
+  }
+  return out.join('\\n');
+}
+
 // Timers/rAF created while a learning page is mounted are tagged so leaving
 // the tab (or the Documentation view) can stop its simulations instead of
 // letting them fire against detached DOM.
@@ -4164,6 +4514,53 @@ function paintStatus(log) {
     + (log ? `<span class="muted logline" title="${esc(log)}">${esc(log)}</span>` : '');
 }
 
+// Provenance line + header footer derive from /api/state (build_info),
+// never hard-coded: a rebuilt database changes the numbers on next load.
+function renderProvenance() {
+  const el = document.getElementById('provenance');
+  const foot = document.querySelector('.tb-foot');
+  const p = state.provenance;
+  if (!p) { if (el) el.textContent = ''; return; }
+  const built = p.built_at ? String(p.built_at).slice(0, 10) : null;
+  const src = p.source ? p.source.split(' ').map(w => w.toUpperCase()).join(' ') : 'Local database';
+  const counts = [p.entities ? `${p.entities.toLocaleString()} entities` : null,
+                  p.members ? `${p.members.toLocaleString()} members` : null].filter(Boolean).join(' · ');
+  if (el) el.textContent = `Data: ${src}${built ? ` · built ${built}` : ''}` +
+    `${counts ? ` · ${counts}` : ''}${p.schema_version ? ` · schema v${p.schema_version}` : ''}` +
+    (p.fingerprint ? ` · fingerprint ${p.fingerprint.slice(0, 8)}…` : '');
+  if (foot) {
+    foot.textContent = `${src}${built ? ` · built ${built}` : ''} · native C++ engine`;
+    foot.title = p.fingerprint ? `Database fingerprint ${p.fingerprint}` : '';
+  }
+}
+
+document.getElementById('payer-export').addEventListener('click', () => {
+  const rows = [['Entity', 'LOBs', 'Providers', 'Specialties', 'Counties', 'Networks']];
+  for (const r of (state.payer_roster || [])) {
+    rows.push([entityName(r.entity), (r.lobs || []).map(lobName).join('; '), r.providers,
+      (r.specialties || []).map(specialtyName).join('; '),
+      (r.counties || []).map(countyName).join('; '),
+      (r.networks_here || []).map(h => h.name).join('; ')]);
+  }
+  downloadCsv('payer-roster.csv', rows);
+});
+document.getElementById('net-export').addEventListener('click', () => {
+  const rows = [['Network', 'States', 'Counties', 'Specialties', 'LOBs', 'Radius',
+                 'Adequacy weight', 'Access weight', 'Adequacy', 'Access', 'Weighted', 'Scored at']];
+  for (const n of (state.networks || [])) {
+    const w = n.weights || {}, sc = n.score || {};
+    rows.push([n.name,
+      Object.keys(n.geo || {}).map(stateName).join('; '),
+      Object.values(n.geo || {}).flat().map(countyName).join('; '),
+      (n.specialties || []).map(specialtyName).join('; ') || 'all',
+      (n.lobs || []).map(lobName).join('; ') || 'all',
+      n.radius ? `${n.radius.short} — ${n.radius.text}` : '',
+      w.adequacy ?? '', w.access ?? w.distance ?? '',
+      sc.adequacy ?? '', sc.access ?? '', sc.weighted ?? '', sc.scored_at ?? '']);
+  }
+  downloadCsv('networks.csv', rows);
+});
+
 function loadNetworkSummary() {
   return fetch('/api/networks').then(r => r.json()).then(data => {
     state.networks = data.networks || [];
@@ -4177,6 +4574,8 @@ function render() {
   paintStatus(state.log);
   fetchUniverse(false);
 }
+
+const rosterOpen = new Set();  // expanded roster rows (survives re-renders)
 
 function renderPayerRoster() {
   const rollup = state.payer_rollup || { entities: 0, providers: 0, lob_counts: {}, networks: {} };
@@ -4196,7 +4595,7 @@ function renderPayerRoster() {
       [(nets.members || 0).toLocaleString(), 'members in network geographies'],
       [(nets.counties || 0).toLocaleString(), 'counties in scope'],
       [(nets.states || []).length.toLocaleString()
-        + (nets.states && nets.states.length ? ` <small>${nets.states.join(', ').toUpperCase()}</small>` : ''),
+        + (nets.states && nets.states.length ? ` <small>${nets.states.map(stateName).join(', ')}</small>` : ''),
        'states in scope'],
     ];
     strip.innerHTML = cells.map(([v, k]) =>
@@ -4220,28 +4619,35 @@ function renderPayerRoster() {
       }
     }
     const ids = Object.keys(nets).sort((a, b) => nets[a].name.localeCompare(nets[b].name));
-    const lines = ids.map(id => {
+    const blocks = ids.map(id => {
       const n = nets[id], a = agg[id];
-      if (!a) return `<div class="line"><span class="muted">${esc(n.name)}</span>` +
-        `<b><span class="muted">not scored</span></b></div>`;
-      const members = a.served_exact
-        ? `${a.served.toLocaleString()} of ${(a.members_total || 0).toLocaleString()} members`
-        : `≥ ${a.served.toLocaleString()} of ${(a.members_total || 0).toLocaleString()} members ` +
+      if (!a) return `<div class="net-block"><div class="top"><span>${esc(n.name)}</span>` +
+        `<b class="muted">not scored</b></div></div>`;
+      const total = Number(a.members_total || 0);
+      const pct = total ? Math.min(100, Math.round(100 * Number(a.served || 0) / total)) : 0;
+      const memberLine = a.served_exact
+        ? `${Number(a.served || 0).toLocaleString()} of ${total.toLocaleString()} members reached`
+        : `≥ ${Number(a.served || 0).toLocaleString()} of ${total.toLocaleString()} members ` +
           `<span class="muted" title="Stored id sets are incomplete for this network — rescore it to compute the exact union">(union not exact)</span>`;
-      return `<div class="line"><span class="muted">${esc(n.name)}</span>` +
-        `<b>${a.servicing.toLocaleString()} <span class="muted">servicing · ${members}` +
-        `${n.scored ? '' : ' · not fully scored'}</span></b></div>`;
+      return `<div class="net-block">
+        <div class="top"><span>${esc(n.name)}</span><b>${Number(a.servicing || 0).toLocaleString()} <span class="muted" style="font-weight:400">servicing</span></b></div>
+        <div class="sub">${memberLine}${n.scored ? '' : ' · not fully scored'}</div>
+        <div class="mini-bar" title="${pct}% of members reached"><i class="${pct < 50 ? 'low' : ''}" style="width:${pct}%"></i></div>
+      </div>`;
     }).join('');
+    const lobEntries = Object.entries(rollup.lob_counts || {});
+    const lobMax = lobEntries.reduce((m, [, v]) => Math.max(m, Number(v) || 0), 0);
     rail.innerHTML = `<div class="panel"><h3>Servicing by network</h3>` +
-      (lines || '<p class="hint">No contracted entity belongs to a network yet.</p>') +
+      (blocks || '<p class="hint">No contracted entity belongs to a network yet.</p>') +
       `<p class="hint"><strong>Servicing</strong> = records inside that network's geography and specialties ` +
       `within its radius of at least one member. <strong>Members</strong> = distinct members reached by any ` +
       `contracted entity — a union across entities, never a sum — the number that exposes a gap. ` +
       `<button class="small ghost" id="rail-open-networks">Open Networks</button></p></div>` +
-      `<div class="panel"><h3>LOB mix</h3><div class="lines">` +
-      (Object.entries(rollup.lob_counts || {}).map(([k, v]) =>
-        `<div class="line"><span class="muted">${esc(k)}</span><b>${v}</b></div>`).join('') ||
-        '<p class="hint">no LOB tags</p>') + '</div></div>';
+      `<div class="panel"><h3>LOB mix</h3>` +
+      (lobEntries.map(([k, v]) =>
+        `<div class="lob-mix-row"><div class="top"><span class="muted">${esc(k)}</span><b>${v}</b></div>` +
+        `<div class="mini-bar"><i style="width:${lobMax ? Math.round(100 * Number(v) / lobMax) : 0}%"></i></div></div>`).join('') ||
+        '<p class="hint">no LOB tags</p>') + '</div>';
     const openNet = document.getElementById('rail-open-networks');
     if (openNet) openNet.addEventListener('click', () => {
       const nav = document.querySelector('.nav-item[data-view="networks"]');
@@ -4251,15 +4657,17 @@ function renderPayerRoster() {
 
   const table = document.getElementById('payer-table');
   const empty = document.getElementById('payer-empty');
+  const hint = document.getElementById('payer-hint');
   const tbody = document.getElementById('payer-rows');
   table.style.display = rows.length ? 'table' : 'none';
   empty.style.display = rows.length ? 'none' : 'block';
+  if (hint) hint.style.display = rows.length ? '' : 'none';
   tbody.innerHTML = '';
   for (const r of rows) {
     const editing = lobEdit && lobEdit.entity === r.entity;
     const lobCell = editing ? lobEditorHtml(r) : lobBadgesHtml(r);
     const tr = document.createElement('tr');
-    const shortName = String(r.entity).split(' (Organization-')[0];
+    const shortName = entityName(r.entity);
     const netsHere = r.networks_here || [];
     const scopeNets = (r.scope_networks || []).filter(s => !netsHere.some(h => h.id === s.id));
     const badges = netsHere.map(h =>
@@ -4286,15 +4694,21 @@ function renderPayerRoster() {
         + netsHere.map(h => `${h.name}: ` + (Object.entries(h.cells || {})
         .map(([k, v]) => `${k.replace('|', ' ')} ${v[0]}/${v[1]}`).join(' · ') || 'no cells scored')).join(' | ')
       : 'not a member of any network');
+    const open = rosterOpen.has(r.entity);
     tr.innerHTML = `
-      <td class="nm" title="${esc(r.entity)}"><strong>${esc(shortName)}</strong></td>
+      <td class="nm" title="${esc(r.entity)}"><button class="row-toggle" aria-expanded="${open}"
+          aria-label="Toggle per-network breakdown for ${esc(shortName)}" title="Per-network breakdown"><span class="chev">⌄</span></button><strong>${esc(shortName)}</strong></td>
       <td>${lobCell}</td>
       <td class="num" title="${esc(servTip)}">${servCell}</td>
       <td class="num" title="${esc(memTip)}">${memCell}</td>
-      <td><span class="cnt" title="${esc((r.specialties || []).join(' · '))}">${(r.specialties || []).length}</span></td>
-      <td><span class="cnt" title="${esc((r.counties || []).map(c => c.charAt(0).toUpperCase() + c.slice(1)).join(' · '))}">${(r.counties || []).length}</span></td>
+      <td>${specCellHtml(r.specialties)}</td>
+      <td><span class="cnt" title="${esc((r.counties || []).map(countyName).join(' · '))}">${(r.counties || []).length}</span></td>
       <td>${netCell}</td>
       <td class="row-actions"><button class="small ghost rm-btn" data-e="${esc(r.entity)}" title="Un-contract from the payer roster">Remove</button></td>`;
+    tr.querySelector('.row-toggle').addEventListener('click', () => {
+      if (rosterOpen.has(r.entity)) rosterOpen.delete(r.entity); else rosterOpen.add(r.entity);
+      renderPayerRoster();
+    });
     if (editing) wireLobEditor(tr, r);
     else {
       const eb = tr.querySelector('.lob-edit-btn');
@@ -4305,19 +4719,55 @@ function renderPayerRoster() {
     }
     const rm = tr.querySelector('.rm-btn');
     if (rm) rm.addEventListener('click', async () => {
-      if (!confirm(`Un-contract '${rm.dataset.e}' from the payer roster?`)) return;
       lobEdit = null;
       const data = await api('/api/remove_roster', { entity: rm.dataset.e });
       state.log = data.log || '';
       applyState(data);
+      if (!data.error) showUndoToast(`Un-contracted ${entityName(rm.dataset.e)}.`,
+        () => undoUncontract(rm.dataset.e, r.lobs || []));
     });
     tbody.appendChild(tr);
+    if (open) tbody.appendChild(rosterDetailRow(r, netsHere, scopeNets));
   }
+}
+
+// Expanded row: the per-network breakdown that used to be hover-only. All
+// numbers come from the row payload (in_networks carries the stored
+// per-network service counts; scope_networks are reach-only).
+function rosterDetailRow(r, netsHere, scopeNets) {
+  const dtr = document.createElement('tr');
+  dtr.className = 'roster-detail';
+  const memberRows = netsHere.length ? netsHere.map(h => `<tr>
+      <td><strong>${esc(h.name)}</strong></td>
+      <td>${h.scored ? '<span class="lob-badge">member · scored</span>' : '<span class="lob-badge" style="background:var(--warn-bg);color:var(--warn-ink);border-color:#5a4313">member · not scored</span>'}</td>
+      <td class="num">${Number(h.rows || 0).toLocaleString()}</td>
+      <td class="num">${h.scored ? Number(h.servicing || 0).toLocaleString() : '<span class="muted">—</span>'}</td>
+      <td class="num">${h.scored ? `${Number(h.served || 0).toLocaleString()} <span class="muted">of ${Number(h.members_total || 0).toLocaleString()}</span>` : '<span class="muted">—</span>'}</td>
+    </tr>`).join('')
+    : '<tr><td colspan="5" class="muted">Not a member of any network yet.</td></tr>';
+  const reachRows = scopeNets.length ? scopeNets.map(s => `<tr>
+      <td>${esc(s.name)}</td>
+      <td><span class="lob-badge reach">reaches · not in network</span></td>
+      <td class="num">${Number(s.rows || 0).toLocaleString()}</td>
+      <td class="num"><span class="muted">—</span></td>
+      <td class="num"><span class="muted">—</span></td></tr>`).join('') : '';
+  const unionNote = netsHere.length && !r.union_exact
+    ? `<p class="hint">Members served is a lower bound (≥): stored id sets are incomplete for one of these networks — rescore it for the exact union.</p>` : '';
+  dtr.innerHTML = `<td colspan="8"><div class="roster-detail-inner">
+    <table class="payer-table"><thead><tr><th>Network</th><th>Status</th>
+      <th class="num">Rows in scope</th><th class="num">Servicing providers</th>
+      <th class="num">Members served</th></tr></thead>
+      <tbody>${memberRows}${reachRows}</tbody></table>
+    <p class="hint">Union across this entity's networks (deduplicated): <strong>${(r.servicing_providers || 0).toLocaleString()} servicing</strong> ·
+      <strong>${r.union_exact ? '' : '≥ '}${(r.members_served || 0).toLocaleString()} of ${(r.members_total || 0).toLocaleString()} members</strong>.
+      ${netsHere.length ? '' : 'Add this entity from a network&rsquo;s membership to start scoring it.'}</p>
+    ${unionNote}</div></td>`;
+  return dtr;
 }
 
 function lobBadgesHtml(r) {
   const badges = r.lobs && r.lobs.length
-    ? r.lobs.map(lob => `<span class="lob-badge">${esc(lob)}</span>`).join('')
+    ? r.lobs.map(lob => `<span class="lob-badge">${esc(lobName(lob))}</span>`).join('')
     : `<span class="lob-badge no-lob">no LOB tag</span>`;
   return `${badges}<button class="lob-edit-btn" title="Change this entity's LOBs">edit</button>`;
 }
@@ -4340,7 +4790,7 @@ function lobEditorHtml(r) {
   const sel = lobEdit.lobs;
   const vocab = [...new Set([...lobVocab(), ...sel])].sort();
   const pills = vocab.map(lob =>
-    `<button class="lob-pill${sel.includes(lob) ? ' on' : ''}" data-lob="${esc(lob)}">${esc(lob)}</button>`).join('');
+    `<button class="lob-pill${sel.includes(lob) ? ' on' : ''}" data-lob="${esc(lob)}">${esc(lobName(lob))}</button>`).join('');
   return `<div class="lob-edit">${pills}` +
     `<input class="lob-new" placeholder="add LOB…" maxlength="48` +
     `" title="Type a new LOB and press Enter"><button class="small lob-save">Save</button>` +
@@ -4389,10 +4839,10 @@ function renderUniverse() {
     const cells = [
       [(rollup.entities || 0).toLocaleString()
         + (rollup.entities_total && rollup.entities_total !== rollup.entities
-          ? ` <small>of ${rollup.entities_total.toLocaleString()} registered</small>` : ''),
+          ? ` <small title="${(rollup.entities_total - rollup.entities).toLocaleString()} registered entities have no provider records and are excluded">of ${rollup.entities_total.toLocaleString()} registered</small>` : ''),
        'entities with provider records nationwide'],
       [(rollup.providers || 0).toLocaleString(), 'provider records nationwide'],
-      [`<span class="cnt" title="${esc((rollup.specialties || []).join(' · '))}">${(rollup.specialties || []).length}</span>`, 'specialties in the data'],
+      [`<span class="cnt" title="${esc((rollup.specialties || []).map(specialtyName).join(' · '))}">${(rollup.specialties || []).length}</span>`, 'specialties in the data'],
       [total ? `${(off + 1).toLocaleString()}–${(off + rows.length).toLocaleString()}` : '—',
        `of ${total.toLocaleString()} · any geography`],
     ];
@@ -4405,14 +4855,14 @@ function renderUniverse() {
   if (spSel && spSel.dataset.opts !== (rollup.specialties || []).join('|')) {
     spSel.dataset.opts = (rollup.specialties || []).join('|');
     spSel.innerHTML = '<option value="">All specialties</option>' +
-      (rollup.specialties || []).map(s => `<option value="${esc(s)}">${esc(s)}</option>`).join('');
+      (rollup.specialties || []).map(s => `<option value="${esc(s)}">${esc(specialtyName(s))}</option>`).join('');
   }
   if (spSel) spSel.value = state.universe_specialty || '';
   const stSel = document.getElementById('uni-state');
   if (stSel && stSel.dataset.opts !== (rollup.states || []).join('|')) {
     stSel.dataset.opts = (rollup.states || []).join('|');
     stSel.innerHTML = '<option value="">All states</option>' +
-      (rollup.states || []).map(s => `<option value="${esc(s)}">${esc(String(s).toUpperCase())}</option>`).join('');
+      (rollup.states || []).map(s => `<option value="${esc(s)}">${esc(stateName(s))}</option>`).join('');
   }
   if (stSel) stSel.value = state.universe_state || '';
   const coIn = document.getElementById('uni-county');
@@ -4420,7 +4870,7 @@ function renderUniverse() {
   const counties = (state.universe_state && (rollup.counties_by_state || {})[state.universe_state]) || rollup.counties || [];
   if (coList && coList.dataset.opts !== counties.join('|')) {
     coList.dataset.opts = counties.join('|');
-    coList.innerHTML = counties.map(c => `<option value="${esc(c)}">`).join('');
+    coList.innerHTML = counties.map(c => `<option value="${esc(c)}">${esc(countyName(c))}</option>`).join('');
   }
   if (coIn && document.activeElement !== coIn) coIn.value = state.universe_county || '';
   const qIn = document.getElementById('uni-q');
@@ -4439,15 +4889,15 @@ function renderUniverse() {
       ? `<button class="small ghost rm-btn" data-e="${esc(r.entity)}" title="Un-contract from the payer roster">Remove</button>`
       : `<button class="small add-btn" data-e="${esc(r.entity)}" title="Add to payer roster">Add</button>`;
     const lobBtn = `<button class="small ghost lob-edit-btn" data-e="${esc(r.entity)}" title="Set line of business before contracting">LOB</button>`;
-    const shortName = String(r.entity).split(' (Organization-')[0];
-    const coList = (r.counties || []).map(c => c.charAt(0).toUpperCase() + c.slice(1));
+    const shortName = entityName(r.entity);
+    const coList = (r.counties || []).map(countyName);
     const more = (r.county_total || 0) > coList.length ? ` (+${r.county_total - coList.length} more)` : '';
     tr.innerHTML = `
       <td class="nm" title="${esc(r.entity)}"><strong>${esc(shortName)}</strong></td>
       <td class="num">${r.providers.toLocaleString()}</td>
-      <td><span class="cnt" title="${esc((r.specialties || []).join(' · '))}">${(r.specialties || []).length}</span></td>
+      <td>${specCellHtml(r.specialties)}</td>
       <td><span class="cnt" title="${esc(coList.join(' · '))}${more}">${(r.county_total || coList.length)}</span></td>
-      <td><span class="cnt" title="${esc((r.states || []).join(' · '))}">${(r.states || []).length}</span></td>
+      <td><span class="cnt" title="${esc((r.states || []).map(stateName).join(' · '))}">${(r.states || []).length}</span></td>
       <td class="row-actions">${editing ? lobEditorHtml(r) : action + ' ' + lobBtn}</td>`;
     if (editing) {
       wireLobEditor(tr, r);
@@ -4468,11 +4918,12 @@ function renderUniverse() {
     });
     const rbtn = tr.querySelector('.rm-btn');
     if (rbtn) rbtn.addEventListener('click', async () => {
-      if (!confirm(`Un-contract '${rbtn.dataset.e}' from the payer roster?`)) return;
       const data = await api('/api/remove_roster', { entity: rbtn.dataset.e });
       state.log = data.log || '';
       applyState(data);
       fetchUniverse(false);
+      if (!data.error) showUndoToast(`Un-contracted ${entityName(rbtn.dataset.e)}.`,
+        () => undoUncontract(rbtn.dataset.e, r.lobs || []));
     });
     tbody.appendChild(tr);
   }
@@ -4526,23 +4977,34 @@ function applyState(data) {
   state.payer_roster = data.payer_roster || [];
   state.payer_rollup = data.payer_rollup || null;
   state.universe_rollup = data.universe_rollup || state.universe_rollup;
+  state.provenance = data.provenance || state.provenance;
+  renderProvenance();
   render();
 }
 
-document.getElementById('uni-apply').addEventListener('click', () => {
-  state.universe_q = (document.getElementById('uni-q').value || '').trim();
-  state.universe_state = document.getElementById('uni-state').value;
+// Every filter is live: search and county debounce on input, the selects
+// fetch on change. There is no Apply step — the list always reflects the
+// controls as they stand.
+document.getElementById('uni-specialty').addEventListener('change', () => {
   state.universe_specialty = document.getElementById('uni-specialty').value;
-  state.universe_sort = document.getElementById('uni-sort').value;
-  state.universe_county = document.getElementById('uni-county').value;
   fetchUniverse(true);
 });
+let uniCountyDebounce = null;
+document.getElementById('uni-county').addEventListener('input', () => {
+  clearTimeout(uniCountyDebounce);
+  uniCountyDebounce = setTimeout(() => {
+    state.universe_county = document.getElementById('uni-county').value.trim();
+    fetchUniverse(true);
+  }, 350);
+});
 document.getElementById('uni-state').addEventListener('change', () => {
-  // state propagates to the county typeahead immediately (and clears a county that no longer applies)
+  // state propagates to the county typeahead via renderUniverse() after the
+  // refetch (and clears a county that no longer applies) — must fetch, not
+  // just render, or the cached unfiltered rows stay on screen.
   state.universe_state = document.getElementById('uni-state').value;
   state.universe_county = '';
   const coIn = document.getElementById('uni-county'); if (coIn) coIn.value = '';
-  renderUniverse();
+  fetchUniverse(true);
 });
 let uniDebounce = null;
 document.getElementById('uni-q').addEventListener('input', () => {
@@ -4552,15 +5014,20 @@ document.getElementById('uni-q').addEventListener('input', () => {
     fetchUniverse(true);
   }, 350);
 });
-document.getElementById('uni-q').addEventListener('keydown', e => { if (e.key === 'Enter') document.getElementById('uni-apply').click(); });
+document.getElementById('uni-q').addEventListener('keydown', e => { if (e.key === 'Enter') fetchUniverse(true); });
 document.getElementById('uni-sort').addEventListener('change', () => {
   state.universe_sort = document.getElementById('uni-sort').value;
   fetchUniverse(true);
 });
-document.getElementById('uni-county').addEventListener('keydown', e => { if (e.key === 'Enter') document.getElementById('uni-apply').click(); });
+document.getElementById('uni-county').addEventListener('keydown', e => { if (e.key === 'Enter') fetchUniverse(true); });
 document.getElementById('uni-reset').addEventListener('click', () => {
-  state.universe_q = ''; state.universe_state = ''; state.universe_specialty = ''; state.universe_county = '';
+  state.universe_q = ''; state.universe_state = ''; state.universe_specialty = '';
+  state.universe_county = ''; state.universe_sort = 'providers';
   const qIn = document.getElementById('uni-q'); if (qIn) qIn.value = '';
+  const stIn = document.getElementById('uni-state'); if (stIn) stIn.value = '';
+  const spIn = document.getElementById('uni-specialty'); if (spIn) spIn.value = '';
+  const coIn = document.getElementById('uni-county'); if (coIn) coIn.value = '';
+  const soIn = document.getElementById('uni-sort'); if (soIn) soIn.value = 'providers';
   fetchUniverse(true);
 });
 document.getElementById('uni-prev').addEventListener('click', () => {
@@ -4574,6 +5041,9 @@ document.getElementById('uni-next').addEventListener('click', () => {
 
 // ── networks (stored definitions; scoring per-network arrives with Phase 2) ──
 let netEdit = null;  // form draft while creating/editing
+const netOpen = new Set();       // expanded accordion cards (survives re-renders)
+const netDetailCache = {};       // id -> last /api/network_detail payload
+let netNewOpen = false;          // a "New network" placeholder card is on the list
 
 async function fetchNetworks() {
   const res = await fetch('/api/networks');
@@ -4586,7 +5056,7 @@ function netCountyLabel(c, multi) {
   const i = String(c).indexOf(':');
   if (i < 0) return String(c);
   const st = c.slice(0, i), name = c.slice(i + 1);
-  return multi ? `${name} (${st})` : name;
+  return multi ? `${countyName(name)} (${stateName(st)})` : countyName(name);
 }
 
 function renderNetworks() {
@@ -4612,90 +5082,136 @@ function renderNetworks() {
       const cells = [
         [nets.length, 'networks defined'],
         [scored, `scored${unscoredWithMembers ? ` · ${unscoredWithMembers} with members, unscored` : ''}${emptyNets ? ` · ${emptyNets} with no membership yet` : ''}`],
-        [`<span class="cnt" title="${esc(states.join(' · '))}">${states.length}</span>`, 'states in the suite'],
-        [anyOpenSpec ? 'all' : `<span class="cnt" title="${esc(specs.join(' · '))}">${specs.length}</span>`,
+        [`<span class="cnt" title="${esc(states.map(stateName).join(' · '))}">${states.length}</span>`, 'states in the suite'],
+        [anyOpenSpec ? 'all' : `<span class="cnt" title="${esc(specs.map(specialtyName).join(' · '))}">${specs.length}</span>`,
          'specialties across the suite'],
         [reach.toLocaleString(), 'roster providers within their geographies'],
       ];
       summary.innerHTML = `<div class="strip">` + cells.map(([v, k]) =>
         `<div class="s"><div class="v">${v}</div><div class="k">${esc(k)}</div></div>`).join('') +
-        `</div><p class="hint">Each card below is the whole definition — geography, specialties, LOBs, the radius rule in force, the objective, and the score stored for it. An amber left border means the card has no stored score yet.</p>`;
+        `</div><p class="hint">Click a network to expand it in place — definition, membership and the stored score, all in the card. The editor opens inside the card too; there is no separate panel. An amber left border means the card has no stored score yet.</p>`;
     }
   }
   paintStatus(state.log);
+  if (netNewOpen) {
+    const nc = document.createElement('div');
+    nc.className = 'net-card open unscored';
+    nc.id = 'net-new-card';
+    nc.innerHTML = `
+      <div class="net-head" aria-expanded="true">
+        <span class="net-dot warn"></span>
+        <div class="titles"><div class="nm">New network</div>
+          <div class="net-chips"><span class="net-chip">Geography, specialties, radius rule and objective — defined in the form below, inside this card.</span></div></div>
+        <span class="net-chevron">⌄</span></div>
+      <div class="net-expand open"><div class="net-expand-inner"><div class="net-body">
+        <div class="net-editor-slot" id="net-editor-slot-new"></div>
+      </div></div></div>`;
+    list.appendChild(nc);
+  }
   for (const n of nets) {
     const card = document.createElement('div');
-    card.className = 'net-card';
-    card.classList.toggle('unscored', !n.score);
+    const open = netOpen.has(n.id);
+    card.className = 'net-card' + (open ? ' open' : '') + (!n.score ? ' unscored' : '');
     const geoBits = Object.entries(n.geo || {}).map(([st, cos]) =>
-      cos && cos.length ? `${st} · ${cos.length} counties (${cos.map(c => c).join(', ')})` : `${st} · all counties`);
+      cos && cos.length ? `${stateName(st)} · ${cos.length} counties (${cos.map(countyName).join(', ')})` : `${stateName(st)} · all counties`);
     const r = n.radius || {};
     const w = n.weights || {};
     const adeq = w.adequacy != null ? w.adequacy : '—';
     const acc = w.access != null ? w.access : (w.distance != null ? w.distance : '—');
-    const defBits = [
-      geoBits.join(' · ') || 'no geography yet',
-      (n.specialties && n.specialties.length) ? `${n.specialties.length} specialties` : 'all specialties',
-      (n.lobs && n.lobs.length) ? n.lobs.join(', ') : 'all LOBs',
-      r.short ? `${r.short} — ${r.text}` : 'radius rule not set',
-    ];
     const ov = n.overlap || {};
+    const staleChip = (n.score && n.score.stale)
+      ? `<span class="net-chip amber" title="Stored score is out of date — ${esc((n.score.stale_reasons || ['something scored has since changed']).join(' · '))}">Stale · weighted ${n.score.weighted}</span>` : '';
+    const scoreRight = n.score
+      ? `<div class="net-score-big"><div class="big">${n.score.weighted}</div><div class="lbl">weighted</div></div>`
+      : `<span class="net-chip amber">Not scored</span>`;
     card.innerHTML = `
-      <div class="net-card-head"><strong>${esc(n.name)}</strong>
-        <span class="muted" style="font-size:11px" title="Suite weight — how much this network counts when its score is combined with the other networks. Not the adequacy / access objective.">suite weight ×${n.suite_weight}</span>
-        <span class="row-actions">
-          <button class="small ghost" data-edit="${n.id}">Edit</button>
-          <button class="small ghost" data-del="${n.id}">Delete</button>
-        </span></div>
-      <div class="defline">${esc(defBits.join(' · '))} · <span class="cnt" title="This network's own objective weights. There is no suite-wide objective: each network carries its own adequacy / access balance.">objective: adequacy ${adeq} / access ${acc}</span></div>
-      <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:4px">
-        <button class="small" data-detail="${n.id}" title="Entities contracted into this network. The people they cover are members, counted separately.">Entities in network (${n.entity_count || 0})</button>
-        <span class="muted" style="font-size:11.5px">${Number(ov.providers_here || 0).toLocaleString()} providers within scope of the payer roster here · ${ov.entities || 0} ${(ov.entities || 0) === 1 ? 'entity reaches' : 'entities reach'} it (of ${Number(ov.providers_total || 0).toLocaleString()} contracted)</span>
-      </div>
-      ${n.score
-        ? `<div class="scoreline"><span>adequacy <b>${n.score.adequacy}</b></span>` +
-          `<span>access <b>${n.score.access}</b></span>` +
-          `<span>weighted <b>${n.score.weighted}</b></span>` +
-          `<span class="muted">scored ${esc(n.score.scored_at)} · ${esc(n.radius_text || '')}</span>` +
-          (n.score && n.score.stale ? '<span class="lob-badge" style="background:#b45309;color:#fff">stored score is out of date — ' + esc((n.score.stale_reasons || ['something scored has since changed']).join(' · ')) + '</span>' : '') +
-          `</div>`
-        : '<div class="scoreline"><span class="muted">not scored — add entities, then score this network</span></div>'}
-      <div class="net-detail" id="net-detail-${n.id}" style="display:none"></div>`;
-    const eb = card.querySelector('[data-edit]');
-    eb.addEventListener('click', () => openNetEditor(n));
-    const dt = card.querySelector('[data-detail]');
-    dt.addEventListener('click', () => toggleNetDetail(n.id));
-    const db = card.querySelector('[data-del]');
-    db.addEventListener('click', async () => {
+      <div class="net-head" data-toggle="${n.id}" role="button" tabindex="0"
+           aria-expanded="${open}" aria-label="Toggle ${esc(n.name)}">
+        <span class="net-dot ${n.score ? 'ok' : 'warn'}" title="${n.score ? 'Scored' : 'Not scored'}"></span>
+        <div class="titles"><div class="nm">${esc(n.name)}${staleChip}</div>
+          <div class="net-chips">
+            <span class="net-chip" title="${esc(geoBits.join(' · ') || 'no geography yet')}">${esc(geoBits.join(' · ') || 'no geography yet')}</span>
+            <span class="net-chip">${(n.specialties && n.specialties.length) ? `${n.specialties.length} specialties` : 'all specialties'}</span>
+            <span class="net-chip teal" title="Target LOBs — entities added here must hold one">${(n.lobs && n.lobs.length) ? esc(n.lobs.map(lobName).join(', ')) : 'all LOBs'}</span>
+            <span class="net-chip">${esc(r.short ? r.short + ' — ' + r.text : 'radius rule not set')}</span>
+            <span class="net-chip" title="This network's own objective weights. There is no suite-wide objective: each network carries its own adequacy / access balance.">Objective ${adeq} / ${acc}</span>
+            <span class="net-chip">Entities in network: ${n.entity_count || 0}</span>
+            <span class="net-chip" title="Suite weight — how much this network counts when its score is combined with the other networks. Not the adequacy / access objective.">suite weight ×${n.suite_weight}</span>
+          </div></div>
+        ${scoreRight}
+        <span class="net-chevron">⌄</span></div>
+      <div class="net-expand${open ? ' open' : ''}"><div class="net-expand-inner"><div class="net-body">
+        <div class="net-def-grid">
+          <div class="net-def-cell"><div class="k">Geography</div><div class="v">${esc(geoBits.join(' · ') || 'no geography yet')}</div></div>
+          <div class="net-def-cell"><div class="k">Scope</div><div class="v">${(n.specialties && n.specialties.length) ? esc(n.specialties.map(specialtyName).join(', ')) : 'All specialties'}<br>
+            <span class="sub2">LOBs: ${(n.lobs && n.lobs.length) ? esc(n.lobs.map(lobName).join(', ')) : 'all LOBs'}</span></div></div>
+          <div class="net-def-cell"><div class="k">Radius &amp; objective</div><div class="v">${esc(r.short ? `${r.short} — ${r.text}` : 'radius rule not set')}<br>
+            <span class="sub2">Adequacy ${adeq} / access ${acc} · suite weight ×${n.suite_weight}</span></div></div>
+        </div>
+        <div class="net-detail" id="net-detail-${n.id}"></div>
+        <div class="net-editor-slot" id="net-editor-slot-${n.id}"></div>
+        <div class="net-foot">
+          <button class="small" data-edit="${n.id}">Edit definition</button>
+          <button class="small danger" data-del="${n.id}">Delete</button>
+          <span class="muted" style="font-size:11.5px">${Number(ov.providers_here || 0).toLocaleString()} providers within scope of the payer roster here · ${ov.entities || 0} ${(ov.entities || 0) === 1 ? 'entity reaches' : 'entities reach'} it (of ${Number(ov.providers_total || 0).toLocaleString()} contracted)</span>
+        </div>
+      </div></div></div>`;
+    const head = card.querySelector('[data-toggle]');
+    head.addEventListener('click', () => toggleNetCard(n.id));
+    head.addEventListener('keydown', e => {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleNetCard(n.id); }
+    });
+    card.querySelector('[data-edit]').addEventListener('click', () => openNetEditor(n));
+    card.querySelector('[data-del]').addEventListener('click', async () => {
       if (!confirm(`Delete network '${n.name}'?`)) return;
       const data = await api('/api/delete_network', { id: n.id });
       state.networks = data.networks || [];
       state.log = data.log || '';
+      netOpen.delete(n.id); delete netDetailCache[n.id];
       renderNetworks();
     });
     list.appendChild(card);
   }
+  restoreOpenDetails();
+  mountNetEditor();
   fillOptNetworkSelect();
+}
+
+function toggleNetCard(id) {
+  if (netOpen.has(id)) netOpen.delete(id); else netOpen.add(id);
+  renderNetworks();
+}
+
+// Repaint (or fetch) the membership detail for every open card. Called after
+// every renderNetworks() so expansion survives list refreshes; cached details
+// repaint without a fetch, only a first open hits /api/network_detail.
+function restoreOpenDetails() {
+  for (const id of netOpen) {
+    const box = document.getElementById('net-detail-' + id);
+    if (!box) continue;
+    if (netDetailCache[id]) paintNetDetail(id, box, netDetailCache[id]);
+    else renderNetDetail(id);
+  }
 }
 
 // ---- network membership: entities contracted INTO one network + its stored score ----
 function paintNetDetail(id, box, data) {
   const net = data.network, r = data.radius, sc = data.scope_counts || {};
-  const lobText = (net.lobs && net.lobs.length) ? ' (LOB: ' + net.lobs.join(', ') + ')' : ' (any LOB)';
+  const lobText = (net.lobs && net.lobs.length) ? ' (LOB: ' + net.lobs.map(lobName).join(', ') + ')' : ' (any LOB)';
   const zero = '<span class="lob-badge" style="background:#b45309;color:#fff">0 providers within scope</span>';
   const inScope = n2 => n2 === 1 ? '1 specialty' : n2 + ' specialties';
   const mine = data.entities.map(e => `<tr>
-      <td>${esc(e.name)}</td>
-      <td>${(e.lobs && e.lobs.length) ? esc(e.lobs.join(', ')) : '—'}</td>
+      <td>${esc(entityName(e.name))}</td>
+      <td>${(e.lobs && e.lobs.length) ? esc(e.lobs.map(lobName).join(', ')) : '—'}</td>
       <td>${e.rows_in_scope ? '<strong>' + e.rows_in_scope + '</strong> providers within scope · ' + inScope(e.specialties_in_scope) : zero}</td>
       <td><button class="small ghost" data-netrm="${id}|${e.entity_id}">Remove</button></td></tr>`).join('');
   const cand = data.candidates.map(c => `<tr>
-      <td>${esc(c.name)}</td>
+      <td>${esc(entityName(c.name))}</td>
       <td>${c.rows_in_scope ? '<strong>' + c.rows_in_scope + '</strong> providers within scope' : zero}</td>
       <td><button class="small" data-netadd="${id}|${c.entity_id}">+ Add</button></td></tr>`).join('');
   const score = data.score;
   const scoreHtml = score
-    ? `<table class="payer-table" style="font-size:12px;margin-top:10px">
+    ? `<div class="table-scroll"><table class="payer-table" style="font-size:12px;margin-top:10px">
         <thead><tr><th title="stored score: recomputed only when you ask or when membership changes">Scored (stored)</th>
           <th>Adequacy</th><th>Access</th><th>Weighted</th><th>Cells</th>
           <th title="people living in the cells this network covers — the population adequacy and access are computed over">Members (people)</th>
@@ -4705,21 +5221,21 @@ function paintNetDetail(id, box, data) {
           <td><strong>${score.adequacy}</strong></td><td><strong>${score.access}</strong></td>
           <td><strong>${score.weighted}</strong></td><td>${score.cells}</td>
           <td>${Number(score.members).toLocaleString()}</td><td>${Number(score.provider_rows).toLocaleString()}</td>
-          <td>${score.entities}</td></tr></tbody></table>`
+          <td>${score.entities}</td></tr></tbody></table></div>`
     : '<div class="muted" style="font-size:11.5px;margin-top:8px">No stored score yet — score this network to compute adequacy / access for exactly these entities.</div>';
   box.innerHTML = `
-    <div style="display:flex;gap:18px;flex-wrap:wrap;margin-top:8px">
-      <div style="flex:1.25;min-width:330px">
+    <div class="net-mem-grid">
+      <div>
         <div class="panel-title" style="font-size:12px">Contracted into this network
           <span class="muted">(${data.entities.length})</span></div>
-        <table class="payer-table" style="font-size:12px"><thead><tr><th>Entity</th><th>LOB</th>
+        <div class="table-scroll"><table class="payer-table" style="font-size:12px"><thead><tr><th>Entity</th><th>LOB</th>
           <th title="provider records this entity has inside the geography and specialties this network covers">Providers within scope <span class="muted">(geography and specialty)</span></th><th></th></tr></thead>
-          <tbody>${mine || '<tr><td colspan="4" class="muted">Nothing contracted into this network yet.</td></tr>'}</tbody></table>
+          <tbody>${mine || '<tr><td colspan="4" class="muted">Nothing contracted into this network yet.</td></tr>'}</tbody></table></div>
       </div>
-      <div style="flex:1;min-width:300px">
+      <div>
         <div class="panel-title" style="font-size:12px">Add from the contracted roster${esc(lobText)}</div>
-        <table class="payer-table" style="font-size:12px"><thead><tr><th>Roster entity</th><th>Providers within scope</th><th></th></tr></thead>
-          <tbody>${cand || '<tr><td colspan="3" class="muted">No roster entity matches these LOBs.</td></tr>'}</tbody></table>
+        <div class="table-scroll"><table class="payer-table" style="font-size:12px"><thead><tr><th>Roster entity</th><th>Providers within scope</th><th></th></tr></thead>
+          <tbody>${cand || '<tr><td colspan="3" class="muted">No roster entity matches these LOBs.</td></tr>'}</tbody></table></div>
       </div>
     </div>
     <div class="muted" style="font-size:11.5px;margin-top:8px">Radius in force: <strong>${esc(r.short)}</strong> — ${esc(r.text)}
@@ -4735,11 +5251,13 @@ function paintNetDetail(id, box, data) {
   if (rb) rb.addEventListener('click', () => netRescore(id));
 }
 
+// Fresh detail from a mutation (membership add/remove, rescore): cache it and
+// repaint the card if it is expanded. Expansion itself is toggleNetCard().
 function openNetDetailPanel(id, detail) {
+  if (!detail) return;
+  netDetailCache[id] = detail;
   const box = document.getElementById('net-detail-' + id);
-  if (!box || !detail) return;
-  box.style.display = 'block';
-  paintNetDetail(id, box, detail);
+  if (box && netOpen.has(id)) paintNetDetail(id, box, detail);
 }
 
 async function renderNetDetail(id) {
@@ -4749,14 +5267,8 @@ async function renderNetDetail(id) {
   const res = await fetch('/api/network_detail?id=' + encodeURIComponent(id));
   const data = await res.json();
   if (data.error) { box.innerHTML = `<div class="muted">${esc(data.error)}</div>`; return; }
-  paintNetDetail(id, box, data);
-}
-
-async function toggleNetDetail(id) {
-  const box = document.getElementById('net-detail-' + id);
-  if (!box) return;
-  if (box.style.display === 'none') { box.style.display = 'block'; await renderNetDetail(id); }
-  else { box.style.display = 'none'; }
+  netDetailCache[id] = data;
+  if (netOpen.has(id)) paintNetDetail(id, box, data);
 }
 
 async function refreshNetworkList() {
@@ -4804,7 +5316,8 @@ function openNetEditor(n) {
   if (!base.radii) base.radii = null;
   delete base.overlap;
   netEdit = base;
-  document.getElementById('net-editor-panel').style.display = 'block';
+  netNewOpen = !n;
+  if (n) netOpen.add(n.id);
   document.getElementById('net-editor-title').textContent = n ? `Edit — ${n.name}` : 'New network';
   document.getElementById('net-name').value = base.name || '';
   document.getElementById('net-suite-weight').value = base.suite_weight;
@@ -4817,13 +5330,43 @@ function openNetEditor(n) {
   renderNetPills('net-specialties', 'specialties', (roll.specialties || []).slice().sort());
   renderNetPills('net-lobs', 'lobs', lobVocab());
   renderNetWeights();
-  document.getElementById('net-editor-panel').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  // Rebuild the list (new placeholder card for a create, or the expanded card
+  // for an edit) — renderNetworks() mounts the editor into its slot.
+  renderNetworks();
+  const slotEl = document.getElementById('net-editor-slot-' + (n ? n.id : 'new'));
+  const cardEl = slotEl ? slotEl.closest('.net-card') : null;
+  if (cardEl) cardEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+// The editor panel is one static node whose listeners are bound once at load.
+// Moving it (appendChild) into the card's editor slot preserves them; when no
+// edit is active it is parked, hidden, in #net-editor-home. Called by
+// renderNetworks() after every rebuild so the editor survives re-renders.
+function mountNetEditor() {
+  const panel = document.getElementById('net-editor-panel');
+  if (!panel) return;
+  if (!netEdit) {
+    const home = document.getElementById('net-editor-home');
+    if (home && panel.parentElement !== home) home.appendChild(panel);
+    panel.style.display = 'none';
+    return;
+  }
+  const slot = document.getElementById('net-editor-slot-' + (netEdit.id ? netEdit.id : 'new'));
+  if (!slot) return;
+  if (panel.parentElement !== slot) slot.appendChild(panel);
+  panel.style.display = 'block';
+}
+
+function closeNetEditor() {
+  netEdit = null;
+  netNewOpen = false;
+  renderNetworks();  // mountNetEditor() parks the panel back home, hidden
 }
 
 function renderNetStates() {
   const chips = document.getElementById('net-state-chips');
   chips.innerHTML = netEdit.states.map(s =>
-    `<button class="lob-pill on" data-s="${esc(s)}" style="margin:0 4px 3px 0">${esc(s)} ×</button>`).join('');
+    `<button class="lob-pill on" data-s="${esc(s)}" style="margin:0 4px 3px 0">${esc(stateName(s))} ×</button>`).join('');
   chips.querySelectorAll('button').forEach(b => b.addEventListener('click', () => {
     netEdit.states = netEdit.states.filter(s => s !== b.dataset.s);
     netEdit.counties = netEdit.counties.filter(c => !String(c).startsWith(b.dataset.s + ':'));
@@ -4832,7 +5375,7 @@ function renderNetStates() {
   const roll = state.universe_rollup || {};
   const list = document.getElementById('net-state-list');
   list.innerHTML = (roll.states || []).filter(s => !netEdit.states.includes(s))
-    .map(s => `<option value="${esc(s)}">`).join('');
+    .map(s => `<option value="${esc(s)}">${esc(stateName(s))}</option>`).join('');
 }
 
 function updateNetCountyList() {
@@ -4865,9 +5408,8 @@ function renderNetChips() {
 function renderNetPills(elId, key, vocab) {
   const el = document.getElementById(elId);
   // Specialties are stored snake_case; show them as display names.
-  const display = v => key === 'specialties'
-    ? v.split('_').map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' ')
-    : v;
+  const display = v => key === 'specialties' ? specialtyName(v)
+    : key === 'lobs' ? lobName(v) : v;
   el.innerHTML = vocab.map(v =>
     `<button class="lob-pill${netEdit[key].includes(v) ? ' on' : ''}" data-v="${esc(v)}" title="${esc(v)}" style="margin:0 4px 3px 0">${esc(display(v))}</button>`).join('');
   el.querySelectorAll('button').forEach(b => b.addEventListener('click', () => {
@@ -4923,10 +5465,7 @@ function renderNetRadii() {
 }
 
 document.getElementById('net-new').addEventListener('click', () => openNetEditor(null));
-document.getElementById('net-cancel').addEventListener('click', () => {
-  netEdit = null;
-  document.getElementById('net-editor-panel').style.display = 'none';
-});
+document.getElementById('net-cancel').addEventListener('click', closeNetEditor);
 const netStateInput = document.getElementById('net-state-input');
 netStateInput.addEventListener('keydown', (e) => {
   if (e.key !== 'Enter') return;
@@ -4993,8 +5532,10 @@ document.getElementById('net-save').addEventListener('click', async () => {
   if (data.error) { state.log = data.error; return; }
   state.networks = data.networks || [];
   state.log = data.log || '';
+  const savedId = payload.id;
   netEdit = null;
-  document.getElementById('net-editor-panel').style.display = 'none';
+  netNewOpen = false;
+  if (savedId) { netOpen.add(savedId); delete netDetailCache[savedId]; }
   renderNetworks();
 });
 
@@ -5004,16 +5545,16 @@ let suiteRunning = false;  // a run is in flight: the button waits, the panel st
 let suiteTimer = null;     // the live-run poll timer
 
 function suiteMoveTable(moves) {
-  const badges = ls => (ls || []).map(l => `<span class="lob-badge">${esc(l)}</span>`).join(' ')
+  const badges = ls => (ls || []).map(l => `<span class="lob-badge">${esc(lobName(l))}</span>`).join(' ')
     || '<span class="lob-badge no-lob">none</span>';
-  return '<table class="payer-table compact" style="font-size:12.5px"><thead><tr>'
+  return '<div class="table-scroll"><table class="payer-table compact plan-table" style="font-size:12.5px"><thead><tr>'
     + '<th>#</th><th>Entity</th><th>Action</th><th>LoB</th><th class="num">Score gain</th><th class="num">Cost</th><th class="num">Net gain</th></tr></thead><tbody>'
-    + moves.map((m, i) => `<tr><td>${i + 1}</td><td><b>${planNameHtml(m.entity)}</b></td>`
+    + moves.map((m, i) => `<tr><td>${i + 1}</td><td class="nm"><b>${planNameHtml(m.entity)}</b></td>`
       + `<td>${m.action === 'extend' ? '<span class="lob-badge">extend</span>' : '<span class="lob-badge">contract</span>'}</td>`
       + `<td>${m.lob ? badges([m.lob]) : '<span class="muted">any</span>'}</td>`
       + `<td class="num">+${Number(m.score_delta).toFixed(2)}</td><td class="num">-${Number(m.cost).toFixed(2)}</td>`
       + `<td class="num"><b>+${Number(m.gain).toFixed(2)}</b></td></tr>`).join('')
-    + '</tbody></table>';
+    + '</tbody></table></div>';
 }
 
 // The finished record's freshness lives on the progress envelope
@@ -5023,6 +5564,7 @@ function suitePlanFrom(rec) {
   const plan = rec.result || rec;
   if (rec.stale !== undefined) plan.stale = rec.stale;
   if (rec.proposal_id !== undefined && plan.proposal_id === undefined) plan.proposal_id = rec.proposal_id;
+  if (rec.searched_at !== undefined && plan.searched_at === undefined) plan.searched_at = rec.searched_at;
   return plan;
 }
 
@@ -5050,9 +5592,9 @@ function renderSuitePlan(data) {
       + `<td>${n.members_before} → ${n.members_after}</td></tr>`;
   }).join('');
   const netHtml = netRows
-    ? '<table class="payer-table compact" style="font-size:12.5px"><thead><tr>'
+    ? '<div class="table-scroll"><table class="payer-table compact plan-table" style="font-size:12.5px"><thead><tr>'
       + '<th>Network</th><th>Weight</th><th>Weighted score</th><th class="num">Δ</th><th>Entities in network</th></tr></thead><tbody>'
-      + netRows + '</tbody></table>'
+      + netRows + '</tbody></table></div>'
     : '';
   const pills = id => {
     const f = (data.final_membership || {})[id] || (nets[id] ? nets[id].final : []) || [];
@@ -5076,18 +5618,28 @@ function renderSuitePlan(data) {
     <p style="margin-top:18px">
       <span class="muted">objective ${Number(data.objective_before).toFixed(2)} → <b>${Number(data.objective_after).toFixed(2)}</b></span>
       <button id="suite-apply" class="btn" style="margin-left:12px" ${(moves.length && !data.stale) ? '' : 'disabled'}>Apply plan</button>
+      <button id="suite-export" class="btn ghost" style="margin-left:8px" ${moves.length ? '' : 'disabled'}>Download plan (CSV)</button>
       ${data.stale ? '<span class="stale-warn" style="margin-left:10px">stale — inputs changed since this plan was searched; re-run to refresh</span>' : ''}
     </p>`;
   if (st) {
+    const when = data.searched_at ? ` · searched ${data.searched_at}` : '';
     st.textContent = data.stale
-      ? `stale — inputs changed since this plan was searched (searched in ${data.elapsed}s); re-run to refresh`
+      ? `stale — inputs changed since this plan was searched (searched in ${data.elapsed}s${when}); re-run to refresh`
       : (data.continued_from
-        ? `continuation of ${data.continued_from} — searched in ${data.elapsed}s`
-        : `searched in ${data.elapsed}s`);
+        ? `continuation of ${data.continued_from} — searched in ${data.elapsed}s${when}`
+        : `searched in ${data.elapsed}s${when}`);
     st.className = data.stale ? 'stale-warn' : 'muted';
   }
   const applyBtn = document.getElementById('suite-apply');
   if (applyBtn) applyBtn.addEventListener('click', applySuite);
+  const exportBtn = document.getElementById('suite-export');
+  if (exportBtn) exportBtn.addEventListener('click', () => {
+    downloadCsv('suite-plan.csv',
+      [['#', 'Entity', 'Action', 'LoB', 'Score gain', 'Cost', 'Net gain']]
+        .concat(moves.map((m, i) => [i + 1, entityName(m.entity), m.action,
+          m.lob ? lobName(m.lob) : 'any', Number(m.score_delta).toFixed(2),
+          Number(m.cost).toFixed(2), Number(m.gain).toFixed(2)])));
+  });
   updateContinueBtn();
 }
 
@@ -5246,9 +5798,10 @@ async function attachLatestSuiteRun() {
     renderSuitePlan(suitePlanFrom(rec));
     const st = document.getElementById('suite-status');
     if (st) {
+      const when = rec.searched_at ? ' · searched ' + rec.searched_at : '';
       st.textContent = rec.stale
-        ? 'restored the last run — stale, inputs changed since it was searched; re-run to refresh'
-        : 'restored the last run — searched in ' + rec.elapsed + 's';
+        ? 'restored the last run — stale, inputs changed since it was searched; re-run to refresh' + when
+        : 'restored the last run — searched in ' + rec.elapsed + 's' + when;
       st.className = rec.stale ? 'stale-warn' : 'muted';
     }
     return;
@@ -5275,6 +5828,7 @@ function finishSuiteRun() {
 
 async function applySuite() {
   if (!suitePlan) return;
+  if (!confirm('Apply this plan? It writes contracts and membership and rescores every network.')) return;
   const st = document.getElementById('suite-status');
   if (st) st.textContent = 'applying plan + rescore…';
   const data = await api('/api/apply_suite_plan', {
@@ -5323,12 +5877,12 @@ function renderOptPlan(data) {
   }
   const moves = data.moves || [];
   const moveHtml = moves.length
-    ? '<table class="payer-table compact" style="font-size:12.5px"><thead><tr>'
+    ? '<div class="table-scroll"><table class="payer-table compact plan-table" style="font-size:12.5px"><thead><tr>'
       + '<th>#</th><th>Move</th><th class="num">Δ weighted</th></tr></thead><tbody>'
       + moves.map((m, i) => m.action === 'add'
-          ? `<tr><td>${i + 1}</td><td><b>Add</b> ${planNameHtml(m.entity)}</td><td class="num">+${Number(m.delta).toFixed(2)}</td></tr>`
-          : `<tr><td>${i + 1}</td><td><b>Swap</b> out ${planNameHtml(m.out)} → in ${planNameHtml(m.in)}</td><td class="num">+${Number(m.delta).toFixed(2)}</td></tr>`).join('')
-      + '</tbody></table>'
+          ? `<tr><td>${i + 1}</td><td class="nm"><b>Add</b> ${planNameHtml(m.entity)}</td><td class="num">+${Number(m.delta).toFixed(2)}</td></tr>`
+          : `<tr><td>${i + 1}</td><td class="nm"><b>Swap</b> out ${planNameHtml(m.out)} → in ${planNameHtml(m.in)}</td><td class="num">+${Number(m.delta).toFixed(2)}</td></tr>`).join('')
+      + '</tbody></table></div>'
     : `<div class="muted" style="padding:8px 0">No improving move — the current membership is already optimal within the eligible set${data.enable_swaps ? ' (adds + swaps considered)' : ' (adds only)'}.</div>`;
   const pills = ns => (ns || []).map(n => `<span class="lob-badge" title="${esc(n)}">${esc(planName(n))}</span>`).join(' ') || '<span class="muted">empty</span>';
   const delta = Number(data.score_delta || 0);
@@ -5350,11 +5904,20 @@ function renderOptPlan(data) {
     <p style="margin-top:18px">
       <span class="muted">weighted ${pct(data.score_before)} → <b>${pct(data.score_after)}</b></span>
       <button id="optnet-apply" class="btn" style="margin-left:12px" ${(moves.length && !data.stale) ? '' : 'disabled'}>Apply plan</button>
+      <button id="optnet-export" class="btn ghost" style="margin-left:8px" ${moves.length ? '' : 'disabled'}>Download plan (CSV)</button>
       ${data.stale ? '<span class="stale-warn" style="margin-left:10px">stale — inputs changed since this plan was searched; re-run to refresh</span>' : ''}
     </p>`;
   if (st) st.textContent = `searched in ${data.elapsed}s`;
   const applyBtn = document.getElementById('optnet-apply');
   if (applyBtn) applyBtn.addEventListener('click', applyOptNet);
+  const exportBtn = document.getElementById('optnet-export');
+  if (exportBtn) exportBtn.addEventListener('click', () => {
+    downloadCsv('network-plan.csv',
+      [['#', 'Move', 'Entity', 'Δ weighted']]
+        .concat(moves.map((m, i) => m.action === 'add'
+          ? [i + 1, 'Add', entityName(m.entity), Number(m.delta).toFixed(2)]
+          : [i + 1, 'Swap out → in', `${entityName(m.out)} → ${entityName(m.in)}`, Number(m.delta).toFixed(2)])));
+  });
 }
 
 async function runOptNet() {
@@ -5374,6 +5937,7 @@ async function runOptNet() {
 
 async function applyOptNet() {
   if (!optnetPlan) return;
+  if (!confirm('Apply this plan? It writes the membership and rescores the network.')) return;
   const st = document.getElementById('optnet-status');
   if (st) st.textContent = 'applying plan + rescore…';
   const data = await api('/api/apply_network_plan', {
@@ -5759,6 +6323,44 @@ class _State:
         finally:
             conn.close()
 
+    def _provenance(self) -> dict:
+        """Data provenance for the header / provenance line: read from
+        `build_info` when the app runs on a built database, derived from
+        the loaded frames otherwise. Display only — never a scoring input."""
+        if self.db_path is not None:
+            try:
+                conn = sqlite3.connect(str(self.db_path))
+                try:
+                    rows = dict(conn.execute("SELECT key, value FROM build_info").fetchall())
+                finally:
+                    conn.close()
+            except sqlite3.Error:
+                rows = {}
+            if rows:
+                def _int(key: str, default: int = 0) -> int:
+                    try:
+                        return int(rows.get(key, default) or default)
+                    except (TypeError, ValueError):
+                        return default
+                return {
+                    "source": rows.get("source") or None,
+                    "built_at": rows.get("built_at") or None,
+                    "fingerprint": rows.get("fingerprint") or None,
+                    "schema_version": rows.get("schema_version") or None,
+                    "entities": _int("entities"),
+                    "members": _int("members"),
+                    "providers": _int("providers"),
+                }
+        return {
+            "source": "synthetic precursor (dev build)",
+            "built_at": None,
+            "fingerprint": None,
+            "schema_version": None,
+            "entities": int(self.pool["entity"].nunique()) if self.pool is not None else 0,
+            "members": int(len(self.members)) if self.members is not None else 0,
+            "providers": int(len(self.pool)) if self.pool is not None else 0,
+        }
+
     def state_json(self, log=""):
         payer_roster = []
         _lob_counts: dict[str, int] = {}
@@ -5815,6 +6417,7 @@ class _State:
             "county_type_radii": COUNTY_TYPE_RADII,
             "providers": self._provider_count(),
             "members": self._member_count(),
+            "provenance": self._provenance(),
             "log": log,
         }
 
@@ -5974,6 +6577,15 @@ class OptimizerHandler(BaseHTTPRequestHandler):
                                       "path": "docs/learning/search_strategy.html"})
                 return
             self._send_bytes(200, data, "text/html; charset=utf-8",
+                             cache_control="public, max-age=86400", etag=_etag_for(data))
+            return
+        if path == "/assets/demo-agenda":
+            data = demo_agenda_md_bytes()
+            if data is None:
+                self._send_json(404, {"error": "docs asset not installed",
+                                      "path": "docs/presentation_agenda_2027-01-06.md"})
+                return
+            self._send_bytes(200, data, "text/markdown; charset=utf-8",
                              cache_control="public, max-age=86400", etag=_etag_for(data))
             return
         if path == "/api/state":
