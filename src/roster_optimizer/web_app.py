@@ -2774,6 +2774,10 @@ HTML = """<!DOCTYPE html>
   .doc-body table.payer-table { margin-top: 6px; }
   #doc-body .payer-table th { color: #667085; border-bottom: 1px solid #e8e0cd; }
   #doc-body .payer-table td { color: #31423f; border-bottom: 1px solid #f2ecdf; }
+  /* The global row hover (--row-hover, dark navy) is for the dark canvas.
+     Docs are light paper: a dark hover behind dark text is unreadable, so
+     docs tables get a light teal tint instead. */
+  #doc-body tbody tr:hover td { background: #eef6f4; }
   /* cards, panels, controls */
   .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px; }
   .card .n { font-size: 26px; font-weight: 700; letter-spacing: -0.5px; color: var(--ink); }
