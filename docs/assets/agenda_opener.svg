@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 560" role="img"
+     aria-label="Opener figure: QES tiles each keep their own state, so a joint contract decision happens in the analyst's head. This app keeps one shared roster of (entity, LoB) contracts that every network draws on, so the optimizer can decide jointly and extend a contract into a new line of business at half price.">
+  <defs>
+    <marker id="arrow-teal" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#0e7a6f"/>
+    </marker>
+    <marker id="arrow-grey" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#8a9a96"/>
+    </marker>
+  </defs>
+
+  <rect x="0" y="0" width="1200" height="560" fill="#f7faf9"/>
+  <text x="600" y="44" text-anchor="middle" font-family="system-ui, -apple-system, 'Segoe UI', Arial, sans-serif"
+        font-size="30" font-weight="700" fill="#0b3d38">One tile at a time — or one shared stock?</text>
+
+  <!-- LEFT: QES silo -->
+  <rect x="30" y="70" width="540" height="450" rx="14" fill="#ffffff" stroke="#d8c9b8" stroke-width="2"/>
+  <text x="300" y="110" text-anchor="middle" font-family="system-ui, -apple-system, 'Segoe UI', Arial, sans-serif"
+        font-size="24" font-weight="700" fill="#7a4a12">QES — each tile is a silo</text>
+
+  <g font-family="system-ui, -apple-system, 'Segoe UI', Arial, sans-serif">
+    <rect x="70" y="130" width="460" height="72" rx="10" fill="#fdf6ec" stroke="#d8c9b8"/>
+    <text x="92" y="162" font-size="22" font-weight="700" fill="#31423f">Commercial tile</text>
+    <text x="92" y="190" font-size="18" fill="#5b6b67">own state · own score · adequacy 72</text>
+
+    <rect x="70" y="216" width="460" height="72" rx="10" fill="#fdf6ec" stroke="#d8c9b8"/>
+    <text x="92" y="248" font-size="22" font-weight="700" fill="#31423f">Medicare tile</text>
+    <text x="92" y="276" font-size="18" fill="#5b6b67">own state · own score · adequacy 68</text>
+
+    <rect x="70" y="302" width="460" height="72" rx="10" fill="#fdf6ec" stroke="#d8c9b8"/>
+    <text x="92" y="334" font-size="22" font-weight="700" fill="#31423f">Medicaid tile</text>
+    <text x="92" y="362" font-size="18" fill="#5b6b67">own state · own score · adequacy 71</text>
+  </g>
+
+  <line x1="300" y1="390" x2="300" y2="412" stroke="#b0a090" stroke-width="2" stroke-dasharray="6 6"/>
+  <text x="300" y="448" text-anchor="middle" font-family="system-ui, -apple-system, 'Segoe UI', Arial, sans-serif"
+        font-size="21" font-weight="700" fill="#7a4a12">The joint decision lives in the analyst's head</text>
+  <text x="300" y="480" text-anchor="middle" font-family="system-ui, -apple-system, 'Segoe UI', Arial, sans-serif"
+        font-size="19" fill="#5b6b67">Same health system — paid for three times</text>
+  <text x="300" y="505" text-anchor="middle" font-family="system-ui, -apple-system, 'Segoe UI', Arial, sans-serif"
+        font-size="19" fill="#5b6b67">No shared roster stock between tiles</text>
+
+  <!-- RIGHT: this app -->
+  <rect x="630" y="70" width="540" height="450" rx="14" fill="#eef6f4" stroke="#0e7a6f" stroke-width="2"/>
+  <text x="900" y="110" text-anchor="middle" font-family="system-ui, -apple-system, 'Segoe UI', Arial, sans-serif"
+        font-size="24" font-weight="700" fill="#0b5d54">This app — one shared stock</text>
+
+  <rect x="720" y="128" width="360" height="90" rx="10" fill="#0b5d54"/>
+  <text x="900" y="163" text-anchor="middle" font-family="system-ui, -apple-system, 'Segoe UI', Arial, sans-serif"
+        font-size="24" font-weight="700" fill="#ffffff">SHARED ROSTER</text>
+  <text x="900" y="193" text-anchor="middle" font-family="system-ui, -apple-system, 'Segoe UI', Arial, sans-serif"
+        font-size="17" fill="#c8e8e2">contracted (entity, LoB) pairs — paid once</text>
+
+  <line x1="830" y1="216" x2="770" y2="268" stroke="#0e7a6f" stroke-width="3" marker-end="url(#arrow-teal)"/>
+  <line x1="970" y1="216" x2="1030" y2="268" stroke="#0e7a6f" stroke-width="3" marker-end="url(#arrow-teal)"/>
+
+  <g font-family="system-ui, -apple-system, 'Segoe UI', Arial, sans-serif">
+    <rect x="670" y="270" width="220" height="80" rx="10" fill="#ffffff" stroke="#0e7a6f" stroke-width="2"/>
+    <text x="780" y="302" text-anchor="middle" font-size="21" font-weight="700" fill="#0b3d38">Commercial</text>
+    <text x="780" y="330" text-anchor="middle" font-size="17" fill="#5b6b67">objective 70 / 30</text>
+
+    <rect x="910" y="270" width="220" height="80" rx="10" fill="#ffffff" stroke="#0e7a6f" stroke-width="2"/>
+    <text x="1020" y="302" text-anchor="middle" font-size="21" font-weight="700" fill="#0b3d38">Medicare</text>
+    <text x="1020" y="330" text-anchor="middle" font-size="17" fill="#5b6b67">objective adequacy only</text>
+  </g>
+
+  <text x="900" y="392" text-anchor="middle" font-family="system-ui, -apple-system, 'Segoe UI', Arial, sans-serif"
+        font-size="21" font-weight="700" fill="#0b5d54">One joint decision, scored together</text>
+  <text x="900" y="424" text-anchor="middle" font-family="system-ui, -apple-system, 'Segoe UI', Arial, sans-serif"
+        font-size="19" fill="#31423f">Extend into a new LoB = half price</text>
+  <text x="900" y="452" text-anchor="middle" font-family="system-ui, -apple-system, 'Segoe UI', Arial, sans-serif"
+        font-size="19" fill="#31423f">Collective objective: suite average − costs</text>
+  <text x="900" y="490" text-anchor="middle" font-family="system-ui, -apple-system, 'Segoe UI', Arial, sans-serif"
+        font-size="19" fill="#5b6b67">Networks arrange the stock — they don't own it</text>
+</svg>

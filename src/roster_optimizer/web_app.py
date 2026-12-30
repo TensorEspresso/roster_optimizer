@@ -146,6 +146,25 @@ def demo_agenda_md_bytes() -> bytes | None:
     return _demo_agenda_md
 
 
+# The opener figure is served at /assets/agenda-opener. Same fixed-name,
+# read-once contract as the demo agenda Markdown it illustrates.
+_agenda_opener_svg: bytes | None = None
+_agenda_opener_svg_read = False
+
+
+def agenda_opener_svg_bytes() -> bytes | None:
+    """docs/assets/agenda_opener.svg, or None when not installed."""
+    global _agenda_opener_svg, _agenda_opener_svg_read
+    if not _agenda_opener_svg_read:
+        _agenda_opener_svg_read = True
+        try:
+            _agenda_opener_svg = (Path(__file__).resolve().parents[2]
+                                  / "docs" / "assets" / "agenda_opener.svg").read_bytes()
+        except OSError:
+            _agenda_opener_svg = None
+    return _agenda_opener_svg
+
+
 def _scope_selector(sel: str, scope: str) -> str:
     """Prefix one CSS selector with the learn-page wrapper class."""
     s = sel.strip()
@@ -2717,6 +2736,8 @@ HTML = """<!DOCTYPE html>
   .agenda-md h2 { font-size: 15px; color: #0b5d54; margin: 22px 0 8px; }
   .agenda-md h3 { font-size: 13px; color: #0b5d54; margin: 16px 0 6px; }
   .agenda-md p { line-height: 1.55; margin: 8px 0; }
+  .agenda-md img { display: block; max-width: 100%; height: auto; margin: 12px auto;
+                   border: 1px solid #dfe7e5; border-radius: 10px; background: #f7faf9; }
   .agenda-md hr { border: 0; border-top: 1px solid #dfe7e5; margin: 18px 0; }
   .agenda-md blockquote { border-left: 3px solid #2dd4bf; background: #eef6f4;
                           margin: 12px 0; padding: 10px 14px; border-radius: 0 8px 8px 0; }
@@ -4192,11 +4213,19 @@ async function mountAgenda() {
 // blockquotes, lists, rules, bold / italic / code. Input is escaped first,
 // so the only markup in the output is what this function builds.
 function agendaInline(s) {
+  // Images are extracted first (like code spans) so emphasis rules never
+  // touch alt text or URLs: ![alt](/assets/agenda-opener) -> <img>.
+  const imgs = [];
+  s = s.replace(/!\\[([^\\]]*)\\]\\(([^)\\s]+)\\)/g, (_, alt, src) => {
+    imgs.push('<img src="' + src + '" alt="' + alt + '" loading="lazy">');
+    return '\u0002' + (imgs.length - 1) + '\u0002';
+  });
   const codes = [];
   s = s.replace(/`([^`]+)`/g, (_, c) => { codes.push(c); return '\u0001' + (codes.length - 1) + '\u0001'; });
   s = s.replace(/\\*\\*([^*]+)\\*\\*/g, '<strong>$1</strong>');
   s = s.replace(/\\*([^*]+)\\*/g, '<em>$1</em>');
   s = s.replace(/\u0001(\\d+)\u0001/g, (_, i) => '<code>' + codes[+i] + '</code>');
+  s = s.replace(/\u0002(\\d+)\u0002/g, (_, i) => imgs[+i]);
   return s;
 }
 
@@ -6590,6 +6619,15 @@ class OptimizerHandler(BaseHTTPRequestHandler):
                                       "path": "docs/presentation_agenda_2027-01-06.md"})
                 return
             self._send_bytes(200, data, "text/markdown; charset=utf-8",
+                             cache_control="public, max-age=86400", etag=_etag_for(data))
+            return
+        if path == "/assets/agenda-opener":
+            data = agenda_opener_svg_bytes()
+            if data is None:
+                self._send_json(404, {"error": "docs asset not installed",
+                                      "path": "docs/assets/agenda_opener.svg"})
+                return
+            self._send_bytes(200, data, "image/svg+xml; charset=utf-8",
                              cache_control="public, max-age=86400", etag=_etag_for(data))
             return
         if path == "/api/state":

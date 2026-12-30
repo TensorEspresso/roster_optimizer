@@ -18,6 +18,7 @@ from roster_optimizer.web_app import (
     HTML,
     _learning_fragment,
     _scope_css,
+    agenda_opener_svg_bytes,
     demo_agenda_md_bytes,
     engine_tour_html_bytes,
     parallel_sections_html_bytes,
@@ -66,7 +67,17 @@ def test_demo_agenda_tab_is_wired():
     assert "def demo_agenda_md_bytes" in WEB_APP, "loader is missing"
     assert 'path == "/assets/demo-agenda"' in WEB_APP, "route is missing"
     data = demo_agenda_md_bytes()
-    assert data and b"# Roster Optimizer" in data, "agenda file not installed"
+    assert data and b"# Demo Agenda" in data, "agenda file not installed"
+
+
+def test_demo_agenda_opener_figure_is_wired():
+    """The opener figure renders as <img> and is served as an SVG asset."""
+    assert 'path == "/assets/agenda-opener"' in WEB_APP, "opener route is missing"
+    assert "def agenda_opener_svg_bytes" in WEB_APP, "opener loader is missing"
+    assert "agendaInline" in HTML and "imgs.push" in HTML, "agenda renderer lost image support"
+    assert b"![One tile at a time" in demo_agenda_md_bytes(), "agenda lost the opener figure"
+    svg = agenda_opener_svg_bytes()
+    assert svg and svg.startswith(b"<svg") and b"SHARED ROSTER" in svg, "opener figure not installed"
 
 
 def test_engine_tour_tab_is_wired():
