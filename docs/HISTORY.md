@@ -669,6 +669,66 @@ marginal gains as upper bounds (diminishing returns), re-evaluating only
 contenders whose bound could still win. Picks identical to exhaustive
 steepest ascent (epsilon-guarded against ~1-ulp delta wiggle);
 `tests/test_search_lazy.py` (18 gates, seed-42 evals 1344 -> 193).
-Swap ranking (`gain(out) - loss(in)`, top-K exact) was dropped by owner
+- Swap ranking (`gain(out) - loss(in)`, top-K exact) was dropped by owner
 decision: Phase 2 is rare/off by default, so it stays exhaustive and
 dormant. O1 remainder is closed; O4 gates remain.
+
+## 12. Bug sweep (2026-12-25, `84ecece`)
+
+- **(state, county) pairing preserved end to end.** Pair-preserving scopes in
+  `_scope_where` / `_acquire_network_engine`, state-aware `_entity_service`,
+  and `state:county` storage for multi-state networks (bare county only when
+  single-state). Fixes phantom cross-product member/cell loads — a geography
+  is a set of (state, county) pairs, not county names (§1, 2026-12-02 lesson).
+- **Phase 2 swaps fixed.** Swaps now consider all outside entities (was
+  filtered to addition-improving only, making swaps dead after Phase 1
+  convergence), with name-order tie-breaking; `_remove_entity` respects the
+  eligible gate.
+- **Engine restore hardened.** `_optimize_network` restores from the engine's
+  current roster on exception; `RosterOptimizer` pre-sync clears a reused
+  engine first. `NativeEngine.load` validates entity/cell counts; `close()`
+  frees the handle exactly once; specialty index lowercased.
+- Supporting fixes: `network_geography` falls back to singular `state` when
+  `states='[]'`; `main` migrates before deriving scope; CLI port/db
+  validation; suite-apply roster gate + LoB tagging; universe/rescore id
+  guards. 7 regression gates in `tests/test_bug_sweep.py`; suite → 125.
+
+## 13. O4 follow-ons + 2026-12-27 visual audit (`402f23a`)
+
+- **O4 follow-ons (prior work, landed with the audit):** independent
+  `extend_cost` knob (default 0.5 × contract, clamped to `[0, contract]`) +
+  `tools/calibrate_costs.py` grid sweep; schema indexes
+  `idx_entities_lower_name`, `idx_providers_entity_cover`; O4 / chord-test
+  diagram assets. The measured bench baselines themselves remain open (O4).
+- **Visual audit fixes:** hashchange routing (deep links work on
+  back/forward and hand-edited hashes; docs tabs keep `#docs/<tab>` in the
+  URL); Data Layer tab reads live row counts from new `/api/table_counts`
+  (all 14 tables incl. `proposals`; schema version from `build_info`);
+  suite staleness recomputed on the live-registry path too, with a
+  regression test; Hardware Stack refreshed; plan display names strip
+  `(organization-NPI)` suffixes; docs panels light on light paper; sticky
+  mobile action column; empty-state guidance; universe rollup explains the
+  261,965/264,731 gap. Suite → 133.
+
+## 14. Learning pages inline + Demo Agenda (2026-12-27–29)
+
+- **Learning pages render inline, not as iframes** (`4cdcf15`): Search
+  Strategy, Engine Tour and Parallel Sections mount in `#doc-body` like the
+  other Documentation tabs — the server extracts each `docs/learning/*.html`
+  page's `<style>`, body and `<script>`s via `/api/learn_fragment` (CSS
+  scoped under `.learn-<slug>`, light-palette theme vars pinned) and the
+  client injects the fragment and executes its scripts in an IIFE;
+  `DOMContentLoaded` init is captured and fired by hand; timers/rAF created
+  while mounted are tagged and cleared on tab/view change. The `/assets/*`
+  standalone routes still serve the files, which remain the single source
+  of truth.
+- **Engine Tour toy fix** (`04c92f4`): per-entity bit rows drew solid green
+  from the static mask regardless of roster membership, so an empty roster
+  looked covered. Non-roster masks now render as hollow outlines
+  (candidate), solid only when folded into the union.
+- **Demo Agenda tab** (`0883950`): serves
+  `docs/presentation_agenda_2027-01-06.md` at `/assets/demo-agenda` and
+  renders it client-side in the light-paper palette (headings, tables,
+  blockquotes, inline code/em/strong). Doc hover fix (`96d724a`): docs
+  tables now hover light teal (`#eef6f4`) instead of the dark-canvas navy.
+  Suite → 140 (2026-12-30, verified).

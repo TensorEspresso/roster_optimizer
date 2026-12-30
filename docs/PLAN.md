@@ -1,6 +1,10 @@
 # Roster Optimizer — The Plan (single source)
 
-**Updated:** 2026-12-22 — **O3 shipped** (O3.1 cost model + collective objective, O3.2 greedy
+**Updated:** 2026-12-30 — doc refresh: bug sweep shipped 2026-12-25 ((state, county) pairing
+end to end, Phase 2 swaps, engine restore), O4 follow-ons + 2026-12-27 visual audit
+(`extend_cost` knob, `tools/calibrate_costs.py`, schema indexes, live `/api/table_counts`),
+learning pages render inline since 2026-12-27, Demo Agenda tab 2026-12-29. Prior: 2026-12-22 —
+**O3 shipped** (O3.1 cost model + collective objective, O3.2 greedy
 roster-first suite optimizer, O3.3 per-LoB contract recommendation + LOB tag lifecycle — §5.2;
 collective objective normalized to the 0–100 scale 2026-12-20; `search_mode` default flipped to
 `steepest` 2026-12-21). Prior: 2026-12-17 — O3 design settled (owner discussion: cost model, greedy
@@ -13,7 +17,7 @@ unit is **(entity, LoB)** and network membership is **chosen, not derived**.
 DONE (S7b deferred; C++ bench binary open) · **Optimization Engine** O1.1/O1.2 + O2 shipped
 2026-12-16, **O3 shipped 2026-12-17–20**; lazy greedy shipped 2026-12-23 (swap ranking
 dropped — Phase 2 rare); O4 measured gates = the remaining build work · GPU track = separate
-pillar. Suite: 132 tests (2026-12-27).
+pillar. Suite: 140 tests (2026-12-30, verified).
 
 This document is the ONLY plan. It supersedes every earlier edition (the merged narrative and the
 full chronological log live in `docs/HISTORY.md`; pre-consolidation editions are in git).
@@ -90,7 +94,7 @@ Top bar, five sections. All built; the Optimization view is network-scoped (O2 s
 | **Networks** | Network definition: state→county cascade + specialty chips + radius rule (one global radius / editable radii per county type — urban / suburban / rural) + per-network objective weights; saved membership, the stored score with staleness flags, per-entity service rows. The networks table is the app's only scope source. | S7b only for overlapping suites (deferred); U2 rides the O work |
 | **Optimization** | **Live** (O2 shipped 2026-12-16; O3 shipped 2026-12-17–20; lazy greedy shipped 2026-12-23): the per-network membership optimizer (pick a network, run the scoped search over (roster ∩ target LoB ∩ reach), see the ordered move plan, then Apply to write membership + rescore) and the suite optimizer (run the collective objective over the whole suite, worker thread with live progress, continuation and re-attach; Apply contracts the plan and sets each network's membership). Running a plan is a read-only proposal until you Apply (`POST /api/optimize_network`, `POST /api/apply_network_plan`; `POST /api/optimize_suite`, `POST /api/apply_suite_plan`). The old shared-roster UI at `dab823e` stays tabled; O2 uses new `optnet-*` ids. | O4 (gates) |
 | **Healthcare Universe** | The whole national universe, **un-scoped**: name/state/specialty/county filters with state→county cascade, roll-up, Add/Remove per row, `out_of_scope` marking; no LOBs by design. Sub-second national search (SQLite-direct). | nothing pending |
-| **Documentation** | In-app sub-tabs — **Scoring Engine** (the provider/member journeys, the measured pair-test and byte budget, toy-example panels as native inline SVG), **Hardware Stack** (topology, three machines, measured timings, as-of stamp), **Data Layer** (source pins → builder → the fourteen-table schema, live row counts from `/api/table_counts`), **Search Strategy** (steepest-ascent local search, shipped 2026-12-21). Deep links `/#docs` and `/#docs/scoring`; `/docs` 302s there. | build-out paused by owner 2026-12-01; O surfaces (suite optimizer, Search Strategy tab) have landed — resume due |
+| **Documentation** | In-app sub-tabs — **Scoring Engine** (the provider/member journeys, the measured pair-test and byte budget, toy-example panels as native inline SVG), **Hardware Stack** (topology, three machines, measured timings, as-of stamp), **Data Layer** (source pins → builder → the fourteen-table schema, live row counts from `/api/table_counts`), **Search Strategy** (steepest-ascent local search, shipped 2026-12-21), **Demo Agenda** (the 2027-01-06 presentation agenda rendered in-app, shipped 2026-12-29; the three learning pages render inline via `/api/learn_fragment` since 2026-12-27). Deep links `/#docs` and `/#docs/scoring`; `/docs` 302s there. | build-out paused by owner 2026-12-01; Dec 27–29 docs work (inline learning pages, Demo Agenda) landed — broader build-out still due |
 
 **Product rules (locked; verified in-app):**
 
@@ -386,9 +390,10 @@ national scope reachable at all.
   considers each uncontracted (entity, LoB) pair, prices a fresh pair at `CostModel.contract`
   and an extension of an already-contracted entity at the cheaper `CostModel.extend`, and
   counts a pair only for the networks its LoB makes the entity eligible for. No S7b was needed:
-  the per-network engine model carries the suite search. The real-DB roster is empty as of
-  2026-12-21 (verified live: 0 contracted rows, 2 saved networks, 0 network memberships); an
-  earlier 2026-12-17 note recorded 8 contracted entities, since cleared.
+  the per-network engine model carries the suite search. As of 2026-12-30 (verified live):
+  2 contracted rows, 2 saved networks (37 Michigan Commercial, 38 Michigan Medicare), 0 network
+  memberships, 0 stored scores; an earlier 2026-12-17 note recorded 8 contracted entities,
+  since cleared.
 
 ### 5.2 The work
 - **O1 — search mechanics.** **O1.1 + O1.2 shipped 2026-12-16** (`a8b182c`): O1.1 roster
@@ -469,7 +474,9 @@ national scope reachable at all.
     (moves that only pay off together) only if greedy leaves value on the table.
 - **O4 — gates.** Every O1/O3 claim gets a measured baseline in `engine/bench/` (or `runs`), same
   discipline as `gpu/bench/`. A search improvement that changes scores beyond the S8 tolerance is
-  a regression, not a win.
+  a regression, not a win. Follow-on tooling shipped 2026-12-27 (independent `extend_cost` knob,
+  `tools/calibrate_costs.py` grid sweep, schema indexes); the measured bench baselines
+  themselves remain open.
 
 **Naming hazard:** "Phase 2" is ambiguous in this repo — `search.py` uses Phase 1 / Phase 2 for
 the optimizer's *add and swap search phases*, while old plan editions used it for the engine
@@ -489,7 +496,8 @@ rearchitecture. Component IDs (S#/O#/D#/U#) supersede plan-phase numbers; code r
 3. **U1/U2** — the network-scoped UI rides the O work: the Optimization view returned with O2
    (2026-12-16) under new `optnet-*` ids (not a literal restore of `dab823e`); Networks already
    shows per-network scores.
-4. Documentation build-out resumes when the O work lands new surfaces (paused by owner 2026-12-01).
+4. Documentation build-out resumes when the O work lands new surfaces (paused by owner 2026-12-01;
+   Dec 27–29: learning pages inline + Demo Agenda tab landed; broader build-out still paused).
 
 Old phase numbers, for anything that still cites them: Phase 1 = done (§7) · Phase 2.0–2.6 → S1–S7 ·
 Phase 2.7 → O1 · Phase 2.8 → S8/O4 · Phase 2.9 → S9 · Phase 3.1/3.3 → O2/U1/U2 · Phase 3.2 → O3 ·
@@ -516,8 +524,20 @@ The synthetic layouts stay as test fixtures; real data lives in the separate fil
   Suite 92 → 100.
 - **Lazy greedy (DONE 2026-12-23):** Phase 1 (steepest, metric-free) keeps a heap of stale
   marginal gains as upper bounds and re-evaluates only contenders that could still win;
-  picks identical to exhaustive (epsilon-guarded against ~1-ulp delta wiggle); swap
-  ranking dropped (Phase 2 rare). Suite 100 → 118.
+  picks identical to exhaustive (epsilon-guarded against ~1-ulp delta wiggle);
+  swap ranking dropped (Phase 2 rare). Suite 100 → 118.
+- **Bug sweep (DONE 2026-12-25, `84ecece`):** (state, county) pairs preserved end to end
+  (pair-preserving scopes, state-aware service rows, `state:county` storage for multi-state
+  networks); Phase 2 swaps now consider all outside entities with name-order tie-breaking;
+  `_optimize_network` restores from the engine's current roster on exception. Suite → 125.
+- **O4 follow-ons + visual audit (DONE 2026-12-27, `402f23a`):** independent `extend_cost`
+  knob + `tools/calibrate_costs.py` grid sweep, schema indexes, hashchange deep-link routing,
+  Data Layer live row counts from `/api/table_counts`, suite staleness recomputed on the
+  live-registry path too. Suite → 133.
+- **Docs inline + Demo Agenda (DONE 2026-12-27–29):** the three learning pages render inline
+  in `#doc-body` via `/api/learn_fragment` (no longer iframes); Engine Tour candidate masks
+  render hollow when not in the roster; Demo Agenda tab renders
+  `docs/presentation_agenda_2027-01-06.md` in-app. Suite → 140.
 - **Phase 1 — real data layer (DONE 2026-11-30):** `data/roster_real.db` — providers 837,621
   (80% exact site coords, 20% ZIP-centroid), entities 264,731, members 2,166,060 (QHP exact),
   cells 25,136, roster starts empty. UI conformance live: server-side universe search/filter/
